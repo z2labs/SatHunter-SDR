@@ -53,10 +53,10 @@ SatHunterSDR turns an Android phone and a USB RTL-SDR receiver into a satellite 
 - Pass prediction for amateur and CubeSat satellites from SatNOGS DB and CelesTrak, with look angles,
   a radar view, a world map and the compass to aim your antenna
 - Automatic Doppler tracking while a satellite passes
-- Spectrum and waterfall, FM / NFM / AM / SSB / CW reception
+- Spectrum and waterfall, NFM / WFM / AM / USB / LSB / CW reception
 - Built-in decoders: APRS and AX.25 (1200 bd AFSK, 9600 bd G3RUH), SSTV pictures (Robot 36, PD120 and
   more), CW, satellite telemetry through plugins
-- Recording of audio and IQ
+- IQ recording for later analysis
 - Works offline once the satellite data is downloaded
 - Free and open source (GPL-3.0), no ads, no tracking
 
