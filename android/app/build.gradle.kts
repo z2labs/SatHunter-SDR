@@ -12,11 +12,11 @@ val gitRev: String = providers.exec { commandLine("git", "rev-parse", "--short=7
 
 android {
     namespace = "io.z2labs.sathunter"
-    compileSdk = 35
+    compileSdk = 36
     defaultConfig {
         applicationId = "io.z2labs.sathunter"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         // CI: versionCode grows with every build (so a newer APK always installs over an older
         // one, which the in-app updater needs), versionName is the release tag without the "v"
         versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 10
@@ -25,6 +25,20 @@ android {
         val buildTime = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString()
         buildConfigField("String", "BUILD_TIME", "\"$buildTime\"")
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
+    }
+    // Two builds from one source: "github" (the APK on the GitHub releases, updates itself from
+    // there; the lab uses it) and "play" (Google Play: no self-update, which Play forbids, and a
+    // random lab link PIN)
+    flavorDimensions += "store"
+    productFlavors {
+        create("github") {
+            dimension = "store"
+            buildConfigField("boolean", "SELF_UPDATE", "true")
+        }
+        create("play") {
+            dimension = "store"
+            buildConfigField("boolean", "SELF_UPDATE", "false")
+        }
     }
     buildFeatures {
         compose = true

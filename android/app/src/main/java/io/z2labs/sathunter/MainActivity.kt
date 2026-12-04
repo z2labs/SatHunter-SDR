@@ -157,8 +157,19 @@ class MainActivity : ComponentActivity() {
         // Look for a newer release once per start; the lab link can ask for an update too
         val upd by updater.state.collectAsState()
         var updDismissed by remember { mutableStateOf(false) }
-        LaunchedEffect(Unit) { updater.check() }
-        LaunchedEffect(st.updateReq) { if (st.updateReq > 0) { updDismissed = false; updater.check(st.updatePrerelease, thenInstall = true) } }
+        // The Play build never updates itself (Play policy): Play does it
+        LaunchedEffect(Unit) { if (BuildConfig.SELF_UPDATE) updater.check() }
+        LaunchedEffect(st.updateReq) {
+            if (BuildConfig.SELF_UPDATE && st.updateReq > 0) { updDismissed = false; updater.check(st.updatePrerelease, thenInstall = true) }
+        }
+        // Play build: the lab link PIN is random each time unless the user sets one (the GitHub
+        // build keeps the lab's fixed default)
+        LaunchedEffect(st.labPin) {
+            if (!BuildConfig.SELF_UPDATE && st.labPin == "1027" && !prefs.getBoolean("play_pin_reset", false)) {
+                prefs.edit().putBoolean("play_pin_reset", true).apply()
+                engine.labPin("")
+            }
+        }
         // The engine closes a recording itself when the receiver stops: publish the file
         LaunchedEffect(st.recording == null) { if (st.recording == null) recorder.finishedElsewhere() }
         val saved by recorder.saved.collectAsState()
@@ -186,7 +197,7 @@ class MainActivity : ComponentActivity() {
         Scaffold(
             containerColor = Bg,
             topBar = {
-                if (!full && !updDismissed) UpdateBanner(upd, onUpdate = { updater.install(it) }, onDismiss = { updDismissed = true })
+                if (BuildConfig.SELF_UPDATE && !full && !updDismissed) UpdateBanner(upd, onUpdate = { updater.install(it) }, onDismiss = { updDismissed = true })
             },
             bottomBar = {
                 if (!full && !landscape) NavigationBar {

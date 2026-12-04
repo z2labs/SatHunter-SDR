@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -259,35 +260,67 @@ fun SettingsScreen(
 
         HorizontalDivider(Modifier.padding(top = 12.dp))
         Section("Updates")
-        val upd by updater.state.collectAsState()
-        var pre by remember { mutableStateOf(updater.includePrerelease) }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Beta and lab builds too", Modifier.weight(1f), fontSize = 14.sp)
-            Switch(checked = pre, onCheckedChange = { pre = it; updater.includePrerelease = it })
+        if (!BuildConfig.SELF_UPDATE) {
+            Text("Updates come through Google Play.", color = Dim, fontSize = 12.sp)
+        } else {
+            val upd by updater.state.collectAsState()
+            var pre by remember { mutableStateOf(updater.includePrerelease) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Beta and lab builds too", Modifier.weight(1f), fontSize = 14.sp)
+                Switch(checked = pre, onCheckedChange = { pre = it; updater.includePrerelease = it })
+            }
+            Text(updateText(upd), color = Dim, fontSize = 12.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { updater.check(pre) }) { Text("Check now") }
+                (upd as? Updater.State.Available)?.let { a -> Button(onClick = { updater.install(a.rel) }) { Text("Install ${a.rel.tag}") } }
+            }
+            // Unattended (lab) updates: Android 12+ installs updates of this app without the dialog;
+            // reopening it afterwards needs "Display over other apps"
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            val overlay = android.provider.Settings.canDrawOverlays(ctx)
+            Text(
+                if (!updater.silentWorks) "Updates need a tap on Install on this phone (it refuses installs without confirmation)."
+                else if (overlay) "Unattended updates: the app reopens itself after an update." else "Unattended updates: allow \"Display over other apps\" so the app reopens itself after an update (lab runs overnight).",
+                color = Dim, fontSize = 12.sp,
+            )
+            if (!overlay) Button(onClick = {
+                ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:${ctx.packageName}"))
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            }) { Text("Allow reopening") }
         }
-        Text(updateText(upd), color = Dim, fontSize = 12.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { updater.check(pre) }) { Text("Check now") }
-            (upd as? Updater.State.Available)?.let { a -> Button(onClick = { updater.install(a.rel) }) { Text("Install ${a.rel.tag}") } }
-        }
-        // Unattended (lab) updates: Android 12+ installs updates of this app without the dialog;
-        // reopening it afterwards needs "Display over other apps"
-        val ctx = androidx.compose.ui.platform.LocalContext.current
-        val overlay = android.provider.Settings.canDrawOverlays(ctx)
-        Text(
-            if (!updater.silentWorks) "Updates need a tap on Install on this phone (it refuses installs without confirmation)."
-            else if (overlay) "Unattended updates: the app reopens itself after an update." else "Unattended updates: allow \"Display over other apps\" so the app reopens itself after an update (lab runs overnight).",
-            color = Dim, fontSize = 12.sp,
-        )
-        if (!overlay) Button(onClick = {
-            ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:${ctx.packageName}"))
-                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
-        }) { Text("Allow reopening") }
 
         HorizontalDivider(Modifier.padding(top = 12.dp))
         Section("About")
         Text("SatHunterSDR ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_REV})", fontSize = 14.sp)
         Text("Z2Labs · GPL-3.0-or-later · github.com/z2labs/SatHunter-SDR", color = Dim, fontSize = 12.sp)
         Text("Satellite data: SatNOGS DB (CC BY-SA 4.0), CelesTrak.", color = Dim, fontSize = 12.sp)
+        var licences by remember { mutableStateOf(false) }
+        Button(onClick = { licences = true }) { Text("Open-source licences") }
+        if (licences) LicencesDialog { licences = false }
     }
+}
+
+/** The licences of everything in the app (assets/licenses.txt, made by tools/make_licenses.py in CI) */
+@Composable
+private fun LicencesDialog(onClose: () -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val text = remember {
+        runCatching { ctx.assets.open("licenses.txt").bufferedReader().use { it.readText() } }
+            .getOrDefault("SatHunterSDR is free software under the GNU GPL v3.0 or later.\n" +
+                "Source and licences: https://github.com/z2labs/SatHunter-SDR")
+    }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onClose,
+        confirmButton = { androidx.compose.material3.TextButton(onClick = onClose) { Text("Close") } },
+        title = { Text("Open-source licences") },
+        text = {
+            // 300 kB of text: a lazy list of lines, not one Text
+            val lines = remember(text) { text.lines() }
+            androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 480.dp)) {
+                items(lines.size) { i ->
+                    Text(lines[i], fontSize = 10.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, lineHeight = 12.sp)
+                }
+            }
+        },
+    )
 }
