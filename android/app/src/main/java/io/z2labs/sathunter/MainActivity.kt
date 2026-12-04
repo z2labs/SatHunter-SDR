@@ -162,14 +162,6 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(st.updateReq) {
             if (BuildConfig.SELF_UPDATE && st.updateReq > 0) { updDismissed = false; updater.check(st.updatePrerelease, thenInstall = true) }
         }
-        // Play build: the lab link PIN is random each time unless the user sets one (the GitHub
-        // build keeps the lab's fixed default)
-        LaunchedEffect(st.labPin) {
-            if (!BuildConfig.SELF_UPDATE && st.labPin == "1027" && !prefs.getBoolean("play_pin_reset", false)) {
-                prefs.edit().putBoolean("play_pin_reset", true).apply()
-                engine.labPin("")
-            }
-        }
         // The engine closes a recording itself when the receiver stops: publish the file
         LaunchedEffect(st.recording == null) { if (st.recording == null) recorder.finishedElsewhere() }
         val saved by recorder.saved.collectAsState()

@@ -9,6 +9,8 @@ CI builds both flavours from one source on every run:
 | `github` | `SatHunterSDR.apk` (GitHub releases) | updates itself from the GitHub releases | fixed default (1027) |
 | `play` | `SatHunterSDR-play.aab` (upload to Play Console) | through Google Play only | random each time unless set |
 
+In both, the lab link is off until "Lab testing mode" is ticked in Settings; until then nothing listens on the network.
+
 The `play` manifest has no `REQUEST_INSTALL_PACKAGES`, `UPDATE_PACKAGES_WITHOUT_USER_ACTION` or
 `SYSTEM_ALERT_WINDOW` (Play forbids an app updating itself outside Play); CI fails if one appears. Both
 target API 36 (required for new apps and updates since 2026-08-31). The Settings -> About ->

@@ -21,7 +21,7 @@ The app downloads public satellite data from **SatNOGS DB / SatNOGS Network** (L
 db.satnogs.org, network.satnogs.org) and **CelesTrak** (celestrak.org). These requests contain no personal
 data and no location; the servers see the phone's IP address like any web request.
 
-The optional **lab link** (Settings, off by default) opens a PIN-protected connection on your local network
+The optional **lab testing mode** (Settings, off by default) opens a PIN-protected connection on your local network
 for measurement software on your own PC; nothing leaves your network.
 
 ## Children

@@ -233,22 +233,35 @@ fun SettingsScreen(
         }
 
         HorizontalDivider(Modifier.padding(top = 12.dp))
-        Section("Debug")
+        Section("Lab testing")
+        val labCtx = androidx.compose.ui.platform.LocalContext.current
+        // Off by default: nothing listens on the network until this box is ticked
         Row(verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.material3.Checkbox(checked = st.debugMode, onCheckedChange = { on ->
+                // Play build: the first time it is switched on, the PIN becomes random (the GitHub
+                // build keeps the lab's fixed default)
+                val prefs = labCtx.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE)
+                if (on && !BuildConfig.SELF_UPDATE && st.labPin == "1027" && !prefs.getBoolean("play_pin_reset", false)) {
+                    prefs.edit().putBoolean("play_pin_reset", true).apply()
+                    engine.labPin("")
+                }
+                engine.debugMode(on)
+            })
             Column(Modifier.weight(1f)) {
-                Text("Debug mode (lab link)", fontSize = 14.sp)
+                Text("Lab testing mode", fontSize = 14.sp)
                 Text(
-                    "Measurements over the LAN: a PC on the same Wi-Fi or USB Ethernet drives a signal generator and reads the receiver (tools/lab/lab.py). The lab console on the receiver screen shows the address and the PIN.",
+                    "For measurements only. Opens a PIN-protected link on the local network: a PC on the same Wi-Fi or USB Ethernet drives a signal generator and reads the receiver (tools/lab/lab.py). The lab console on the receiver screen shows the address and the PIN. Off: nothing listens on the network.",
                     color = Dim, fontSize = 12.sp,
                 )
             }
-            Switch(checked = st.debugMode, onCheckedChange = { engine.debugMode(it) })
         }
-        var pin by remember(st.labPin) { mutableStateOf(st.labPin) }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(pin, { pin = it.filter(Char::isDigit).take(8) }, label = { Text("Lab PIN (4-8 digits, empty = random)") }, singleLine = true,
-                modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
-            Button(onClick = { engine.labPin(pin) }) { Text("Set") }
+        if (st.debugMode) {
+            var pin by remember(st.labPin) { mutableStateOf(st.labPin) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(pin, { pin = it.filter(Char::isDigit).take(8) }, label = { Text("Lab PIN (4-8 digits, empty = random)") }, singleLine = true,
+                    modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
+                Button(onClick = { engine.labPin(pin) }) { Text("Set") }
+            }
         }
 
         HorizontalDivider(Modifier.padding(top = 12.dp))
