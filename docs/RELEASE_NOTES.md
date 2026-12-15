@@ -1,4 +1,4 @@
-# SatHunterSDR 0.2.0 beta 13
+# SatHunterSDR 0.2.0 beta 14
 
 Android satellite-hunting SDR receiver. Install the APK below (allow installs from your browser or
 file manager when asked).
@@ -6,6 +6,17 @@ file manager when asked).
 **Coming from beta 1 or beta 2: uninstall the old app once** (Android says it "conflicts with an
 existing package"). Those builds had a throw-away signature; from beta 3 on every APK is signed
 with the same Z2Labs key and installs over the previous one.
+
+## New in beta 14
+
+- **Google Play build**: the release now also carries `SatHunterSDR-play.aab`, the bundle for Google Play. It is
+  the same app without the in-app updater (Play updates it) and without the permissions the updater needs.
+  The APK below is unchanged and keeps updating itself from GitHub. The two are signed differently on the
+  phone, so to switch between them uninstall the other one first.
+- **Lab testing mode** (Settings, "Lab testing"): the lab link and its PIN field are now off until this box
+  is ticked; while it is off the app opens no network port at all.
+- **Open-source licences** (Settings, About): the licence texts of every library and data source the app uses.
+- **Android 16**: the app targets API 36.
 
 ## New in beta 13
 
