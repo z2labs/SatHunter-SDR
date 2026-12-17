@@ -1,0 +1,100 @@
+name: ESP-SDR firmware
+
+# Builds the ESP-SDR firmware (github.com/ESPARGOS/esp-sdr, GPL-3.0) for the chips the app can
+# flash over USB, at the commit pinned in firmware/esp-sdr.json, and publishes the set as the
+# release "esp-fw-<commit>" (esp-fw.zip). The app build bundles that zip.
+
+on:
+  workflow_dispatch:
+  push:
+    paths: [firmware/esp-sdr.json]
+
+permissions:
+  contents: write
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+      commit: ${{ steps.m.outputs.commit }}
+      repo: ${{ steps.m.outputs.repo }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ESPARGOS/esp-sdr
+          ref: main
+          path: esp-sdr-catalog
+          fetch-depth: 0
+      - id: m
+        run: |
+          repo=$(jq -r .repo firmware/esp-sdr.json)
+          commit=$(jq -r .commit firmware/esp-sdr.json)
+          git -C esp-sdr-catalog checkout -q "$commit"
+          echo "repo=$repo" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          want=$(jq -c .profiles firmware/esp-sdr.json)
+          echo "matrix=$(jq -c --argjson want "$want" '{include: [.profiles[] | select(.id as $i | $want | index($i))]}' esp-sdr-catalog/firmware-targets.json)" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.plan.outputs.repo }}
+          ref: ${{ needs.plan.outputs.commit }}
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          repository: espressif/esp-idf
+          ref: ${{ matrix.idf_ref }}
+          path: .esp-idf
+          submodules: recursive
+      - uses: actions/cache@v4
+        with:
+          path: ~/.espressif
+          key: idf-${{ runner.os }}-${{ matrix.idf_ref }}-${{ matrix.target }}
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y git wget flex bison gperf cmake ninja-build ccache libffi-dev libssl-dev python3-venv libusb-1.0-0
+      - run: .esp-idf/install.sh "${{ matrix.target }}"
+      - shell: bash
+        run: |
+          source .esp-idf/export.sh
+          python tools/build_firmware.py --profile "${{ matrix.id }}" --version "${{ needs.plan.outputs.commit }}" --output artifacts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fw-${{ matrix.id }}
+          path: artifacts/${{ matrix.id }}/
+          if-no-files-found: error
+
+  release:
+    needs: [plan, build]
+    if: always() && needs.build.result != 'cancelled'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: fw-*
+          path: dl
+      - name: Zip (one folder per profile: manifest.json, flash_args, images)
+        run: |
+          mkdir esp-fw
+          for d in dl/fw-*; do cp -r "$d" "esp-fw/${d#dl/fw-}"; done
+          ls -R esp-fw
+          (cd esp-fw && zip -qr ../esp-fw.zip .)
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="esp-fw-$(echo ${{ needs.plan.outputs.commit }} | cut -c1-7)"
+          gh release delete "$tag" -y --cleanup-tag -R "$GITHUB_REPOSITORY" 2>/dev/null || true
+          gh release create "$tag" esp-fw.zip -R "$GITHUB_REPOSITORY" --prerelease \
+            --title "ESP-SDR firmware ${tag#esp-fw-}" \
+            --notes "ESP-SDR firmware (GPL-3.0, https://github.com/${{ needs.plan.outputs.repo }}/tree/${{ needs.plan.outputs.commit }}) built for the chips SatHunterSDR can flash over USB. Bundled into the app; not for direct download."
