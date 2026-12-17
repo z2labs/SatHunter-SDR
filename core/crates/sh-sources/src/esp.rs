@@ -680,6 +680,10 @@ fn burst_worker(port: &mut CdcPort, prof: &EspProfile, sh: &Arc<Shared>, sink: &
     let mut buf: Vec<u8> = Vec::with_capacity(65536);
     let mut rx = Vec::with_capacity(65536);
     let mut bad = 0u32;
+    // Automatic gain in software: the firmware's hardware AGC settles again for every capture
+    // (about 150 ms each, a third of the capture rate on a C6)
+    let mut auto_gain = (prof.gain_min + prof.gain_max) / 2;
+    let mut sent_gain: Option<i32> = None;
     while sh.run.load(Ordering::SeqCst) {
         if sh.dirty.swap(false, Ordering::SeqCst) || cur.is_none() {
             let w = *sh.want.lock().unwrap_or_else(|e| e.into_inner());
@@ -688,13 +692,17 @@ fn burst_worker(port: &mut CdcPort, prof: &EspProfile, sh: &Arc<Shared>, sink: &
             if command(port, &format!("FREQ {mhz}"), "OK", t).is_none() {
                 log::warn!("ESP-SDR: FREQ {mhz} refused");
             }
-            let g = if w.agc { "GAIN HARDWARE".to_string() } else { format!("GAIN MANUAL {}", w.gain.clamp(prof.gain_min, prof.gain_max)) };
-            if command(port, &g, "OK", t).is_none() {
-                log::warn!("ESP-SDR: {g} refused");
-            }
+            sent_gain = None;
             cur = Some((w, mhz as f64 * 1e6 / (1.0 - w.ppm * 1e-6)));
         }
         let Some((w, center)) = cur else { continue };
+        let g = if w.agc { auto_gain } else { w.gain.clamp(prof.gain_min, prof.gain_max) };
+        if sent_gain != Some(g) {
+            if command(port, &format!("GAIN MANUAL {g}"), "OK", t).is_none() {
+                log::warn!("ESP-SDR: GAIN MANUAL {g} refused");
+            }
+            sent_gain = Some(g);
+        }
         let Some(code) = rate_code(w.rate) else { break };
         let n = prof.max_samples.clamp(256, 16380);
         buf.clear();
@@ -729,6 +737,15 @@ fn burst_worker(port: &mut CdcPort, prof: &EspProfile, sh: &Arc<Shared>, sink: &
         match got {
             Some((Ok(v), _)) => {
                 bad = 0;
+                if w.agc {
+                    // Peak of the capture (before DC removal it was within +-1): aim for 25-80 % of full scale
+                    let peak = v.iter().fold(0.0f32, |m, c| m.max(c.re.abs()).max(c.im.abs()));
+                    if peak > 0.8 {
+                        auto_gain = (auto_gain - 4).max(prof.gain_min);
+                    } else if peak < 0.25 {
+                        auto_gain = (auto_gain + 2).min(prof.gain_max);
+                    }
+                }
                 if !sink.push(Block { center_hz: center, rate: w.rate, samples: v, gapped: true }) {
                     break;
                 }
