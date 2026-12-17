@@ -1,5 +1,12 @@
 {
+  "_note": "ESP-SDR firmware the app bundles and can flash over USB (built by .github/workflows/esp-firmware.yml)",
   "repo": "ESPARGOS/esp-sdr",
   "commit": "3ab3b65bb62f2d9427ee33c2c3b627427e729294",
-  "profiles": ["esp32s3", "esp32c3", "esp32c5", "esp32c6", "esp32c61"]
+  "profiles": [
+    "esp32s3",
+    "esp32c3",
+    "esp32c5",
+    "esp32c6",
+    "esp32c61"
+  ]
 }
