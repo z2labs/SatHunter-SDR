@@ -83,7 +83,7 @@ jobs:
         with:
           pattern: fw-*
           path: dl
-      - name: Zip (one folder per profile: manifest.json, flash_args, images)
+      - name: "Zip: one folder per profile with manifest.json, flash_args and the images"
         run: |
           mkdir esp-fw
           for d in dl/fw-*; do cp -r "$d" "esp-fw/${d#dl/fw-}"; done
