@@ -1,7 +1,7 @@
 From 8b2a03b8bf1b4e0532b8d00a27a26442a8f0117e Mon Sep 17 00:00:00 2001
 From: Zoltan Doczi <zoltan.doczi@gmail.com>
 Date: Thu, 17 Dec 2026 18:11:34 +0100
-Subject: [PATCH 5/9] C6 IQ: direct FIFO writes, 8 kB TX queue, noise-scaled
+Subject: [PATCH 05/10] C6 IQ: direct FIFO writes, 8 kB TX queue, noise-scaled
  default shift
 
 ---
