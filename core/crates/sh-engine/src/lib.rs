@@ -1134,7 +1134,12 @@ fn esp_status(i: &Inner) -> Value {
     let target = esp_target(&p.chip);
     let bundled = esp_bundle(i, &target).ok().map(|(_, _, rev, date)| {
         let short: String = rev.chars().take(7).collect();
-        json!({ "revision": short, "build_date": date, "current": !short.is_empty() && p.firmware.contains(&short) })
+        // same commit, same build date, and both stock or both patched ("+" on the board)
+        let current = !short.is_empty()
+            && p.firmware.contains(&short)
+            && (date.is_empty() || p.firmware.contains(&date))
+            && rev.contains("-dirty") == p.firmware.contains(&format!("{short}+"));
+        json!({ "revision": short, "build_date": date, "current": current })
     });
     // Offer the bundled firmware when it is not the one on the board and not older than it
     let offer = bundled.as_ref().and_then(|b| {

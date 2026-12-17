@@ -81,6 +81,17 @@ jobs:
           else
             echo "::warning title=ESP firmware::release $tag not found: the app is built without bundled ESP-SDR firmware"
           fi
+          # Experimental builds (firmware/patches-dev, release esp-fw-dev) replace their chips
+          if [ -f firmware/patches-dev/targets ] && [ -f android/app/src/main/assets/espfw.zip ] &&
+             gh release download esp-fw-dev -p esp-fw-dev.zip -D /tmp -R "$GITHUB_REPOSITORY" --clobber; then
+            mkdir -p /tmp/espfw && (cd /tmp/espfw && unzip -q -o ../esp-fw-dev.zip)
+            for t in $(cat firmware/patches-dev/targets); do
+              [ -d "/tmp/espfw/$t" ] || continue
+              zip -q -d android/app/src/main/assets/espfw.zip "$t/*" || true
+              (cd /tmp/espfw && zip -q -r "$GITHUB_WORKSPACE/android/app/src/main/assets/espfw.zip" "$t")
+              echo "bundled the experimental $t firmware"
+            done
+          fi
       # Keep the Gradle distribution and dependencies between runs: the wrapper download comes from
       # GitHub release assets, which returned 504 for over an hour on 2026-11-08
       - uses: actions/cache@v4
