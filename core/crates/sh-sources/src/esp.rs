@@ -31,6 +31,8 @@ use std::time::{Duration, Instant};
 
 pub const FMIN: f64 = 2204e6;
 pub const FMAX: f64 = 2804e6;
+/// Width of the notch on the C6's folded LO leakage (it wobbles by a few hundred Hz)
+const LEAK_NOTCH_HZ: f64 = 1500.0;
 pub const RATES: [f64; 3] = [250_000.0, 125_000.0, 62_500.0];
 
 pub fn crc32(p: &[u8]) -> u32 {
@@ -106,6 +108,8 @@ pub struct Parser {
     pub crc_errors: u64,
     pub gaps: u64,
     expect_dec: u32,
+    /// C6: notch for the LO leakage folded into the band (rotation per sample, pole radius, state)
+    notch: Option<(Complex32, f32, Complex32)>,
 }
 
 impl Parser {
@@ -121,7 +125,15 @@ impl Parser {
             crc_errors: 0,
             gaps: 0,
             expect_dec: decimation(rate),
+            notch: None,
         }
+    }
+
+    /// Notch a tone at `hz` from the stream centre (RF orientation), `bw` Hz wide.
+    pub fn set_notch(&mut self, rate: f64, hz: f64, bw: f64) {
+        let w = 2.0 * std::f64::consts::PI * hz / rate;
+        let r = (1.0 - std::f64::consts::PI * bw / rate).clamp(0.9, 0.9999) as f32;
+        self.notch = Some((Complex32::new(w.cos() as f32, w.sin() as f32), r, Complex32::new(0.0, 0.0)));
     }
 
     pub fn set_residual(&mut self, rate: f64, resid: f64) {
@@ -197,6 +209,13 @@ impl Parser {
             for v in out[start..].iter_mut() {
                 // DC removal, and conjugate: the S3 puts RF above the LO at negative frequencies
                 *v = Complex32::new(v.re - self.dc_i as f32, -(v.im - self.dc_q as f32));
+                if let Some((rot, r, ref mut z)) = self.notch {
+                    // y = x - e^{jw} x[-1] + r e^{jw} y[-1]: zero on the unit circle at w, pole just inside
+                    let x = *v;
+                    let y = x + *z;
+                    *z = rot * (y * r - x);
+                    *v = y;
+                }
                 if self.nco_step != 0.0 {
                     let (s, c) = self.nco_ph.sin_cos();
                     *v *= Complex32::new(c as f32, s as f32);
@@ -521,6 +540,13 @@ pub fn nco_slack(rate: f64) -> f64 {
     rate / 8.0
 }
 
+/// Where the C6's LO leakage shows up in its stream, Hz from the centre: at -NCO, folded into the
+/// band by the on-chip decimation (it sits on the grid of multiples of the output rate from the LO).
+pub fn leak_offset(nco: i64, rate: f64) -> f64 {
+    let f = -(nco as f64);
+    f - rate * (f / rate).round()
+}
+
 fn start_stream_nco(port: &mut CdcPort, s: &Settings) -> f64 {
     let (mhz, nco) = nco_plan(s.freq, s.ppm);
     command(port, &format!("FREQ {mhz}"), "OK", Duration::from_millis(1500));
@@ -630,6 +656,9 @@ fn worker(id: UsbId, sh: Arc<Shared>, sink: Sink) {
                         start_stream(&mut port, &want)
                     };
                     parser = Parser::new(want.rate, resid);
+                    if prof.iq_nco {
+                        parser.set_notch(want.rate, leak_offset(nco_plan(center, want.ppm).1, want.rate), LEAK_NOTCH_HZ);
+                    }
                     tail.clear();
                 }
             }
@@ -685,6 +714,9 @@ fn worker(id: UsbId, sh: Arc<Shared>, sink: Sink) {
                         start_stream(&mut port, &c)
                     };
                     parser = Parser::new(c.rate, resid);
+                    if prof.iq_nco {
+                        parser.set_notch(c.rate, leak_offset(nco_plan(center, c.ppm).1, c.rate), LEAK_NOTCH_HZ);
+                    }
                     continue;
                 }
             }
@@ -1032,12 +1064,41 @@ mod tests {
     }
 
     #[test]
+    fn notch_removes_a_tone() {
+        let rate = 250e3;
+        let mut p = Parser::new(rate, 0.0);
+        p.set_notch(rate, 26_500.0, 1500.0);
+        // feed a tone at +26.5 kHz (RF orientation) as IQS1 frames: the parser conjugates, so send it mirrored
+        let n = 8192;
+        let iq: Vec<(i8, i8)> = (0..n)
+            .map(|k| {
+                let ph = -2.0 * std::f64::consts::PI * 26_500.0 * k as f64 / rate;
+                ((60.0 * ph.cos()) as i8, (60.0 * ph.sin()) as i8)
+            })
+            .collect();
+        let mut out = Vec::new();
+        for (j, c) in iq.chunks(512).enumerate() {
+            p.push(&frame(j as u32, (j * 512) as u64, c, 64), &mut out);
+        }
+        let tail = &out[out.len() - 2048..];
+        let pw: f32 = tail.iter().map(|v| v.norm_sqr()).sum::<f32>() / tail.len() as f32;
+        let k = (1i32 << 0) as f32 / 32768.0 * 60.0;
+        assert!(pw < 0.01 * k * k, "tone left: {pw} vs {}", k * k);
+    }
+
+    #[test]
     fn c6_nco_plan() {
         assert_eq!(nco_plan(2_437_300_000.0, 0.0), (2437, 300_000));
         assert_eq!(nco_plan(2_437_600_000.0, 0.0), (2438, -400_000));
         let (mhz, nco) = nco_plan(2_400_000_000.0, 10.0); // 24 kHz low
         assert_eq!((mhz, nco), (2400, -24_000));
         assert_eq!(nco_slack(250e3), 31_250.0);
+        // measured on a C6 (2026-12-17): NCO +37 kHz -> -37 kHz, +223.5 kHz -> +26.5 kHz,
+        // -311 kHz -> +61 kHz, +410 kHz -> +90 kHz (250 kS/s)
+        assert_eq!(leak_offset(37_000, 250e3), -37_000.0);
+        assert_eq!(leak_offset(223_500, 250e3), 26_500.0);
+        assert_eq!(leak_offset(-311_000, 250e3), 61_000.0);
+        assert_eq!(leak_offset(410_000, 250e3), 90_000.0);
     }
 
     #[test]
