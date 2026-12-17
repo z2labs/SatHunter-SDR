@@ -62,7 +62,7 @@ for nco in (37_000, 223_500):
 print(f"generator on (txvga {vga}):")
 for target, off in ((37_000, 0), (37_000, 20_000), (37_000, -20_000), (223_500, 0), (223_500, 30_000), (-311_000, 10_000), (410_000, -15_000)):
     rf = LO * 1e6 + target + off
-    gen(cmd="cw", offset=rf - HLO, scale=0.5); time.sleep(0.3)
+    gen(cmd="cw", offset=rf - HLO, scale=0.5); time.sleep(1.2)
     f, db, c = capture(target)
     t = tones(f, db, 8)
     main = max(t, key=lambda x: x[1]) if t else (float("nan"), 0)
