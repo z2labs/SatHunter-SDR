@@ -154,6 +154,10 @@ pub struct Filter {
     pub min_el: f64,
     pub search: String,
     pub sort: SortBy,
+    /// Only downlinks the current receiver can tune (the engine fills `tune_range`)
+    pub receiver_only: bool,
+    #[serde(skip)]
+    pub tune_range: Option<(f64, f64)>,
 }
 
 impl Default for Filter {
@@ -166,13 +170,18 @@ impl Default for Filter {
             min_el: 5.0,
             search: String::new(),
             sort: SortBy::Pass,
+            receiver_only: true,
+            tune_range: None,
         }
     }
 }
 
 impl Filter {
     pub fn tx_matches(&self, t: &Transmitter) -> bool {
-        self.bands.contains(&t.band()) && (!self.amateur_only || t.amateur()) && (!self.active_only || t.active())
+        self.bands.contains(&t.band())
+            && (!self.amateur_only || t.amateur())
+            && (!self.active_only || t.active())
+            && self.tune_range.is_none_or(|(a, b)| (a..=b).contains(&t.centre()))
     }
 
     pub fn search_matches(&self, s: &Satellite) -> bool {

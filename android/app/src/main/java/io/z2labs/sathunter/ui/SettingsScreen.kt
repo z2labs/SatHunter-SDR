@@ -75,7 +75,7 @@ fun SettingsScreen(
             if (st.sourceStatus.isNotEmpty()) st.sourceStatus else "Plug in an RTL-SDR, an ESP32 with ESP-SDR firmware (its native USB port) or an ESP32-S31 with the stream firmware (its high-speed USB port) with an OTG cable. The S3 and the S31 are full receivers; the C5, C6 and other ESP32s show the spectrum and waterfall only.",
             color = Dim, fontSize = 12.sp,
         )
-        if ("esp" in st.devices && (st.esp.chip.isNotEmpty() || st.esp.flashStage.isNotEmpty())) EspFirmwareRow(st.esp) { engine.espFlash() }
+        if ("esp" in st.devices && (st.esp.chip.isNotEmpty() || st.esp.flashStage.isNotEmpty() || st.esp.offer == "install")) EspFirmwareRow(st.esp) { engine.espFlash() }
         Text("Sample rate", fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for (r in st.rates.ifEmpty { listOf(2_400_000.0, 2_048_000.0, 1_024_000.0, 250_000.0) }) {
@@ -362,7 +362,10 @@ private fun EspFirmwareRow(e: io.z2labs.sathunter.EspState, onInstall: () -> Uni
         } else {
             if (e.flashError.isNotEmpty()) Text("Install failed: ${e.flashError}", color = androidx.compose.ui.graphics.Color(0xFFFF6B6B), fontSize = 12.sp)
             else if (e.flashDone && e.flashStage == "Firmware installed") Text("Firmware installed.", fontSize = 12.sp)
-            if (e.chip.isNotEmpty() && e.bundledRevision.isNotEmpty()) {
+            if (e.offer == "install") {
+                Text("An ESP32 is plugged in, but no ESP-SDR firmware answers on it.", color = Dim, fontSize = 12.sp)
+                Button(onClick = { ask = true }, modifier = Modifier.padding(top = 4.dp)) { Text("Install ESP-SDR") }
+            } else if (e.chip.isNotEmpty() && e.bundledRevision.isNotEmpty()) {
                 Button(onClick = { ask = true }, modifier = Modifier.padding(top = 4.dp)) {
                     Text(if (e.bundledCurrent) "Reinstall firmware" else "Install firmware ${e.bundledRevision}")
                 }
@@ -375,8 +378,8 @@ private fun EspFirmwareRow(e: io.z2labs.sathunter.EspState, onInstall: () -> Uni
             title = { Text("Install ESP-SDR firmware?") },
             text = {
                 Text(
-                    "The ESP32-${e.chip} gets ESP-SDR ${e.bundledDate} ${e.bundledRevision} (github.com/ESPARGOS/esp-sdr) over this USB cable. " +
-                        "It takes about a minute; the board restarts twice. Its current firmware is overwritten.",
+                    (if (e.chip.isEmpty()) "The board gets the ESP-SDR firmware for its chip" else "The ESP32-${e.chip} gets ESP-SDR ${e.bundledDate} ${e.bundledRevision}") +
+                        " (github.com/ESPARGOS/esp-sdr) over this USB cable. It takes about a minute; the board restarts twice. Its current firmware is overwritten.",
                 )
             },
             confirmButton = { TextButton(onClick = { ask = false; onInstall() }) { Text("Install") } },

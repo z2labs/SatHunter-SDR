@@ -20,6 +20,11 @@ pub struct Image {
     pub data: Vec<u8>,
 }
 
+/// ESP-IDF target name for a ROM chip ID
+pub fn chip_name(id: u32) -> Option<&'static str> {
+    ["esp32s3", "esp32c3", "esp32c6", "esp32c5", "esp32c61", "esp32h2", "esp32s2"].into_iter().find(|t| chip_id(t) == Some(id))
+}
+
 /// ROM chip IDs (esptool IMAGE_CHIP_ID) by ESP-IDF target name
 pub fn chip_id(target: &str) -> Option<u32> {
     Some(match target {
@@ -194,9 +199,8 @@ fn reset_to_loader(port: &mut CdcPort) {
 /// reset and returns where it is now (None = gone). `progress(stage, 0..1)`.
 pub fn flash(
     id: UsbId,
-    target: &str,
-    flash_size: u32,
-    images: &[Image],
+    target: Option<&str>,
+    load: &dyn Fn(&str) -> Result<(u32, Vec<Image>), String>,
     reopen: &mut dyn FnMut(Duration) -> Option<UsbId>,
     progress: &mut dyn FnMut(&str, f32),
 ) -> Result<(), String> {
@@ -226,17 +230,20 @@ pub fn flash(
         drop(rom);
         std::thread::sleep(Duration::from_millis(600));
     };
-    // The right chip? GET_SECURITY_INFO: flags u32, crypt count u8, key purposes [7], chip ID u32
-    if let Some(want) = chip_id(target) {
-        if let Ok((d, _)) = rom.command(0x14, &[], 0, Duration::from_millis(1000)) {
-            if d.len() >= 16 {
-                let got = u32::from_le_bytes([d[12], d[13], d[14], d[15]]);
-                if got != want {
-                    return Err(format!("this board is not an {target} (ROM chip ID {got}): nothing was written"));
-                }
-            }
+    // Which chip? GET_SECURITY_INFO: flags u32, crypt count u8, key purposes [7], chip ID u32
+    let rom_chip = rom.command(0x14, &[], 0, Duration::from_millis(1000)).ok().and_then(|(d, _)| (d.len() >= 16).then(|| u32::from_le_bytes([d[12], d[13], d[14], d[15]])));
+    let target: String = match (target, rom_chip) {
+        (Some(t), Some(got)) if chip_id(t).is_some_and(|w| w != got) => {
+            return Err(format!("this board is not an {t} (ROM chip ID {got}): nothing was written"));
         }
-    }
+        (Some(t), _) => t.to_string(),
+        (None, Some(got)) => chip_name(got).ok_or_else(|| format!("unknown chip (ROM chip ID {got}): nothing was written"))?.to_string(),
+        (None, None) => return Err("the bootloader did not say which chip this is: nothing was written".into()),
+    };
+    let target = target.as_str();
+    progress(&format!("Found an {target}"), 0.04);
+    let (flash_size, images) = load(target)?;
+    let images = &images[..];
     rom.command(0x0D, &le(&[0, 0]), 0, Duration::from_secs(3)).map_err(|e| format!("SPI attach: {e}"))?;
     rom.command(0x0B, &le(&[0, flash_size, 64 << 10, 4 << 10, 256, 0xFFFF]), 0, Duration::from_secs(3)).map_err(|e| format!("SPI flash parameters: {e}"))?;
     const BLOCK: usize = 0x400;
