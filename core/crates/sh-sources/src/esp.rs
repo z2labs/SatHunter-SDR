@@ -110,6 +110,18 @@ pub struct Parser {
     expect_dec: u32,
     /// C6: notch for the LO leakage folded into the band (rotation per sample, pole radius, state)
     notch: Option<(Complex32, f32, Complex32)>,
+    /// C6: blind I/Q imbalance correction (images mirror around the chip's LO, not the centre)
+    iq_fix: Option<IqFix>,
+}
+
+/// y = x + w conj(x) e^{j 2 pi 2 f_lo n}, w adapted so that y is circular (E[y_lo^2] = 0).
+#[derive(Clone, Copy)]
+struct IqFix {
+    w: Complex32,
+    ph: Complex32,
+    rot: Complex32,
+    p: f32,
+    n: u32,
 }
 
 impl Parser {
@@ -126,7 +138,26 @@ impl Parser {
             gaps: 0,
             expect_dec: decimation(rate),
             notch: None,
+            iq_fix: None,
         }
+    }
+
+    /// Correct the I/Q imbalance of a receiver whose LO sits `lo_hz` from the stream centre
+    /// (RF orientation). `w` carries the estimate over from the previous stream.
+    pub fn set_iq_fix(&mut self, rate: f64, lo_hz: f64, w: Complex32) {
+        let a = 2.0 * std::f64::consts::PI * 2.0 * lo_hz / rate;
+        self.iq_fix = Some(IqFix {
+            w,
+            ph: Complex32::new(1.0, 0.0),
+            rot: Complex32::new(a.cos() as f32, a.sin() as f32),
+            p: 0.0,
+            n: 0,
+        });
+    }
+
+    /// The current image-correction coefficient (zero when off)
+    pub fn iq_w(&self) -> Complex32 {
+        self.iq_fix.map(|f| f.w).unwrap_or_default()
     }
 
     /// Notch a tone at `hz` from the stream centre (RF orientation), `bw` Hz wide.
@@ -209,6 +240,22 @@ impl Parser {
             for v in out[start..].iter_mut() {
                 // DC removal, and conjugate: the S3 puts RF above the LO at negative frequencies
                 *v = Complex32::new(v.re - self.dc_i as f32, -(v.im - self.dc_q as f32));
+                if let Some(ref mut f) = self.iq_fix {
+                    let x = *v;
+                    let y = x + f.w * x.conj() * f.ph;
+                    f.p = 0.999 * f.p + 0.001 * y.norm_sqr();
+                    if f.p > 0.0 {
+                        // step normalised by the power: about 0.2 s to settle at 250 kS/s
+                        let g = y * y * f.ph.conj();
+                        f.w -= g * (2e-5 / f.p);
+                    }
+                    f.ph *= f.rot;
+                    f.n += 1;
+                    if f.n & 1023 == 0 {
+                        f.ph /= f.ph.norm();
+                    }
+                    *v = y;
+                }
                 if let Some((rot, r, ref mut z)) = self.notch {
                     // y = x - e^{jw} x[-1] + r e^{jw} y[-1]: zero on the unit circle at w, pole just inside
                     let x = *v;
@@ -616,6 +663,7 @@ fn worker(id: UsbId, sh: Arc<Shared>, sink: Sink) {
     let mut cur: Option<Settings> = None;
     // C6: where the running stream is centred (RF Hz)
     let mut center = 0.0f64;
+    let mut iq_w = Complex32::new(0.0, 0.0);
     let mut parser = Parser::new(RATES[0], 0.0);
     let mut last_apply = Instant::now() - Duration::from_secs(1);
     let mut tail: Vec<u8> = Vec::new();
@@ -655,9 +703,12 @@ fn worker(id: UsbId, sh: Arc<Shared>, sink: Sink) {
                     } else {
                         start_stream(&mut port, &want)
                     };
+                    iq_w = parser.iq_w();
                     parser = Parser::new(want.rate, resid);
                     if prof.iq_nco {
-                        parser.set_notch(want.rate, leak_offset(nco_plan(center, want.ppm).1, want.rate), LEAK_NOTCH_HZ);
+                        let nco = nco_plan(center, want.ppm).1;
+                        parser.set_notch(want.rate, leak_offset(nco, want.rate), LEAK_NOTCH_HZ);
+                        parser.set_iq_fix(want.rate, -(nco as f64), iq_w);
                     }
                     tail.clear();
                 }
@@ -713,9 +764,12 @@ fn worker(id: UsbId, sh: Arc<Shared>, sink: Sink) {
                     } else {
                         start_stream(&mut port, &c)
                     };
+                    iq_w = parser.iq_w();
                     parser = Parser::new(c.rate, resid);
                     if prof.iq_nco {
-                        parser.set_notch(c.rate, leak_offset(nco_plan(center, c.ppm).1, c.rate), LEAK_NOTCH_HZ);
+                        let nco = nco_plan(center, c.ppm).1;
+                        parser.set_notch(c.rate, leak_offset(nco, c.rate), LEAK_NOTCH_HZ);
+                        parser.set_iq_fix(c.rate, -(nco as f64), iq_w);
                     }
                     continue;
                 }
@@ -1084,6 +1138,53 @@ mod tests {
         let pw: f32 = tail.iter().map(|v| v.norm_sqr()).sum::<f32>() / tail.len() as f32;
         let k = (1i32 << 0) as f32 / 32768.0 * 60.0;
         assert!(pw < 0.01 * k * k, "tone left: {pw} vs {}", k * k);
+    }
+
+    #[test]
+    fn iq_fix_removes_the_image_around_the_lo() {
+        // LO 281 kHz below the centre (outside the band): a tone at +20 kHz has its image at
+        // 2 * -281 - 20 = -582 kHz, which folds to -82 kHz at 250 kS/s
+        let rate = 250e3;
+        let (lo, f) = (-281e3, 20e3);
+        let n = 120_000;
+        let (g, phi) = (1.08f64, 0.07f64); // gain and phase error of Q
+        let iq: Vec<(i8, i8)> = (0..n)
+            .map(|k| {
+                // ideal x in RF orientation, mixed to the LO, distorted, mixed back, then mirrored for the wire
+                let t = k as f64 / rate;
+                let xl = std::f64::consts::TAU * (f - lo) * t; // phase in the LO domain
+                let (i, q) = (xl.cos(), g * (xl + phi).sin());
+                let back = std::f64::consts::TAU * lo * t;
+                let (yr, yi) = (i * back.cos() - q * back.sin(), i * back.sin() + q * back.cos());
+                ((40.0 * yr).round() as i8, (-(40.0 * yi)).round() as i8)
+            })
+            .collect();
+        let image_db = |fix: bool| {
+            let mut p = Parser::new(rate, 0.0);
+            if fix {
+                p.set_iq_fix(rate, lo, Complex32::new(0.0, 0.0));
+            }
+            let mut out = Vec::new();
+            for (j, c) in iq.chunks(512).enumerate() {
+                p.push(&frame(j as u32, (j * 512) as u64, c, 64), &mut out);
+            }
+            let tail = &out[out.len() - 16384..];
+            let tone = |hz: f64| {
+                let mut acc = Complex32::new(0.0, 0.0);
+                for (k, v) in tail.iter().enumerate() {
+                    let a = -std::f64::consts::TAU * hz * k as f64 / rate;
+                    acc += v * Complex32::new(a.cos() as f32, a.sin() as f32);
+                }
+                acc.norm()
+            };
+            let img = 2.0 * lo - f;
+            let img = img - rate * (img / rate).round();
+            20.0 * (tone(img) / tone(f)).log10()
+        };
+        let before = image_db(false);
+        let after = image_db(true);
+        assert!(before > -35.0, "the test needs a visible image: {before:.1} dB");
+        assert!(after < before - 20.0, "image {before:.1} dB -> {after:.1} dB");
     }
 
     #[test]
