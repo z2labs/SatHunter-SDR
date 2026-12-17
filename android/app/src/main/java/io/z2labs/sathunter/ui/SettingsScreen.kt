@@ -61,7 +61,7 @@ fun SettingsScreen(
         Section("Receiver")
         Text("Source", fontSize = 14.sp)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            for ((id, name) in listOf("demo" to "Demo", "rtl" to "RTL-SDR", "esp" to "ESP-SDR (ESP32-S3)")) {
+            for ((id, name) in listOf("demo" to "Demo", "rtl" to "RTL-SDR", "esp" to "ESP-SDR (ESP32)", "s31" to "ESP32-S31 stream")) {
                 FilterChip(
                     selected = st.source == id, onClick = { engine.source(id) }, enabled = id == "demo" || id in st.devices,
                     label = { Text(name) },
@@ -69,7 +69,7 @@ fun SettingsScreen(
             }
         }
         Text(
-            if (st.sourceStatus.isNotEmpty()) st.sourceStatus else "Plug in an RTL-SDR or an ESP32-S3 (its native USB port) with an OTG cable.",
+            if (st.sourceStatus.isNotEmpty()) st.sourceStatus else "Plug in an RTL-SDR, an ESP32 with ESP-SDR firmware (its native USB port) or an ESP32-S31 with the stream firmware (its high-speed USB port) with an OTG cable. The S3 and the S31 are full receivers; the C5, C6 and other ESP32s show the spectrum and waterfall only.",
             color = Dim, fontSize = 12.sp,
         )
         Text("Sample rate", fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
@@ -99,12 +99,12 @@ fun SettingsScreen(
         }
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
             Text("Automatic gain", Modifier.weight(1f), fontSize = 14.sp)
-            Switch(checked = st.gain == null, onCheckedChange = { engine.gain(if (it) null else if (st.source == "esp") 60.0 else 32.8) })
+            Switch(checked = st.gain == null, onCheckedChange = { engine.gain(if (it) null else if (st.source == "esp" || st.source == "s31") (st.gains.maxOrNull() ?: 60.0).coerceAtMost(60.0) else 32.8) })
         }
         if (st.gain != null) {
             var g by remember(st.gain) { mutableFloatStateOf(st.gain.toFloat()) }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("%.1f dB".format(g), Modifier.width(70.dp), fontSize = 14.sp)
+                Text(if (st.source == "esp" || st.source == "s31") "index %.0f".format(g) else "%.1f dB".format(g), Modifier.width(70.dp), fontSize = 14.sp)
                 val gmax = (st.gains.maxOrNull() ?: 49.6).toFloat().coerceAtLeast(1f)
                 Slider(value = g.coerceIn(0f, gmax), onValueChange = { g = it }, valueRange = 0f..gmax, onValueChangeFinished = { engine.gain(g.toDouble()) })
             }

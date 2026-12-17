@@ -26,7 +26,7 @@ the Android UI, and the lab instruments that replace the sky for repeatable test
 - **Decoders**: CW, APRS / AX.25 (AFSK1200, three merged detectors) with a frame list, 9600 bd G3RUH FSK telemetry (AX.25 and other HDLC frames), SSTV (Robot 36, PD120), Luau decoder plugins; checked in CI on real SatNOGS recordings.
 - **World map** (offline): your station, the satellite's footprint and ground track, the APRS stations heard, with distances.
 - **Terrestrial APRS mode** (Settings): the local APRS network on 144.800 MHz (or 144.390 / 145.175 ...), tracking off, every station on the map; for testing the decoder and the map on the ground.
-- **SDRs**: RTL-SDR (bias tee, ppm correction) and ESP32-S3 (ESP-SDR firmware, 2204–2804 MHz, smooth in-stream tuning), plug and play over USB OTG.
+- **SDRs**: RTL-SDR (bias tee, ppm correction); ESP32-S3 (ESP-SDR firmware, 2204–2804 MHz) and ESP32-S31 (stream firmware, high-speed USB, 4–20 MS/s) as full receivers; ESP32-C5 (also 5 GHz), C6 and the other ESP32s as spectrum viewers. Plug and play over USB OTG; see [docs/ESP32.md](docs/ESP32.md).
 - **IQ recorder**: SDR++ compatible WAV with the receiver settings and the satellite inside.
 - **Updates**: the app finds new GitHub releases and installs them.
 - **Demo source**: FM broadcast, airband, APRS, a CW beacon, ISM bursts and the selected satellite at its real Doppler frequency, with "Simulate this pass now".

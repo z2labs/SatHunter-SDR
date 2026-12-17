@@ -452,7 +452,7 @@ impl Source for DemoSource {
                 } else {
                     (std::mem::take(&mut buf), fs)
                 };
-                if !sink.push(Block { center_hz: f0, rate, samples }) {
+                if !sink.push(Block { center_hz: f0, rate, samples, gapped: false }) {
                     break;
                 }
                 // Real-time pacing

@@ -1,5 +1,13 @@
-//! ESP-SDR source: an ESP32-S3 running the ESP-SDR firmware on its USB Serial/JTAG port.
+//! ESP-SDR source: an ESP32 running the ESP-SDR firmware (github.com/ESPARGOS/esp-sdr) on its
+//! USB Serial/JTAG port. Every chip speaks the same line protocol (`SYNC`, `INFO`, `CAPS`,
+//! `RANGE?`, `LIMITS?`, `FREQ`, `GAIN`, `CAP16`); `INFO` names the chip ("S3SDR 6 burst 16380").
 //!
+//! - ESP32-S3 with `IQS` in CAPS: continuous, decimated I/Q (below), the full receiver.
+//! - Every other chip (C5, C6, C61, C3, S2, S31's ordinary firmware ...): `CAP16` snapshots of up
+//!   to 16380 samples with gaps between them. They feed the spectrum and the waterfall (the C5
+//!   also at 5 GHz); blocks are marked `gapped`, so the engine does not demodulate them.
+//!
+//! S3 stream:
 //! Text commands (one per line, the firmware answers "OK" / "ERR ..."):
 //! `CAPS`, `VERSION?`, `FREQ <MHz>`, `FOFS <kHz>`, `GAIN MANUAL <0..82>`,
 //! `IQS 0 <decimation> <bits> 6 <shift> 2` starts the IQ stream, any byte ends it
@@ -79,6 +87,8 @@ struct Settings {
     rate: f64,
     gain: i32,
     ppm: f64,
+    /// hardware AGC (snapshot chips; the S3 stream always runs with a manual gain)
+    agc: bool,
 }
 
 /// IQS1 frame parser with DC removal, conjugation and the fine-tuning NCO.
@@ -196,6 +206,187 @@ impl Parser {
     }
 }
 
+
+/// What the board on the port is, from `INFO`, `CAPS`, `RANGE?` and `LIMITS?`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EspProfile {
+    /// "S3", "C5", "C6", "S31" ... (INFO's family without "SDR")
+    pub chip: String,
+    /// continuous I/Q (S3 `IQS`)
+    pub stream: bool,
+    /// in-stream retune `T <MHz> <kHz>` (firmware with IQTUNE)
+    pub iq_tune: bool,
+    pub min_hz: f64,
+    pub max_hz: f64,
+    /// snapshot sample rates the firmware offers, Hz (LIMITS?)
+    pub burst_rates: Vec<f64>,
+    pub gain_min: i32,
+    pub gain_max: i32,
+    /// longest snapshot, samples (INFO)
+    pub max_samples: usize,
+    /// build date and revision (VERSION?)
+    pub firmware: String,
+}
+
+impl EspProfile {
+    /// An ESP32-S3 with the stream firmware: what the app assumes before it has asked the board.
+    pub fn s3_default() -> Self {
+        EspProfile {
+            chip: "S3".into(),
+            stream: true,
+            iq_tune: false,
+            min_hz: FMIN,
+            max_hz: FMAX,
+            burst_rates: vec![80e6, 40e6, 16e6],
+            gain_min: 0,
+            gain_max: 82,
+            max_samples: 16380,
+            firmware: String::new(),
+        }
+    }
+
+    pub fn name(&self) -> String {
+        format!("ESP-SDR (ESP32-{})", self.chip)
+    }
+
+    /// Sample rates the source offers to the engine
+    pub fn rates(&self) -> Vec<f64> {
+        if self.stream { RATES.to_vec() } else { self.burst_rates.clone() }
+    }
+
+    /// Build a profile from the board's answers (None when INFO is not an ESP-SDR reply).
+    pub fn from_replies(info: &str, caps: &str, range: Option<&str>, limits: Option<&str>) -> Option<Self> {
+        // "S3SDR 6 burst 16380"
+        let mut it = info.split_whitespace();
+        let fam = it.next()?.strip_suffix("SDR")?.to_string();
+        let max_samples = it.nth(2).and_then(|t| t.parse().ok()).unwrap_or(16380);
+        let caps = format!(" {} ", caps.trim());
+        let stream = fam == "S3" && caps.contains(" IQS ");
+        let mut p = EspProfile {
+            chip: fam,
+            stream,
+            iq_tune: caps.contains(" IQTUNE "),
+            min_hz: 100e6,
+            max_hz: 6000e6,
+            burst_rates: vec![16e6],
+            gain_min: 0,
+            gain_max: 82,
+            max_samples,
+            firmware: String::new(),
+        };
+        // "RANGE 100 6000 1" (MHz)
+        if let Some(r) = range {
+            let v: Vec<f64> = r.split_whitespace().skip(1).filter_map(|t| t.parse().ok()).collect();
+            if v.len() >= 2 && v[0] < v[1] {
+                p.min_hz = v[0] * 1e6;
+                p.max_hz = v[1] * 1e6;
+            }
+        }
+        // LIMITS {"gain":[0,82,1],"bandwidth":[...],"rates":[80000000,...],"bits":[8,10]}
+        if let Some(l) = limits {
+            let arr = |key: &str| -> Vec<f64> {
+                let k = format!("\"{key}\":[");
+                l.find(&k)
+                    .and_then(|a| l[a + k.len()..].split(']').next())
+                    .map(|t| t.split(',').filter_map(|x| x.trim().parse().ok()).collect())
+                    .unwrap_or_default()
+            };
+            let g = arr("gain");
+            if g.len() >= 2 {
+                p.gain_min = g[0] as i32;
+                p.gain_max = g[1] as i32;
+            }
+            let r: Vec<f64> = arr("rates").into_iter().filter(|&x| rate_code(x).is_some()).collect();
+            if !r.is_empty() {
+                p.burst_rates = r;
+            }
+        }
+        if p.stream {
+            // the S3 stream tunes with an LO fs/4 below and a kHz offset: its own range
+            p.min_hz = FMIN;
+            p.max_hz = FMAX;
+        }
+        // Lowest snapshot rate first: the narrowest span, the finest bins
+        p.burst_rates.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        Some(p)
+    }
+}
+
+/// CAP rate codes (docs/protocol.md)
+pub fn rate_code(hz: f64) -> Option<u32> {
+    const T: [(f64, u32); 10] =
+        [(80e6, 0), (40e6, 1), (20e6, 2), (10e6, 3), (8e6, 4), (4e6, 5), (16e6, 6), (32e6, 7), (10_666_667.0, 8), (6.4e6, 9)];
+    T.iter().find(|(f, _)| (f - hz).abs() < 1000.0).map(|&(_, c)| c)
+}
+
+/// Stop anything left running from an earlier session, wait for a quiet line, then SYNC.
+fn handshake(port: &mut CdcPort, run: &AtomicBool) -> Result<(), String> {
+    std::thread::sleep(Duration::from_millis(300));
+    port.flush_input();
+    let mut junk = Vec::new();
+    for attempt in 0..3u64 {
+        if !run.load(Ordering::SeqCst) {
+            return Err("stopped".into());
+        }
+        let _ = port.write(b"\n");
+        let mut quiet = Instant::now();
+        let give_up = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < give_up {
+            junk.clear();
+            if port.read(&mut junk, 65536, Duration::from_millis(50)).is_err() {
+                return Err("board unplugged".into());
+            }
+            if !junk.is_empty() {
+                quiet = Instant::now();
+            } else if quiet.elapsed() > Duration::from_millis(250) {
+                break;
+            }
+        }
+        port.flush_input();
+        let nonce = 4711 + attempt;
+        if command(port, &format!("SYNC {nonce}"), &format!("SYNC {nonce}"), Duration::from_millis(1500)).is_some() {
+            return Ok(());
+        }
+        // Older S3 firmware has no SYNC: CAPS answers the same purpose
+        if command(port, "CAPS", "CAPS", Duration::from_millis(1500)).is_some() {
+            return Ok(());
+        }
+    }
+    Err("no ESP-SDR firmware answering".into())
+}
+
+/// Ask the board what it is (it is left idle).
+fn identify(port: &mut CdcPort) -> Result<EspProfile, String> {
+    let t = Duration::from_millis(1500);
+    let caps = command(port, "CAPS", "CAPS", t).unwrap_or_default();
+    // Old S3 stream firmware has no INFO: it is an S3
+    let info = command(port, "INFO", "", t).filter(|s| s.contains("SDR ")).unwrap_or_else(|| "S3SDR 6 burst 16380".into());
+    let range = command(port, "RANGE?", "RANGE", t);
+    let limits = command(port, "LIMITS?", "LIMITS", t);
+    let mut p = EspProfile::from_replies(&info, &caps, range.as_deref(), limits.as_deref()).ok_or_else(|| format!("not an ESP-SDR board ({info})"))?;
+    if format!("{caps} ").contains(" VERSION ") {
+        if let Some(v) = command(port, "VERSION?", "VERSION", t) {
+            let field = |k: &str| -> String {
+                let key = format!("\"{k}\":\"");
+                v.find(&key).and_then(|a| v[a + key.len()..].split('"').next().map(|s| s.to_string())).unwrap_or_default()
+            };
+            let rev = field("revision");
+            p.firmware = format!("{} {}{}", field("build_date"), &rev[..rev.len().min(7)], if rev.contains("-dirty") { "+" } else { "" });
+        }
+    }
+    Ok(p)
+}
+
+/// Open the board, find out what it is, close it again.
+pub fn probe(id: &UsbId) -> Result<EspProfile, SourceError> {
+    let mut port = CdcPort::open(id)?;
+    let run = AtomicBool::new(true);
+    handshake(&mut port, &run).map_err(SourceError::Device)?;
+    let p = identify(&mut port).map_err(SourceError::Device)?;
+    let _ = command(&mut port, "RELEASE", "OK", Duration::from_millis(500));
+    Ok(p)
+}
+
 struct Shared {
     want: Mutex<Settings>,
     dirty: AtomicBool,
@@ -206,16 +397,25 @@ struct Shared {
 
 pub struct EspSource {
     id: UsbId,
+    profile: EspProfile,
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl EspSource {
     pub fn new(id: UsbId) -> Self {
+        Self::with_profile(id, EspProfile::s3_default())
+    }
+
+    /// A board that `probe` has identified
+    pub fn with_profile(id: UsbId, profile: EspProfile) -> Self {
+        let rate = profile.rates()[0];
+        let gain = if profile.stream { 60 } else { (profile.gain_min + profile.gain_max) / 2 };
         EspSource {
             id,
+            profile,
             shared: Arc::new(Shared {
-                want: Mutex::new(Settings { freq: 2450e6, rate: RATES[0], gain: 60, ppm: 0.0 }),
+                want: Mutex::new(Settings { freq: 2450e6, rate, gain, ppm: 0.0, agc: false }),
                 dirty: AtomicBool::new(true),
                 run: AtomicBool::new(false),
                 info: Mutex::new(String::new()),
@@ -314,53 +514,31 @@ fn worker(id: UsbId, sh: Arc<Shared>, sink: Sink) {
         Ok(p) => p,
         Err(e) => return fail(format!("cannot open the board: {e}")),
     };
-    std::thread::sleep(Duration::from_millis(300));
-    port.flush_input();
-    // Stop a stream left running from an earlier session, wait for a quiet line, then CAPS
-    let mut caps = None;
-    let mut junk = Vec::new();
-    for _ in 0..3 {
-        if !sh.run.load(Ordering::SeqCst) {
-            return;
+    if let Err(e) = handshake(&mut port, &sh.run) {
+        if sh.run.load(Ordering::SeqCst) {
+            fail(e);
         }
-        let _ = port.write(b"\n");
-        let mut quiet = Instant::now();
-        let give_up = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < give_up {
-            junk.clear();
-            if port.read(&mut junk, 65536, Duration::from_millis(50)).is_err() {
-                return fail("board unplugged".into());
-            }
-            if !junk.is_empty() {
-                quiet = Instant::now();
-            } else if quiet.elapsed() > Duration::from_millis(250) {
-                break;
-            }
-        }
-        port.flush_input();
-        caps = command(&mut port, "CAPS", "CAPS", Duration::from_millis(1500));
-        if caps.is_some() {
-            break;
-        }
+        return;
     }
-    let Some(caps) = caps else { return fail("no ESP-SDR firmware answering".into()) };
-    let caps = format!("{caps} ");
-    let mut iq_tune = caps.contains(" IQTUNE ");
-    let mut info = "old firmware (no version info)".to_string();
-    if caps.contains(" VERSION ") {
-        if let Some(v) = command(&mut port, "VERSION?", "VERSION", Duration::from_millis(1500)) {
-            let field = |k: &str| -> String {
-                let key = format!("\"{k}\":\"");
-                v.find(&key).and_then(|a| v[a + key.len()..].split('"').next().map(|s| s.to_string())).unwrap_or_default()
-            };
-            let rev = field("revision");
-            info = format!("{} {}{}", field("build_date"), &rev[..rev.len().min(7)], if rev.contains("-dirty") { "+" } else { "" });
-        }
-    }
+    let prof = match identify(&mut port) {
+        Ok(p) => p,
+        Err(e) => return fail(e),
+    };
+    let mut iq_tune = prof.iq_tune;
+    let fw = if prof.firmware.is_empty() { "old firmware (no version info)".to_string() } else { prof.firmware.clone() };
     if let Ok(mut x) = sh.info.lock() {
-        *x = format!("{info}{}", if iq_tune { ", smooth tuning" } else { "" });
+        *x = format!(
+            "ESP32-{}, {fw}{}",
+            prof.chip,
+            if !prof.stream { ", snapshots: spectrum only" } else if iq_tune { ", smooth tuning" } else { "" }
+        );
     }
-    log::info!("ESP-SDR: {info}, caps {caps}");
+    log::info!("ESP-SDR: {prof:?}");
+    if !prof.stream {
+        burst_worker(&mut port, &prof, &sh, &sink);
+        let _ = command(&mut port, "RELEASE", "OK", Duration::from_millis(500));
+        return;
+    }
 
     let mut cur: Option<Settings> = None;
     let mut parser = Parser::new(RATES[0], 0.0);
@@ -442,7 +620,7 @@ fn worker(id: UsbId, sh: Arc<Shared>, sink: Sink) {
         }
         samples.clear();
         parser.push(&rx, &mut samples);
-        if !samples.is_empty() && !sink.push(Block { center_hz: c.freq, rate: c.rate, samples: std::mem::take(&mut samples) }) {
+        if !samples.is_empty() && !sink.push(Block { center_hz: c.freq, rate: c.rate, samples: std::mem::take(&mut samples), gapped: false }) {
             break;
         }
     }
@@ -451,16 +629,135 @@ fn worker(id: UsbId, sh: Arc<Shared>, sink: Sink) {
     }
 }
 
+
+/// One `CAP16` reply in a byte stream: "DATA <n> <crc32-hex> <us>\n" then n (I, -Q) int8 pairs.
+/// Returns the samples (I, Q, DC removed, scaled to +-1) and how many bytes were used;
+/// None = not complete yet. Lines before DATA ("OK", logs) are skipped; Some(Err) = bad CRC.
+pub fn parse_capture(buf: &[u8]) -> Option<(Result<Vec<Complex32>, ()>, usize)> {
+    let mut pos = 0;
+    loop {
+        let nl = buf[pos..].iter().position(|&b| b == b'\n')? + pos;
+        let line = String::from_utf8_lossy(&buf[pos..nl]).trim().to_string();
+        let start = nl + 1;
+        if let Some(rest) = line.strip_prefix("DATA ") {
+            let f: Vec<&str> = rest.split_whitespace().collect();
+            let (Some(n), Some(crc)) = (f.first().and_then(|t| t.parse::<usize>().ok()), f.get(1).and_then(|t| u32::from_str_radix(t, 16).ok())) else {
+                pos = start;
+                continue;
+            };
+            let end = start + 2 * n;
+            if buf.len() < end {
+                return None;
+            }
+            let p = &buf[start..end];
+            if crc32(p) != crc {
+                return Some((Err(()), end));
+            }
+            let (mut si, mut sq) = (0.0f32, 0.0f32);
+            let mut v: Vec<Complex32> = (0..n)
+                .map(|k| {
+                    // the firmware sends (I, -Q)
+                    let c = Complex32::new(p[2 * k] as i8 as f32 / 128.0, -(p[2 * k + 1] as i8 as f32) / 128.0);
+                    si += c.re;
+                    sq += c.im;
+                    c
+                })
+                .collect();
+            let dc = Complex32::new(si / n.max(1) as f32, sq / n.max(1) as f32);
+            for x in v.iter_mut() {
+                *x -= dc;
+            }
+            return Some((Ok(v), end));
+        }
+        pos = start;
+    }
+}
+
+/// Snapshot chips: CAP16 bursts, one after the other, as gapped blocks.
+fn burst_worker(port: &mut CdcPort, prof: &EspProfile, sh: &Arc<Shared>, sink: &Sink) {
+    let t = Duration::from_millis(1500);
+    let mut cur: Option<(Settings, f64)> = None;
+    let mut buf: Vec<u8> = Vec::with_capacity(65536);
+    let mut rx = Vec::with_capacity(65536);
+    let mut bad = 0u32;
+    while sh.run.load(Ordering::SeqCst) {
+        if sh.dirty.swap(false, Ordering::SeqCst) || cur.is_none() {
+            let w = *sh.want.lock().unwrap_or_else(|e| e.into_inner());
+            // FREQ takes whole MHz; the engine gets the real centre and shifts its VFO offset
+            let mhz = ((w.freq * (1.0 - w.ppm * 1e-6)) / 1e6).round().clamp(prof.min_hz / 1e6, prof.max_hz / 1e6) as i64;
+            if command(port, &format!("FREQ {mhz}"), "OK", t).is_none() {
+                log::warn!("ESP-SDR: FREQ {mhz} refused");
+            }
+            let g = if w.agc { "GAIN HARDWARE".to_string() } else { format!("GAIN MANUAL {}", w.gain.clamp(prof.gain_min, prof.gain_max)) };
+            if command(port, &g, "OK", t).is_none() {
+                log::warn!("ESP-SDR: {g} refused");
+            }
+            cur = Some((w, mhz as f64 * 1e6 / (1.0 - w.ppm * 1e-6)));
+        }
+        let Some((w, center)) = cur else { continue };
+        let Some(code) = rate_code(w.rate) else { break };
+        let n = prof.max_samples.clamp(256, 16380);
+        buf.clear();
+        if port.write(format!("CAP16 {n} {code}\n").as_bytes()).is_err() {
+            if let Ok(mut x) = sh.error.lock() {
+                *x = "board unplugged".into();
+            }
+            break;
+        }
+        let end = Instant::now() + Duration::from_secs(2);
+        let got = loop {
+            if let Some(r) = parse_capture(&buf) {
+                break Some(r);
+            }
+            if Instant::now() > end || !sh.run.load(Ordering::SeqCst) {
+                break None;
+            }
+            rx.clear();
+            if port.read(&mut rx, 65536, Duration::from_millis(50)).is_err() {
+                if let Ok(mut x) = sh.error.lock() {
+                    *x = "board unplugged".into();
+                }
+                return;
+            }
+            // an ERR line ends this capture
+            if rx.starts_with(b"ERR") {
+                log::warn!("ESP-SDR: {}", String::from_utf8_lossy(&rx).trim());
+                break None;
+            }
+            buf.extend_from_slice(&rx);
+        };
+        match got {
+            Some((Ok(v), _)) => {
+                bad = 0;
+                if !sink.push(Block { center_hz: center, rate: w.rate, samples: v, gapped: true }) {
+                    break;
+                }
+            }
+            _ => {
+                bad += 1;
+                if bad > 5 {
+                    if let Ok(mut x) = sh.error.lock() {
+                        *x = "the board stopped answering captures".into();
+                    }
+                    break;
+                }
+                // resynchronise before the next capture
+                let _ = handshake(port, &sh.run);
+            }
+        }
+    }
+}
+
 impl Source for EspSource {
     fn info(&self) -> SourceInfo {
-        SourceInfo {
-            id: "esp",
-            name: "ESP-SDR (ESP32-S3)".into(),
-            min_hz: FMIN,
-            max_hz: FMAX,
-            sample_rates: RATES.to_vec(),
-            gains: vec![0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 82.0],
-        }
+        let p = &self.profile;
+        let gains = if p.stream {
+            vec![0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 82.0]
+        } else {
+            // gain is a PHY table index, not dB: eight steps over the board's range
+            (0..8).map(|k| (p.gain_min + (p.gain_max - p.gain_min) * k / 7) as f32).collect()
+        };
+        SourceInfo { id: "esp", name: p.name(), min_hz: p.min_hz, max_hz: p.max_hz, sample_rates: p.rates(), gains }
     }
 
     fn start(&mut self, sink: Sink) -> Result<(), SourceError> {
@@ -486,11 +783,12 @@ impl Source for EspSource {
     }
 
     fn set_frequency(&mut self, hz: f64) -> Result<f64, SourceError> {
-        if !(FMIN..=FMAX).contains(&hz) {
+        if !(self.profile.min_hz..=self.profile.max_hz).contains(&hz) {
             return Err(SourceError::OutOfRange(hz));
         }
         self.set_want(|w| w.freq = hz);
-        Ok(hz)
+        // snapshot chips tune in whole MHz
+        Ok(if self.profile.stream { hz } else { (hz / 1e6).round() * 1e6 })
     }
 
     fn frequency(&self) -> f64 {
@@ -498,8 +796,10 @@ impl Source for EspSource {
     }
 
     fn set_sample_rate(&mut self, fs: f64) -> Result<(), SourceError> {
-        if !RATES.contains(&fs) {
-            return Err(SourceError::Device(format!("ESP-SDR rates: 250, 125, 62.5 kS/s (not {fs})")));
+        let rates = self.profile.rates();
+        if !rates.contains(&fs) {
+            let list: Vec<String> = rates.iter().map(|r| format!("{} kS/s", r / 1e3)).collect();
+            return Err(SourceError::Device(format!("ESP32-{} rates: {} (not {fs})", self.profile.chip, list.join(", "))));
         }
         self.set_want(|w| w.rate = fs);
         Ok(())
@@ -510,8 +810,14 @@ impl Source for EspSource {
     }
 
     fn set_gain(&mut self, db: Option<f32>) -> Result<(), SourceError> {
-        let g = db.map(|d| d.round() as i32).unwrap_or(60).clamp(0, 82);
-        self.set_want(|w| w.gain = g);
+        let (lo, hi) = (self.profile.gain_min, self.profile.gain_max);
+        let stream = self.profile.stream;
+        let g = db.map(|d| d.round() as i32).unwrap_or(if stream { 60 } else { (lo + hi) / 2 }).clamp(lo, hi);
+        // automatic gain: the S3 stream keeps index 60, snapshot chips use the hardware AGC
+        self.set_want(|w| {
+            w.gain = g;
+            w.agc = db.is_none() && !stream;
+        });
         Ok(())
     }
 
@@ -592,5 +898,49 @@ mod tests {
         assert!(out.is_empty());
         p.push(&frame(0, 0, &iq, 64), &mut out);
         assert_eq!(out.len(), 10);
+    }
+
+    #[test]
+    fn profiles_from_the_boards_answers() {
+        let c5 = EspProfile::from_replies(
+            "C5SDR 6 burst 16380",
+            "CAPS SPEC SPECN SPECCAPS DCT TUNEEXT VERSION",
+            Some("RANGE 100 6000 1"),
+            Some(r#"LIMITS {"gain":[0,63,1],"bandwidth":[11,48,1,0],"rates":[80000000,40000000,20000000,10000000,8000000,4000000],"bits":[8,10]}"#),
+        )
+        .unwrap();
+        assert_eq!(c5.chip, "C5");
+        assert!(!c5.stream);
+        assert_eq!(c5.max_hz, 6000e6);
+        assert_eq!(c5.gain_max, 63);
+        assert_eq!(c5.rates()[0], 4e6); // narrowest span first
+        assert_eq!(c5.name(), "ESP-SDR (ESP32-C5)");
+        let s3 = EspProfile::from_replies("S3SDR 6 burst 16380", "CAPS IQS IQTUNE VERSION", Some("RANGE 100 6000 1"), None).unwrap();
+        assert!(s3.stream && s3.iq_tune);
+        assert_eq!((s3.min_hz, s3.max_hz), (FMIN, FMAX));
+        assert_eq!(s3.rates(), RATES.to_vec());
+        assert!(EspProfile::from_replies("OK", "", None, None).is_none());
+        assert_eq!(rate_code(16e6), Some(6));
+        assert_eq!(rate_code(10_666_667.0), Some(8));
+    }
+
+    #[test]
+    fn parses_a_capture_reply() {
+        let n = 300;
+        let payload: Vec<u8> = (0..n).flat_map(|k| [((k % 20) as i8 - 10) as u8, 7u8]).collect();
+        let mut data = b"OK\n".to_vec();
+        data.extend(format!("DATA {n} {:08x} 1234\n", crc32(&payload)).as_bytes());
+        data.extend(&payload);
+        assert!(parse_capture(&data[..data.len() - 1]).is_none()); // not complete yet
+        let (v, used) = parse_capture(&data).unwrap();
+        assert_eq!(used, data.len());
+        let v = v.unwrap();
+        assert_eq!(v.len(), n);
+        // Q is sent negated and every Q is the same, so after DC removal it is 0
+        assert!(v.iter().all(|c| c.im.abs() < 1e-6));
+        let mut bad = data.clone();
+        let l = bad.len();
+        bad[l - 1] ^= 1;
+        assert!(parse_capture(&bad).unwrap().0.is_err());
     }
 }

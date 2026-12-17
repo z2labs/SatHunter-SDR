@@ -1,4 +1,4 @@
-//! Signal sources: the demo (simulated RTL-SDR), RTL-SDR, ESP32-S3 ESP-SDR, rtl_tcp ...
+//! Signal sources: the demo (simulated RTL-SDR), RTL-SDR, ESP-SDR (ESP32 family), ESP32-S31 stream ...
 //! Every source runs its own thread and pushes sample blocks into a bounded queue; a full
 //! queue drops the block (counted) instead of stalling the USB transfers.
 
@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 pub mod demo;
 pub mod esp;
+pub mod esp_s31;
 pub mod rfsim;
 pub mod rtl;
 pub mod usb;
@@ -41,6 +42,9 @@ pub struct Block {
     pub center_hz: f64,
     pub rate: f64,
     pub samples: Vec<Complex32>,
+    /// Separate snapshots with gaps between them (ESP32 burst captures): good for the spectrum,
+    /// not for demodulation, decoding or recording
+    pub gapped: bool,
 }
 
 /// Queue between a source thread and the engine.

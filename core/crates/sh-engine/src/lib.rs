@@ -64,6 +64,8 @@ struct DspOut {
     bins: usize,
     center_hz: f64,
     rate: f64,
+    /// the source sends separate snapshots (ESP32 bursts): spectrum only, no audio
+    gapped: bool,
 }
 
 enum Work {
@@ -82,6 +84,8 @@ struct UsbDev {
 
 struct Inner {
     devices: Mutex<Vec<UsbDev>>,
+    /// what the ESP-SDR board on the Serial/JTAG port is (asked when it is plugged in)
+    esp_profile: Mutex<Option<sh_sources::esp::EspProfile>>,
     dir: PathBuf,
     cfg: Mutex<Config>,
     source: Mutex<Option<Box<dyn Source>>>,
@@ -281,6 +285,7 @@ impl Engine {
             tap: Mutex::new(lab::Tap::default()),
             lab_on: AtomicBool::new(false),
             devices: Mutex::new(Vec::new()),
+            esp_profile: Mutex::new(None),
             cfg: Mutex::new(cfg),
         });
         {
@@ -677,6 +682,8 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
             let blog_v4 = product.as_deref().map(|p| p.contains("Blog V4")).unwrap_or(false);
             let kind = if (vid, pid) == sh_sources::usb::ESP32S3_JTAG {
                 "esp"
+            } else if (vid, pid) == sh_sources::esp_s31::USB_ID {
+                "s31"
             } else if sh_sources::usb::is_rtl(vid, pid) {
                 "rtl"
             } else {
@@ -688,7 +695,34 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
                 d.push(UsbDev { kind, vid, pid, fd, blog_v4 });
             }
             i.note(format!("USB: {kind} {vid:04x}:{pid:04x} {} plugged in", product.unwrap_or_default()));
-            if lock(&i.cfg).usb_autostart {
+            if kind == "esp" {
+                // Which ESP32 is it? Asking takes up to a few seconds: not on the caller's thread
+                *lock(&i.esp_profile) = None;
+                if lock(&i.cfg).source == "esp" {
+                    stop(i);
+                }
+                let i2 = i.clone();
+                std::thread::spawn(move || {
+                    let id = usb_id(&i2, "esp");
+                    match sh_sources::esp::probe(&id) {
+                        Ok(p) => {
+                            i2.note(format!(
+                                "ESP-SDR: ESP32-{} {}{}",
+                                p.chip,
+                                p.firmware,
+                                if p.stream { "" } else { " (snapshots: spectrum and waterfall only, no audio)" }
+                            ));
+                            *lock(&i2.esp_profile) = Some(p);
+                        }
+                        Err(e) => i2.note(format!("ESP-SDR: {e}")),
+                    }
+                    if lock(&i2.cfg).usb_autostart || lock(&i2.cfg).source == "esp" {
+                        if let Err(e) = switch_source(&i2, "esp") {
+                            i2.note(format!("ESP-SDR: {e}"));
+                        }
+                    }
+                });
+            } else if lock(&i.cfg).usb_autostart {
                 switch_source(i, kind)?;
             }
             Ok(json!({ "source": kind }))
@@ -700,6 +734,9 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
                 d.retain(|x| !(x.vid == vid && x.pid == pid));
                 g
             };
+            if gone.iter().any(|g| g.kind == "esp") {
+                *lock(&i.esp_profile) = None;
+            }
             let cur = lock(&i.cfg).source.clone();
             if gone.iter().any(|g| g.kind == cur) {
                 i.note(format!("USB: {cur} unplugged"));
@@ -740,6 +777,7 @@ fn usb_id(i: &Inner, kind: &str) -> sh_sources::usb::UsbId {
         (Some(d), _) => sh_sources::usb::UsbId { vid: d.vid, pid: d.pid, fd: d.fd, blog_v4: d.blog_v4 },
         // Desktop: found by vendor / product ID
         (None, "esp") => sh_sources::usb::UsbId { vid: 0x303a, pid: 0x1001, fd: None, blog_v4: false },
+        (None, "s31") => sh_sources::usb::UsbId { vid: 0x303a, pid: 0x4531, fd: None, blog_v4: false },
         (None, _) => sh_sources::usb::UsbId { vid: 0x0bda, pid: 0x2838, fd: None, blog_v4: false },
     }
 }
@@ -748,7 +786,24 @@ fn make_source(i: &Inner, id: &str) -> Result<Box<dyn Source>, String> {
     match id {
         "demo" => Ok(Box::new(DemoSource::new(i.sat_signal.clone()))),
         "rtl" => Ok(Box::new(sh_sources::rtl::RtlSource::new(usb_id(i, "rtl")))),
-        "esp" => Ok(Box::new(sh_sources::esp::EspSource::new(usb_id(i, "esp")))),
+        "esp" => {
+            let id = usb_id(i, "esp");
+            let known = lock(&i.esp_profile).clone();
+            let prof = match known {
+                Some(p) => p,
+                // Desktop (no plug-in event): ask the board now
+                None if id.fd.is_none() => match sh_sources::esp::probe(&id) {
+                    Ok(p) => {
+                        *lock(&i.esp_profile) = Some(p.clone());
+                        p
+                    }
+                    Err(_) => sh_sources::esp::EspProfile::s3_default(),
+                },
+                None => sh_sources::esp::EspProfile::s3_default(),
+            };
+            Ok(Box::new(sh_sources::esp::EspSource::with_profile(id, prof)))
+        }
+        "s31" => Ok(Box::new(sh_sources::esp_s31::S31Source::new(usb_id(i, "s31")))),
         other => Err(format!("unknown source {other}")),
     }
 }
@@ -763,7 +818,7 @@ fn switch_source(i: &Arc<Inner>, id: &str) -> Result<(), String> {
         let old = c.source.clone();
         let v = c.vfo_hz;
         c.freqs.insert(old, v);
-        let def = if id == "esp" { 2_450_000_000.0 } else { 100_000_000.0 };
+        let def = if id == "esp" || id == "s31" { 2_450_000_000.0 } else { 100_000_000.0 };
         let mut f = c.freqs.get(id).copied().unwrap_or(def);
         if !(info.min_hz..=info.max_hz).contains(&f) {
             f = def;
@@ -902,6 +957,29 @@ fn dsp(i: Arc<Inner>, rx: Receiver<sh_sources::Block>) {
         if !matches!(&spec, Some((_, r, n)) if *r == b.rate && *n == p.fft_size) {
             spec = Some((Spectrum::new(p.fft_size, b.rate, p.fps, 0.4), b.rate, p.fft_size));
         }
+        if b.gapped {
+            // Snapshots: the waterfall only (no recording, demodulation or decoding)
+            if let Some((s, _, _)) = spec.as_mut() {
+                let mut new_rows = Vec::new();
+                s.push(&b.samples, |f| new_rows.push(f.to_vec()));
+                let mut q = lock(&i.rows);
+                for r in new_rows {
+                    q.push_back((b.center_hz, b.rate, r));
+                }
+                while q.len() > ROWS_MAX {
+                    q.pop_front();
+                }
+            }
+            demod = None;
+            let mut o = lock(&i.out);
+            o.level_db = -200.0;
+            o.bins = p.fft_size;
+            o.center_hz = b.center_hz;
+            o.rate = b.rate;
+            o.gapped = true;
+            continue;
+        }
+        lock(&i.out).gapped = false;
         {
             let mut rec = lock(&i.recorder);
             let changed = matches!(rec.as_ref(), Some(r) if r.rate != b.rate);
@@ -1451,6 +1529,7 @@ fn status(i: &Inner) -> Value {
         "bins": if o.bins > 0 { o.bins } else { c.fft_size },
         "spectrum_center_hz": o.center_hz,
         "spectrum_rate": o.rate,
+        "spectrum_only": o.gapped,
         "dropped": dropped,
         "source_status": lock(&i.source).as_ref().map(|s| s.status()).unwrap_or_default(),
         "source_name": lock(&i.source).as_ref().map(|s| s.info().name).unwrap_or_default(),
