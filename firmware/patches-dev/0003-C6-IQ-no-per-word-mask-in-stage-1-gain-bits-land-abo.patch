@@ -1,0 +1,46 @@
+From 35ed1b8dcd5f0e3075e966b1a419528ac5a4bcf8 Mon Sep 17 00:00:00 2001
+From: Zoltan Doczi <zoltan.doczi@gmail.com>
+Date: Thu, 17 Dec 2026 18:00:45 +0100
+Subject: [PATCH 3/3] C6 IQ: no per-word mask in stage 1 (gain bits land above
+ the Q sum)
+
+---
+ main/common/ring_capture.c | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/main/common/ring_capture.c b/main/common/ring_capture.c
+index d4663db..f669ff4 100644
+--- a/main/common/ring_capture.c
++++ b/main/common/ring_capture.c
+@@ -1616,7 +1616,9 @@ static bool c6iq_start(const ring_config_t *cfg) {
+ 
+ /* One stage-1 output (sums of 16 offset-binary pairs) through the NCO and stage 2. */
+ IRAM_ATTR static inline void c6iq_s2(uint32_t all, uint32_t si) {
+-    int32_t xi = (int32_t)si - 16 * 512, xq = (int32_t)((all - si) >> 10) - 16 * 512;
++    /* Bits 20 and up of a ring word hold gain metadata, constant with a manual gain: summed 16
++     * times they land at bit 24 and up, above the 14-bit Q sum (no per-word mask needed). */
++    int32_t xi = (int32_t)si - 16 * 512, xq = (int32_t)(((all - si) >> 10) & 0x3fffu) - 16 * 512;
+     unsigned ph = c6iq.phase >> 22;
+     c6iq.phase += c6iq.step;
+     int32_t c = c6iq_cos[ph], sn = c6iq_cos[(ph + 768u) & 1023u]; /* sin = cos(x - 90 deg) */
+@@ -1644,7 +1646,7 @@ IRAM_ATTR static void c6iq_segment(const uint32_t *p, uint32_t n) {
+             uint32_t a = 0, b = 0;
+ #define C6IQ_ADD(j)                                     \
+     {                                                   \
+-        uint32_t t = (p[j] & 0xfffffu) ^ 0x80200u;      \
++        uint32_t t = p[j] ^ 0x80200u;                   \
+         a += t;                                         \
+         b += t & 0x3ffu;                                \
+     }
+@@ -1656,7 +1658,7 @@ IRAM_ATTR static void c6iq_segment(const uint32_t *p, uint32_t n) {
+             c6iq_s2(a, b);
+             continue;
+         }
+-        uint32_t t = (*p++ & 0xfffffu) ^ 0x80200u;
++        uint32_t t = *p++ ^ 0x80200u;
+         all += t;
+         si += t & 0x3ffu;
+         n--;
+-- 
+2.43.0
+
