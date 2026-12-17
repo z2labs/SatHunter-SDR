@@ -67,6 +67,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         engine = Engine(filesDir.absolutePath)
+        Thread { EspFirmware.unpack(applicationContext) }.start()
         compass = Compass(this)
         gps = Gps(this) { l ->
             engine.gps(l.latitude, l.longitude, if (l.hasAltitude()) l.altitude else 0.0)

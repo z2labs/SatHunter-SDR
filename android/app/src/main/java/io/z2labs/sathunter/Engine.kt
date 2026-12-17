@@ -54,6 +54,20 @@ data class Pin(val lat: Double, val lon: Double, val label: String, val time: Do
 
 data class AprsState(val on: Boolean = false, val count: Long = 0, val badCrc: Long = 0, val frames: List<AprsFrame> = emptyList())
 
+data class EspState(
+    val chip: String = "",
+    val firmware: String = "",
+    val stream: Boolean = false,
+    val bundledRevision: String = "",
+    val bundledDate: String = "",
+    val bundledCurrent: Boolean = false,
+    val flashStage: String = "",
+    val flashProgress: Float = 0f,
+    val flashError: String = "",
+    val flashDone: Boolean = true,
+    val flashing: Boolean = false,
+)
+
 data class Status(
     val running: Boolean = false,
     val source: String = "demo",
@@ -92,6 +106,10 @@ data class Status(
     /** Update requests from the lab link (counter) and their channel */
     val updateReq: Long = 0,
     val updatePrerelease: Boolean = true,
+    /** The ESP32 on the Serial/JTAG port: chip, firmware, the bundled firmware, an install's progress */
+    val esp: EspState = EspState(),
+    /** The source sends snapshots (ESP32 bursts): spectrum and waterfall only */
+    val spectrumOnly: Boolean = false,
     val aprs: AprsState = AprsState(),
     /** Decoder plugins on, and their last output lines (text, map pins) */
     val pluginsOn: Boolean = true,
@@ -316,6 +334,7 @@ class Engine(dataDir: String) {
 
     fun start() = async("start")
     fun source(id: String) = async("source", JSONObject().put("id", id))
+    fun espFlash() = async("esp_flash")
     fun usbAttach(fd: Int, vid: Int, pid: Int, product: String) =
         async("usb_attach", JSONObject().put("fd", fd).put("vid", vid).put("pid", pid).put("product", product))
     fun usbDetach(vid: Int, pid: Int) = async("usb_detach", JSONObject().put("vid", vid).put("pid", pid))
@@ -411,6 +430,19 @@ class Engine(dataDir: String) {
             labPin = j.optString("lab_pin"),
             updateReq = j.optLong("update_req", 0),
             updatePrerelease = j.optBoolean("update_prerelease", true),
+            spectrumOnly = j.optBoolean("spectrum_only"),
+            esp = j.optJSONObject("esp")?.let { e ->
+                val b = e.optJSONObject("bundled")
+                val f = e.optJSONObject("flash")
+                EspState(
+                    chip = e.optString("chip"), firmware = e.optString("firmware"), stream = e.optBoolean("stream"),
+                    bundledRevision = b?.optString("revision") ?: "", bundledDate = b?.optString("build_date") ?: "",
+                    bundledCurrent = b?.optBoolean("current") ?: false,
+                    flashStage = f?.optString("stage") ?: "", flashProgress = f?.optDouble("progress", 0.0)?.toFloat() ?: 0f,
+                    flashError = f?.optString("error")?.takeIf { it.isNotEmpty() && it != "null" } ?: "",
+                    flashDone = f?.optBoolean("done") ?: true, flashing = f != null && !f.optBoolean("done"),
+                )
+            } ?: EspState(),
             aprs = j.optJSONObject("aprs")?.let { a ->
                 AprsState(
                     on = a.optBoolean("on"), count = a.optLong("count"), badCrc = a.optLong("bad_crc"),

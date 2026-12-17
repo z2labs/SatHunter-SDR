@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 pub mod demo;
 pub mod esp;
+pub mod esp_flash;
 pub mod esp_s31;
 pub mod rfsim;
 pub mod rtl;

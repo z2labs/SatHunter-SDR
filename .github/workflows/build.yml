@@ -69,6 +69,18 @@ jobs:
           ls -l ../android/app/src/main/jniLibs/*/
           # Licences of every crate in the native library, shown in the app (Settings -> About)
           python3 ../tools/make_licenses.py
+      - name: Bundle the ESP-SDR firmware (release esp-fw-<commit>, see firmware/esp-sdr.json)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="esp-fw-$(jq -r .commit firmware/esp-sdr.json | cut -c1-7)"
+          mkdir -p android/app/src/main/assets
+          if gh release download "$tag" -p esp-fw.zip -D android/app/src/main/assets -R "$GITHUB_REPOSITORY" --clobber; then
+            mv android/app/src/main/assets/esp-fw.zip android/app/src/main/assets/espfw.zip
+            unzip -l android/app/src/main/assets/espfw.zip | tail -3
+          else
+            echo "::warning title=ESP firmware::release $tag not found: the app is built without bundled ESP-SDR firmware"
+          fi
       # Keep the Gradle distribution and dependencies between runs: the wrapper download comes from
       # GitHub release assets, which returned 504 for over an hour on 2026-11-08
       - uses: actions/cache@v4

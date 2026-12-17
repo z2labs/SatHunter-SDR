@@ -26,7 +26,17 @@ is a PHY table index, not dB.
 
 ## Flashing the firmware
 
-### S3, C5, C6 and the other Serial/JTAG chips
+### From the app
+
+The app carries ESP-SDR firmware for the ESP32-S3, C3, C5, C6 and C61, built from the upstream
+commit pinned in `firmware/esp-sdr.json` (CI: `.github/workflows/esp-firmware.yml`). Plug the
+board in, then Settings → Receiver shows its chip, the firmware on it and the one in the app, with
+an **Install firmware** button. The install goes over the same USB cable through the chip's ROM
+bootloader (as esptool does), checks the chip ID before writing anything and verifies every image
+with MD5. The board leaves the bus twice (into the bootloader, then into the new firmware); Android
+may ask again for USB permission. A board that hangs in the bootloader can always be flashed again.
+
+### From a computer (S3, C5, C6 and the other Serial/JTAG chips)
 
 1. Open the [ESP-SDR browser installer](https://espargos.net/espsdr/app/flash.html) in Chrome or
    Edge on a computer.
