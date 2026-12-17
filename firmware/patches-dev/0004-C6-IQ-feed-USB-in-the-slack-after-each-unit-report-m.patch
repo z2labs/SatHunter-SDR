@@ -1,0 +1,54 @@
+From 99e4b821ceb095c2283e597fb9081d88967c11b4 Mon Sep 17 00:00:00 2001
+From: Zoltan Doczi <zoltan.doczi@gmail.com>
+Date: Thu, 17 Dec 2026 18:06:13 +0100
+Subject: [PATCH 4/4] C6 IQ: feed USB in the slack after each unit; report mean
+ work per unit
+
+---
+ main/common/ring_capture.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/main/common/ring_capture.c b/main/common/ring_capture.c
+index f669ff4..1652f45 100644
+--- a/main/common/ring_capture.c
++++ b/main/common/ring_capture.c
+@@ -1559,7 +1559,8 @@ static struct {
+     uint32_t phase, step;
+     uint32_t shift, bits, dec;
+     uint64_t next_pair, out_index, frame_index;
+-    uint32_t fill, frame, lost_pairs;
++    uint32_t fill, frame, lost_pairs, work_units;
++    uint64_t work_sum;
+     uint8_t flags, gain;
+     uint8_t *out;
+ } c6iq;
+@@ -1965,6 +1966,9 @@ RING_HOT void ring_capture_run(const ring_config_t *cfg, ring_result_t *r) {
+             }
+ #if CONFIG_IDF_TARGET_ESP32S3
+             const uint32_t guard = tx_guard_pairs;
++#elif CONFIG_IDF_TARGET_ESP32C6
++            /* C6 IQ: one core both filters and feeds USB, so use the short slack after each unit. */
++            const uint32_t guard = iq ? 160u : 2048u;
+ #else
+             const uint32_t guard = 2048u;
+ #endif
+@@ -2112,6 +2116,8 @@ RING_HOT void ring_capture_run(const ring_config_t *cfg, ring_result_t *r) {
+             c6iq_unit(b, first, count, index);
+             uint32_t dt = esp_cpu_get_cycle_count() - tw;
+             if (dt > r->work_max) r->work_max = dt; /* cycles for one unit */
++            c6iq.work_sum += dt;
++            c6iq.work_units++;
+         }
+ #endif
+         uint32_t start = 0, todo = 0;
+@@ -2173,6 +2179,7 @@ RING_HOT void ring_capture_run(const ring_config_t *cfg, ring_result_t *r) {
+     if (iq) {
+         c6iq_flush();
+         r->ffts = c6iq.lost_pairs;
++        if (!r->status && c6iq.work_units) r->detail = (uint32_t)(c6iq.work_sum / c6iq.work_units); /* mean cycles/unit */
+     }
+ #endif
+ #if !CONFIG_IDF_TARGET_ESP32S3
+-- 
+2.43.0
+
