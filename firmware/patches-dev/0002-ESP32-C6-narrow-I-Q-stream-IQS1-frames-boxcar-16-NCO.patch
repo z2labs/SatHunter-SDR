@@ -1,7 +1,7 @@
 From 29afb1f4d1167855aa0d13d75984fd43a307d9b1 Mon Sep 17 00:00:00 2001
 From: Zoltan Doczi <zoltan.doczi@gmail.com>
 Date: Thu, 17 Dec 2026 17:52:51 +0100
-Subject: [PATCH 2/4] ESP32-C6: narrow I/Q stream (IQS1 frames): boxcar 16 +
+Subject: [PATCH 2/5] ESP32-C6: narrow I/Q stream (IQS1 frames): boxcar 16 +
  NCO + boxcar, IQS/IQNCO commands
 
 ---

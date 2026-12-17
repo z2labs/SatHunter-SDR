@@ -1,0 +1,80 @@
+From 8b2a03b8bf1b4e0532b8d00a27a26442a8f0117e Mon Sep 17 00:00:00 2001
+From: Zoltan Doczi <zoltan.doczi@gmail.com>
+Date: Thu, 17 Dec 2026 18:11:34 +0100
+Subject: [PATCH 5/5] C6 IQ: direct FIFO writes, 8 kB TX queue, noise-scaled
+ default shift
+
+---
+ main/common/ring_capture.c         | 6 ++++--
+ main/common/ring_io.h              | 2 +-
+ main/families/c5_c6_c61/receiver.c | 8 ++++++--
+ 3 files changed, 11 insertions(+), 5 deletions(-)
+
+diff --git a/main/common/ring_capture.c b/main/common/ring_capture.c
+index 1652f45..6552c27 100644
+--- a/main/common/ring_capture.c
++++ b/main/common/ring_capture.c
+@@ -261,7 +261,9 @@ RING_SWITCH static uint32_t find_end(unsigned b, unsigned origin, unsigned write
+ 
+ /* ---- USB Serial/JTAG output queue ------------------------------------- */
+ 
+-#if !CONFIG_IDF_TARGET_ESP32S3
++#if CONFIG_IDF_TARGET_ESP32C6
++#define TXQ_SIZE 8192u /* narrow I/Q: several 1 kB frames between short USB slots */
++#elif !CONFIG_IDF_TARGET_ESP32S3
+ #define TXQ_SIZE 2048u
+ #else
+ #define TXQ_SIZE 16384u /* 7 frames of 2048 bins, 56 of 256 */
+@@ -1602,7 +1604,7 @@ static bool c6iq_start(const ring_config_t *cfg) {
+     c6iq.dec = d;
+     c6iq.d2 = d / 16u;
+     c6iq.bits = 8;
+-    c6iq.shift = l + 2u; /* full scale: 512 * dec -> 128 */
++    c6iq.shift = cfg->iq_shift ? cfg->iq_shift : l + 2u; /* l + 2: full scale, 512 * dec -> 128 */
+     c6iq.step = (uint32_t)(int32_t)((int64_t)cfg->iq_nco_hz * 4294967296ll / 1000000ll);
+     c6iq.next_pair = ~0ull;
+     if (!c6iq.out) c6iq.out = heap_caps_malloc(sizeof(c6iq_header_t) + C6IQ_PAYLOAD + 4, MALLOC_CAP_INTERNAL);
+diff --git a/main/common/ring_io.h b/main/common/ring_io.h
+index 3d9b918..8b15bea 100644
+--- a/main/common/ring_io.h
++++ b/main/common/ring_io.h
+@@ -33,7 +33,7 @@ static int ring_write(const uint8_t *p, unsigned n) {
+     if (burst_serial_port() == BURST_SERIAL_UART) return uart_tx_chars(UART_NUM_0, (const char *)p, n);
+ #if SOC_USB_SERIAL_JTAG_SUPPORTED
+     if (!usb_serial_jtag_ll_txfifo_writable()) return 0;
+-#if CONFIG_IDF_TARGET_ESP32S3
++#if CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32C6
+     /* The ring is the only USB writer and flushes every packet, so a writable
+      * FIFO is empty and holds the caller's <= 64 bytes. Skip the generic
+      * per-byte FIFO status read (from inlanger/esp-sdr). */
+diff --git a/main/families/c5_c6_c61/receiver.c b/main/families/c5_c6_c61/receiver.c
+index 4d7e92f..365a6a4 100644
+--- a/main/families/c5_c6_c61/receiver.c
++++ b/main/families/c5_c6_c61/receiver.c
+@@ -349,9 +349,13 @@ static bool iqs_command(const char *line) {
+     }
+     unsigned l = 0;
+     while ((1u << l) < dec) l++;
++    /* Default scaling suits noise and weak signals (the narrow band sums incoherently), not
++     * full scale: strong carriers clip, so the host lowers the gain or passes a larger shift. */
++    if (n < 5 || shift == 0) shift = (l + 1u) / 2u + 1u;
++    if (shift > l + 4u) shift = l + 4u;
+     ring_capture_init();
+     char h[96];
+-    snprintf(h, sizeof(h), "IQS %u %u %u %u %u %u\n", ring_capture_rate_hz(rate), dec, bits, l + 2u, mode,
++    snprintf(h, sizeof(h), "IQS %u %u %u %u %u %u\n", ring_capture_rate_hz(rate), dec, bits, shift, mode,
+              frequency_mhz);
+     reply(h);
+     prepare_rx();
+@@ -362,7 +366,7 @@ static bool iqs_command(const char *line) {
+                          .duration_ms = ms,
+                          .iq_dec = dec,
+                          .iq_bits = bits,
+-                         .iq_shift = l + 2u,
++                         .iq_shift = shift,
+                          .iq_nco_hz = iq_nco_hz};
+     ring_result_t r;
+     ring_capture_run(&cfg, &r);
+-- 
+2.43.0
+
