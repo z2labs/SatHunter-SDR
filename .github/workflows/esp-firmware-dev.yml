@@ -8,6 +8,9 @@ on:
   push:
     paths: [firmware/patches-dev/**]
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -54,3 +57,11 @@ jobs:
         with:
           name: esp-fw-dev
           path: artifacts/
+      - name: Publish as the prerelease esp-fw-dev (replaced on every run)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd artifacts && zip -qr ../esp-fw-dev.zip .)
+          gh release delete esp-fw-dev -y --cleanup-tag -R "$GITHUB_REPOSITORY" 2>/dev/null || true
+          gh release create esp-fw-dev esp-fw-dev.zip -R "$GITHUB_REPOSITORY" --prerelease --title "ESP-SDR firmware experiment" \
+            --notes "Upstream ESP-SDR ${{ steps.pin.outputs.commit }} with firmware/patches-dev from ${{ github.sha }}. For lab tests only."
