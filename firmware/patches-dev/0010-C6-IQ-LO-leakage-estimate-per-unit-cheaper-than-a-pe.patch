@@ -1,7 +1,7 @@
 From b4920f7a09b01c59f935a7eea4a203933bdfbcbe Mon Sep 17 00:00:00 2001
 From: Zoltan Doczi <zoltan.doczi@gmail.com>
 Date: Thu, 17 Dec 2026 20:49:26 +0100
-Subject: [PATCH 10/20] C6 IQ: LO-leakage estimate per unit (cheaper than a
+Subject: [PATCH 10/21] C6 IQ: LO-leakage estimate per unit (cheaper than a
  per-sample IIR)
 
 ---

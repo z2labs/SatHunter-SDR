@@ -1,7 +1,7 @@
 From 9f05ab3c326d29ddee8368704f8fbc84b36ac4b6 Mon Sep 17 00:00:00 2001
 From: Zoltan Doczi <zoltan.doczi@gmail.com>
 Date: Thu, 17 Dec 2026 20:44:04 +0100
-Subject: [PATCH 09/20] C6 IQ: remove LO leakage before the NCO, second-order
+Subject: [PATCH 09/21] C6 IQ: remove LO leakage before the NCO, second-order
  CIC in stage 2
 
 ---
