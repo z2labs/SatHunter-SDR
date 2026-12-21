@@ -1,7 +1,7 @@
 From 162c1cc177934a3a8be3160deb916748a4d4454c Mon Sep 17 00:00:00 2001
 From: Zoltan Doczi <zoltan.doczi@gmail.com>
 Date: Mon, 21 Dec 2026 15:01:42 +0100
-Subject: [PATCH 13/22] C5 lab: second 128 KiB bank reserved, MCAP
+Subject: [PATCH 13/23] C5 lab: second 128 KiB bank reserved, MCAP
  ownership-bit probe
 
 ---

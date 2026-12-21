@@ -1,7 +1,7 @@
 From 97053e9744b3939ad83fefcc151a4bf1c4c4ed1b Mon Sep 17 00:00:00 2001
 From: Zoltan Doczi <zoltan.doczi@gmail.com>
 Date: Mon, 21 Dec 2026 15:38:28 +0100
-Subject: [PATCH 16/22] C5 lab: narrow I/Q stream (circular dump into one bank,
+Subject: [PATCH 16/23] C5 lab: narrow I/Q stream (circular dump into one bank,
  NCO + CIC3, IQS1 frames)
 
 ---

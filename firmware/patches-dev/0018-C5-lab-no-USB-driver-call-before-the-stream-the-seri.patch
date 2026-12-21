@@ -1,7 +1,7 @@
 From 599e95b44721c71b353732ec1f033964cc1fc603 Mon Sep 17 00:00:00 2001
 From: Zoltan Doczi <zoltan.doczi@gmail.com>
 Date: Mon, 21 Dec 2026 15:56:11 +0100
-Subject: [PATCH 18/22] C5 lab: no USB driver call before the stream (the
+Subject: [PATCH 18/23] C5 lab: no USB driver call before the stream (the
  serial layer owns the port)
 
 ---

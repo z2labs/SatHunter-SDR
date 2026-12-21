@@ -1,0 +1,27 @@
+From d8119a4d95f7654d4da4dd5e5b4847ccddd78356 Mon Sep 17 00:00:00 2001
+From: Zoltan Doczi <zoltan.doczi@gmail.com>
+Date: Mon, 21 Dec 2026 18:20:36 +0100
+Subject: [PATCH 23/23] C5 lab: REGS shows the two-bank working set
+
+---
+ main/families/c5_c6_c61/receiver.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/main/families/c5_c6_c61/receiver.c b/main/families/c5_c6_c61/receiver.c
+index 5a2341a..3ac7e94 100644
+--- a/main/families/c5_c6_c61/receiver.c
++++ b/main/families/c5_c6_c61/receiver.c
+@@ -424,8 +424,8 @@ static void handle_command(char *line) {
+         for (uint32_t r = 0x600a9000u; r <= 0x600a9040u; r += 4) k += snprintf(t + k, sizeof t - k, " %03lx=%08lx", (unsigned long)(r & 0xfffu), (unsigned long)REG_READ(r));
+ #ifdef C5_RING_LAB
+         extern int _bss_start, _bss_end, _data_start, _data_end;
+-        k += snprintf(t + k, sizeof t - k, " data %p..%p bss %p..%p c5iq@%p nco@%p", (void *)&_data_start, (void *)&_data_end,
+-                      (void *)&_bss_start, (void *)&_bss_end, (void *)&c5iq, (void *)&c5_iq_nco_hz);
++        k += snprintf(t + k, sizeof t - k, " data %p..%p bss %p..%p c5s@%p..%p stack@%p heap %u", (void *)&_data_start, (void *)&_data_end,
++                      (void *)&_bss_start, (void *)&_bss_end, (void *)&c5s, (void *)(&c5s + 1), (void *)c5_stack, (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT));
+ #endif
+         snprintf(t + k, sizeof t - k, "\n");
+         reply(t);
+-- 
+2.43.0
+
