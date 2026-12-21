@@ -22,7 +22,8 @@ jobs:
       - id: pin
         run: |
           echo "commit=$(jq -r .commit app/firmware/esp-sdr.json)" >> "$GITHUB_OUTPUT"
-          echo "targets=$(tr '\n' ' ' < app/firmware/patches-dev/targets)" >> "$GITHUB_OUTPUT"
+          # targets: bundled into the app; lab-targets: built for lab tests only
+          echo "targets=$(cat app/firmware/patches-dev/targets app/firmware/patches-dev/lab-targets 2>/dev/null | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           repository: ESPARGOS/esp-sdr
