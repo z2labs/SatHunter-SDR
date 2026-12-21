@@ -64,6 +64,16 @@ struct DspOut {
     bins: usize,
     center_hz: f64,
     rate: f64,
+    /// the source sends separate snapshots (ESP32 bursts): spectrum only, no audio
+    gapped: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct FlashState {
+    stage: String,
+    progress: f32,
+    error: Option<String>,
+    done: bool,
 }
 
 enum Work {
@@ -82,6 +92,15 @@ struct UsbDev {
 
 struct Inner {
     devices: Mutex<Vec<UsbDev>>,
+    /// what the ESP-SDR board on the Serial/JTAG port is (asked when it is plugged in)
+    esp_profile: Mutex<Option<sh_sources::esp::EspProfile>>,
+    /// firmware install in progress / last result
+    esp_flash: Mutex<Option<FlashState>>,
+    flashing: AtomicBool,
+    /// an ESP32 is plugged in but no ESP-SDR firmware answers (offer an install)
+    esp_unknown: AtomicBool,
+    /// counts ESP32 plug-in events (the flasher waits for the board to come back)
+    esp_gen: AtomicU64,
     dir: PathBuf,
     cfg: Mutex<Config>,
     source: Mutex<Option<Box<dyn Source>>>,
@@ -200,6 +219,9 @@ enum Cmd {
     UsbDetach { vid: u16, pid: u16 },
     /// Choose the source: demo, rtl, esp
     Source { id: String },
+    /// Install the bundled ESP-SDR firmware (<app dir>/espfw/<profile>/) on the ESP32 on the
+    /// Serial/JTAG port; progress in status.esp.flash
+    EspFlash,
     /// The file name a recording started now would get
     RecordName,
     /// Start recording IQ: into `dir` (a folder), or into `fd` (Android: an opened Downloads
@@ -281,6 +303,11 @@ impl Engine {
             tap: Mutex::new(lab::Tap::default()),
             lab_on: AtomicBool::new(false),
             devices: Mutex::new(Vec::new()),
+            esp_profile: Mutex::new(None),
+            esp_flash: Mutex::new(None),
+            flashing: AtomicBool::new(false),
+            esp_unknown: AtomicBool::new(false),
+            esp_gen: AtomicU64::new(0),
             cfg: Mutex::new(cfg),
         });
         {
@@ -677,6 +704,8 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
             let blog_v4 = product.as_deref().map(|p| p.contains("Blog V4")).unwrap_or(false);
             let kind = if (vid, pid) == sh_sources::usb::ESP32S3_JTAG {
                 "esp"
+            } else if (vid, pid) == sh_sources::esp_s31::USB_ID {
+                "s31"
             } else if sh_sources::usb::is_rtl(vid, pid) {
                 "rtl"
             } else {
@@ -688,7 +717,43 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
                 d.push(UsbDev { kind, vid, pid, fd, blog_v4 });
             }
             i.note(format!("USB: {kind} {vid:04x}:{pid:04x} {} plugged in", product.unwrap_or_default()));
-            if lock(&i.cfg).usb_autostart {
+            if kind == "esp" {
+                i.esp_gen.fetch_add(1, Ordering::SeqCst);
+            }
+            if kind == "esp" && i.flashing.load(Ordering::SeqCst) {
+                // the board coming back during a firmware install: the installer takes it
+            } else if kind == "esp" {
+                // Which ESP32 is it? Asking takes up to a few seconds: not on the caller's thread
+                *lock(&i.esp_profile) = None;
+                if lock(&i.cfg).source == "esp" {
+                    stop(i);
+                }
+                let i2 = i.clone();
+                std::thread::spawn(move || {
+                    let id = usb_id(&i2, "esp");
+                    match sh_sources::esp::probe(&id) {
+                        Ok(p) => {
+                            i2.note(format!(
+                                "ESP-SDR: ESP32-{} {}{}",
+                                p.chip,
+                                p.firmware,
+                                if p.stream { "" } else { " (snapshots: spectrum and waterfall only, no audio)" }
+                            ));
+                            *lock(&i2.esp_profile) = Some(p);
+                            i2.esp_unknown.store(false, Ordering::SeqCst);
+                        }
+                        Err(e) => {
+                            i2.note(format!("ESP-SDR: {e}"));
+                            i2.esp_unknown.store(true, Ordering::SeqCst);
+                        }
+                    }
+                    if lock(&i2.cfg).usb_autostart || lock(&i2.cfg).source == "esp" {
+                        if let Err(e) = switch_source(&i2, "esp") {
+                            i2.note(format!("ESP-SDR: {e}"));
+                        }
+                    }
+                });
+            } else if lock(&i.cfg).usb_autostart {
                 switch_source(i, kind)?;
             }
             Ok(json!({ "source": kind }))
@@ -700,7 +765,14 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
                 d.retain(|x| !(x.vid == vid && x.pid == pid));
                 g
             };
+            if gone.iter().any(|g| g.kind == "esp") {
+                *lock(&i.esp_profile) = None;
+                i.esp_unknown.store(false, Ordering::SeqCst);
+            }
             let cur = lock(&i.cfg).source.clone();
+            if i.flashing.load(Ordering::SeqCst) && gone.iter().any(|g| g.kind == "esp") {
+                return Ok(json!({}));
+            }
             if gone.iter().any(|g| g.kind == cur) {
                 i.note(format!("USB: {cur} unplugged"));
                 stop(i);
@@ -714,6 +786,7 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
             switch_source(i, &id)?;
             Ok(json!({}))
         }
+        Cmd::EspFlash => esp_flash(i),
     }
 }
 
@@ -740,6 +813,7 @@ fn usb_id(i: &Inner, kind: &str) -> sh_sources::usb::UsbId {
         (Some(d), _) => sh_sources::usb::UsbId { vid: d.vid, pid: d.pid, fd: d.fd, blog_v4: d.blog_v4 },
         // Desktop: found by vendor / product ID
         (None, "esp") => sh_sources::usb::UsbId { vid: 0x303a, pid: 0x1001, fd: None, blog_v4: false },
+        (None, "s31") => sh_sources::usb::UsbId { vid: 0x303a, pid: 0x4531, fd: None, blog_v4: false },
         (None, _) => sh_sources::usb::UsbId { vid: 0x0bda, pid: 0x2838, fd: None, blog_v4: false },
     }
 }
@@ -748,7 +822,24 @@ fn make_source(i: &Inner, id: &str) -> Result<Box<dyn Source>, String> {
     match id {
         "demo" => Ok(Box::new(DemoSource::new(i.sat_signal.clone()))),
         "rtl" => Ok(Box::new(sh_sources::rtl::RtlSource::new(usb_id(i, "rtl")))),
-        "esp" => Ok(Box::new(sh_sources::esp::EspSource::new(usb_id(i, "esp")))),
+        "esp" => {
+            let id = usb_id(i, "esp");
+            let known = lock(&i.esp_profile).clone();
+            let prof = match known {
+                Some(p) => p,
+                // Desktop (no plug-in event): ask the board now
+                None if id.fd.is_none() => match sh_sources::esp::probe(&id) {
+                    Ok(p) => {
+                        *lock(&i.esp_profile) = Some(p.clone());
+                        p
+                    }
+                    Err(_) => sh_sources::esp::EspProfile::s3_default(),
+                },
+                None => sh_sources::esp::EspProfile::s3_default(),
+            };
+            Ok(Box::new(sh_sources::esp::EspSource::with_profile(id, prof)))
+        }
+        "s31" => Ok(Box::new(sh_sources::esp_s31::S31Source::new(usb_id(i, "s31")))),
         other => Err(format!("unknown source {other}")),
     }
 }
@@ -763,7 +854,7 @@ fn switch_source(i: &Arc<Inner>, id: &str) -> Result<(), String> {
         let old = c.source.clone();
         let v = c.vfo_hz;
         c.freqs.insert(old, v);
-        let def = if id == "esp" { 2_450_000_000.0 } else { 100_000_000.0 };
+        let def = if id == "esp" || id == "s31" { 2_450_000_000.0 } else { 100_000_000.0 };
         let mut f = c.freqs.get(id).copied().unwrap_or(def);
         if !(info.min_hz..=info.max_hz).contains(&f) {
             f = def;
@@ -779,7 +870,10 @@ fn switch_source(i: &Arc<Inner>, id: &str) -> Result<(), String> {
     let vfo = lock(&i.cfg).vfo_hz;
     i.bump_params(|p| p.vfo_hz = vfo);
     i.save();
-    start(i)
+    let r = start(i);
+    // The satellite list follows what this receiver can tune
+    let _ = lock(&i.work).send(Work::Recalc);
+    r
 }
 
 fn start(i: &Arc<Inner>) -> Result<(), String> {
@@ -899,9 +993,36 @@ fn dsp(i: Arc<Inner>, rx: Receiver<sh_sources::Block>) {
                 p = lp.clone();
             }
         }
-        if !matches!(&spec, Some((_, r, n)) if *r == b.rate && *n == p.fft_size) {
-            spec = Some((Spectrum::new(p.fft_size, b.rate, p.fps, 0.4), b.rate, p.fft_size));
+        // Snapshots: one waterfall row per snapshot (the rate between them is unknown); a stream:
+        // rows at the frame rate. The key's rate is negative for snapshots.
+        let key_rate = if b.gapped { -b.rate } else { b.rate };
+        if !matches!(&spec, Some((_, r, n)) if *r == key_rate && *n == p.fft_size) {
+            let fs = if b.gapped { (b.samples.len().max(p.fft_size)) as f64 * p.fps.max(1.0) } else { b.rate };
+            spec = Some((Spectrum::new(p.fft_size, fs, p.fps, 0.4), key_rate, p.fft_size));
         }
+        if b.gapped {
+            // Snapshots: the waterfall only (no recording, demodulation or decoding)
+            if let Some((s, _, _)) = spec.as_mut() {
+                let mut new_rows = Vec::new();
+                s.push(&b.samples, |f| new_rows.push(f.to_vec()));
+                let mut q = lock(&i.rows);
+                for r in new_rows {
+                    q.push_back((b.center_hz, b.rate, r));
+                }
+                while q.len() > ROWS_MAX {
+                    q.pop_front();
+                }
+            }
+            demod = None;
+            let mut o = lock(&i.out);
+            o.level_db = -200.0;
+            o.bins = p.fft_size;
+            o.center_hz = b.center_hz;
+            o.rate = b.rate;
+            o.gapped = true;
+            continue;
+        }
+        lock(&i.out).gapped = false;
         {
             let mut rec = lock(&i.recorder);
             let changed = matches!(rec.as_ref(), Some(r) if r.rate != b.rate);
@@ -967,6 +1088,147 @@ fn dsp(i: Arc<Inner>, rx: Receiver<sh_sources::Block>) {
             o.rate = b.rate;
         }
     }
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// ESP-SDR firmware
+
+/// The bundled firmware for an ESP-IDF target: (flash size, images, revision, build date)
+fn esp_bundle(i: &Inner, target: &str) -> Result<(u32, Vec<sh_sources::esp_flash::Image>, String, String), String> {
+    let dir = i.dir.join("espfw").join(target);
+    let args = std::fs::read_to_string(dir.join("flash_args")).map_err(|_| format!("no bundled firmware for {target}"))?;
+    let (size, parts) = sh_sources::esp_flash::parse_flash_args(&args);
+    let mut images = Vec::new();
+    for (off, name) in parts {
+        let data = std::fs::read(dir.join(&name)).map_err(|e| format!("{name}: {e}"))?;
+        images.push(sh_sources::esp_flash::Image { offset: off, name: name.rsplit('/').next().unwrap_or(&name).to_string(), data });
+    }
+    if images.is_empty() {
+        return Err(format!("the bundled firmware for {target} has no images"));
+    }
+    let (mut rev, mut date) = (String::new(), String::new());
+    if let Ok(m) = std::fs::read_to_string(dir.join("manifest.json")) {
+        if let Ok(v) = serde_json::from_str::<Value>(&m) {
+            let var = &v["variants"][target];
+            rev = var["git_revision"].as_str().or(var["version"].as_str()).unwrap_or_default().to_string();
+            date = var["build_date"].as_str().unwrap_or_default().to_string();
+        }
+    }
+    Ok((size, images, rev, date))
+}
+
+fn esp_target(chip: &str) -> String {
+    format!("esp32{}", chip.to_lowercase())
+}
+
+fn esp_status(i: &Inner) -> Value {
+    let prof = lock(&i.esp_profile).clone();
+    let flash = lock(&i.esp_flash).clone();
+    let Some(p) = prof else {
+        // A board without ESP-SDR: any bundled firmware may fit, the ROM tells which
+        let have = i.dir.join("espfw").is_dir();
+        let unknown = i.esp_unknown.load(Ordering::SeqCst) && have;
+        return json!({ "flash": flash, "unknown": unknown, "offer": if unknown { Value::from("install") } else { Value::Null } });
+    };
+    let target = esp_target(&p.chip);
+    let bundled = esp_bundle(i, &target).ok().map(|(_, _, rev, date)| {
+        let short: String = rev.chars().take(7).collect();
+        // same commit, same build date, and both stock or both patched ("+" on the board)
+        let current = !short.is_empty()
+            && p.firmware.contains(&short)
+            && (date.is_empty() || p.firmware.contains(&date))
+            && rev.contains("-dirty") == p.firmware.contains(&format!("{short}+"));
+        json!({ "revision": short, "build_date": date, "current": current })
+    });
+    // Offer the bundled firmware when it is not the one on the board and not older than it
+    let offer = bundled.as_ref().and_then(|b| {
+        let date = b["build_date"].as_str().unwrap_or_default();
+        let on_board = p.firmware.split_whitespace().next().unwrap_or_default();
+        (!b["current"].as_bool().unwrap_or(true) && (on_board.is_empty() || date >= on_board)).then(|| Value::from("update"))
+    });
+    json!({
+        "chip": p.chip,
+        "firmware": p.firmware,
+        "stream": p.stream,
+        "bundled": bundled,
+        "flash": flash,
+        "offer": offer,
+    })
+}
+
+fn esp_flash(i: &Arc<Inner>) -> Result<Value, String> {
+    if i.flashing.load(Ordering::SeqCst) {
+        return Err("a firmware install is already running".into());
+    }
+    if !lock(&i.devices).iter().any(|d| d.kind == "esp") && cfg!(target_os = "android") {
+        return Err("no ESP32 plugged in".into());
+    }
+    // Known chip: check its bundle now. A board without ESP-SDR: the ROM tells the chip.
+    let target = lock(&i.esp_profile).as_ref().map(|p| esp_target(&p.chip));
+    let rev = match &target {
+        Some(t) => esp_bundle(i, t)?.2,
+        None => String::new(),
+    };
+    let chip = target.as_deref().map(|t| t.trim_start_matches("esp32").to_uppercase()).unwrap_or_else(|| "board".into());
+    let id = usb_id(i, "esp");
+    i.flashing.store(true, Ordering::SeqCst);
+    if lock(&i.cfg).source == "esp" {
+        stop(i);
+    }
+    *lock(&i.esp_flash) = Some(FlashState { stage: "Starting".into(), progress: 0.0, error: None, done: false });
+    i.note(format!("ESP-SDR: installing firmware {} on the ESP32-{chip}", rev.chars().take(7).collect::<String>()));
+    i.esp_unknown.store(false, Ordering::SeqCst);
+    let i2 = i.clone();
+    let tgt = target.clone();
+    std::thread::spawn(move || {
+        let target = tgt;
+        let i3 = i2.clone();
+        let load = move |t: &str| esp_bundle(&i3, t).map(|(size, images, _, _)| (size, images));
+        let set = |stage: &str, frac: f32| {
+            *lock(&i2.esp_flash) = Some(FlashState { stage: stage.into(), progress: frac, error: None, done: false });
+        };
+        let mut seen = i2.esp_gen.load(Ordering::SeqCst);
+        let mut reopen = |t: Duration| -> Option<sh_sources::usb::UsbId> {
+            let end = Instant::now() + t;
+            while Instant::now() < end && i2.esp_gen.load(Ordering::SeqCst) == seen {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            seen = i2.esp_gen.load(Ordering::SeqCst);
+            if lock(&i2.devices).iter().any(|d| d.kind == "esp") || cfg!(not(target_os = "android")) {
+                Some(usb_id(&i2, "esp"))
+            } else {
+                None
+            }
+        };
+        let r = sh_sources::esp_flash::flash(id, target.as_deref(), &load, &mut reopen, &mut |s, f| set(s, f));
+        let ok = r.is_ok();
+        *lock(&i2.esp_flash) = Some(FlashState {
+            stage: if ok { "Firmware installed".into() } else { "Failed".into() },
+            progress: if ok { 1.0 } else { 0.0 },
+            error: r.as_ref().err().cloned(),
+            done: true,
+        });
+        match &r {
+            Ok(()) => i2.note(format!("ESP-SDR: firmware installed on the ESP32-{chip}")),
+            Err(e) => i2.note(format!("ESP-SDR: firmware install failed: {e}")),
+        }
+        *lock(&i2.esp_profile) = None;
+        i2.flashing.store(false, Ordering::SeqCst);
+        // The board restarts with the new firmware and comes back as a new device; on the desktop
+        // (no plug-in events) identify it here
+        std::thread::sleep(Duration::from_secs(2));
+        if cfg!(not(target_os = "android")) || lock(&i2.esp_profile).is_none() {
+            let id = usb_id(&i2, "esp");
+            if let Ok(p) = sh_sources::esp::probe(&id) {
+                *lock(&i2.esp_profile) = Some(p);
+                if lock(&i2.cfg).source == "esp" {
+                    let _ = switch_source(&i2, "esp");
+                }
+            }
+        }
+    });
+    Ok(json!({ "target": target }))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1071,7 +1333,7 @@ fn set_station(i: &Inner, lat: f64, lon: f64, alt_m: Option<f64>) {
 }
 
 fn select(i: &Inner, norad: u64, tx: Option<String>) {
-    let (sats, filter) = (lock(&i.sat).sats.clone(), lock(&i.cfg).filter.clone());
+    let (sats, filter) = (lock(&i.sat).sats.clone(), effective_filter(i));
     let Some(s) = sats.iter().find(|s| s.norad == norad) else { return };
     let tx = tx.or_else(|| s.tx.iter().find(|t| filter.tx_matches(t)).or(s.tx.first()).map(|t| t.uuid.clone()));
     {
@@ -1253,11 +1515,25 @@ fn sat_worker(i: Arc<Inner>, rx: Receiver<Work>) {
     }
 }
 
+/// The satellite filter as the list uses it: with "only what the receiver can tune", the
+/// current source's range (a little margin for Doppler)
+fn effective_filter(i: &Inner) -> Filter {
+    let mut f = lock(&i.cfg).filter.clone();
+    if f.receiver_only {
+        f.tune_range = lock(&i.source).as_ref().map(|s| {
+            let inf = s.info();
+            (inf.min_hz - 100e3, inf.max_hz + 100e3)
+        });
+    }
+    f
+}
+
 fn recalc(i: &Arc<Inner>) {
-    let (filter, favs, st, sel) = {
+    let (favs, st, sel) = {
         let c = lock(&i.cfg);
-        (c.filter.clone(), c.favourites.clone(), c.station, c.selected)
+        (c.favourites.clone(), c.station, c.selected)
     };
+    let filter = effective_filter(i);
     let sats = lock(&i.sat).sats.clone();
     let now = i.sim_now();
     let cand = sat::candidates(&sats, &filter, &favs);
@@ -1451,6 +1727,8 @@ fn status(i: &Inner) -> Value {
         "bins": if o.bins > 0 { o.bins } else { c.fft_size },
         "spectrum_center_hz": o.center_hz,
         "spectrum_rate": o.rate,
+        "spectrum_only": o.gapped,
+        "esp": esp_status(i),
         "dropped": dropped,
         "source_status": lock(&i.source).as_ref().map(|s| s.status()).unwrap_or_default(),
         "source_name": lock(&i.source).as_ref().map(|s| s.info().name).unwrap_or_default(),

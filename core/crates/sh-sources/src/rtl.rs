@@ -276,7 +276,7 @@ fn worker(id: UsbId, sh: Arc<Shared>, sink: Sink) {
                     convert(&data, &mut raw_iq);
                     dec.process(&raw_iq, &mut out);
                 }
-                if !sink.push(Block { center_hz: center, rate: out_rate, samples: std::mem::take(&mut out) }) {
+                if !sink.push(Block { center_hz: center, rate: out_rate, samples: std::mem::take(&mut out), gapped: false }) {
                     break;
                 }
             }

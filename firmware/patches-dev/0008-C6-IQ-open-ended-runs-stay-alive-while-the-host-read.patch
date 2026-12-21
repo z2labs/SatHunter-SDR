@@ -1,0 +1,24 @@
+From fdec7b55e03c0657ea2a6d5b4aa24ee3e49f6b88 Mon Sep 17 00:00:00 2001
+From: Zoltan Doczi <zoltan.doczi@gmail.com>
+Date: Thu, 17 Dec 2026 18:26:40 +0100
+Subject: [PATCH 08/11] C6 IQ: open-ended runs stay alive while the host reads
+
+---
+ main/common/ring_capture.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/main/common/ring_capture.c b/main/common/ring_capture.c
+index f7cd6c9..923b1c5 100644
+--- a/main/common/ring_capture.c
++++ b/main/common/ring_capture.c
+@@ -1584,6 +1584,7 @@ static void c6iq_flush(void) {
+     uint32_t crc = esp_rom_crc32_le(0, c6iq.out, len);
+     memcpy(c6iq.out + len, &crc, 4);
+     if (txq_push(c6iq.out, len + 4)) {
++        st.last_ok = esp_timer_get_time(); /* an open-ended run lives while the host reads */
+         st.res->frames++;
+         c6iq.frame++;
+         c6iq.flags = 0;
+-- 
+2.43.0
+

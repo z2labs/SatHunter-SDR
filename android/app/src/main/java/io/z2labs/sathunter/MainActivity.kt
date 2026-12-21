@@ -67,6 +67,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         engine = Engine(filesDir.absolutePath)
+        Thread { EspFirmware.unpack(applicationContext) }.start()
         compass = Compass(this)
         gps = Gps(this) { l ->
             engine.gps(l.latitude, l.longitude, if (l.hasAltitude()) l.altitude else 0.0)
@@ -161,6 +162,23 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(Unit) { if (BuildConfig.SELF_UPDATE) updater.check() }
         LaunchedEffect(st.updateReq) {
             if (BuildConfig.SELF_UPDATE && st.updateReq > 0) { updDismissed = false; updater.check(st.updatePrerelease, thenInstall = true) }
+        }
+        // An ESP32 without ESP-SDR, or with older firmware than the app carries: offer it once per board
+        var espAsked by remember { mutableStateOf("") }
+        val espKey = "${st.esp.offer}/${st.esp.chip}/${st.esp.firmware}"
+        if (st.esp.offer.isNotEmpty() && !st.esp.flashing && espAsked != espKey) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { espAsked = espKey },
+                title = { androidx.compose.material3.Text(if (st.esp.offer == "install") "ESP32 without ESP-SDR" else "ESP-SDR firmware update") },
+                text = {
+                    androidx.compose.material3.Text(
+                        if (st.esp.offer == "install") "An ESP32 is plugged in, but no ESP-SDR firmware answers on it. Install ESP-SDR (github.com/ESPARGOS/esp-sdr) over this cable? The app finds out which chip it is and writes the matching firmware; whatever is on the board now is overwritten."
+                        else "The ESP32-${st.esp.chip} runs ${st.esp.firmware.ifEmpty { "an older firmware" }}; the app carries ESP-SDR ${st.esp.bundledDate} ${st.esp.bundledRevision}. Install it? About a minute, the board restarts twice.",
+                    )
+                },
+                confirmButton = { androidx.compose.material3.TextButton(onClick = { espAsked = espKey; engine.espFlash() }) { androidx.compose.material3.Text("Install") } },
+                dismissButton = { androidx.compose.material3.TextButton(onClick = { espAsked = espKey }) { androidx.compose.material3.Text("Not now") } },
+            )
         }
         // The engine closes a recording itself when the receiver stops: publish the file
         LaunchedEffect(st.recording == null) { if (st.recording == null) recorder.finishedElsewhere() }

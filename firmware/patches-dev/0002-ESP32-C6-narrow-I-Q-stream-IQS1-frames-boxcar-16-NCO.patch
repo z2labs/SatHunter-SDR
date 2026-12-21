@@ -1,0 +1,331 @@
+From 29afb1f4d1167855aa0d13d75984fd43a307d9b1 Mon Sep 17 00:00:00 2001
+From: Zoltan Doczi <zoltan.doczi@gmail.com>
+Date: Thu, 17 Dec 2026 17:52:51 +0100
+Subject: [PATCH 02/11] ESP32-C6: narrow I/Q stream (IQS1 frames): boxcar 16 +
+ NCO + boxcar, IQS/IQNCO commands
+
+---
+ main/common/ring_capture.c         | 181 +++++++++++++++++++++++++++++
+ main/common/ring_capture.h         |   1 +
+ main/families/c5_c6_c61/receiver.c |  66 ++++++++++-
+ 3 files changed, 247 insertions(+), 1 deletion(-)
+
+diff --git a/main/common/ring_capture.c b/main/common/ring_capture.c
+index 02d3887..d4663db 100644
+--- a/main/common/ring_capture.c
++++ b/main/common/ring_capture.c
+@@ -1531,6 +1531,167 @@ static inline bool bank_idle(bool dual, unsigned b) {
+ }
+ #endif
+ 
++
++#if CONFIG_IDF_TARGET_ESP32C6
++/* ---- narrow I/Q stream on the C6 (IQS1 frames) ----------------------------
++ * The C6 has one 160 MHz core and a 16 MS/s minimum ring rate: 10 cycles per
++ * pair. Stage 1 sums 16 pairs with one add for I and Q together (offset-binary
++ * SWAR, ~6 cycles/pair) -> 1 MS/s. Stage 2 mixes with an NCO (the LO steps in
++ * whole MHz, so the wanted signal sits up to +-500 kHz away) and sums dec/16
++ * stage-1 outputs. Both stages are boxcars: cheap, but with weak alias
++ * rejection; the host filters the band it keeps. Each unit is processed in one
++ * go right after its bank switch, well before the bank is needed again. */
++#define C6IQ_PAYLOAD 1024u
++typedef struct __attribute__((packed)) {
++    uint32_t magic, frame;
++    uint64_t sample_index;
++    uint16_t samples;
++    uint8_t bits, flags;
++    uint16_t dec;
++    uint8_t gain, shift;
++} c6iq_header_t;
++_Static_assert(sizeof(c6iq_header_t) == 24, "IQS header");
++static int16_t *c6iq_cos; /* 1024-entry cosine, Q14 (heap: BSS must end below the ring) */
++static struct {
++    uint32_t s1n, s1all, s1i; /* partial stage-1 sums (across units and ring wrap) */
++    uint32_t d2, n2;
++    int32_t a2i, a2q;
++    uint32_t phase, step;
++    uint32_t shift, bits, dec;
++    uint64_t next_pair, out_index, frame_index;
++    uint32_t fill, frame, lost_pairs;
++    uint8_t flags, gain;
++    uint8_t *out;
++} c6iq;
++
++static void c6iq_flush(void) {
++    if (!c6iq.fill) return;
++    c6iq_header_t h = {.magic = 0x31535149u,
++                       .frame = c6iq.frame,
++                       .sample_index = c6iq.frame_index,
++                       .samples = (uint16_t)(c6iq.fill / 2u),
++                       .bits = 8,
++                       .flags = c6iq.flags,
++                       .dec = (uint16_t)c6iq.dec,
++                       .gain = c6iq.gain,
++                       .shift = (uint8_t)c6iq.shift};
++    memcpy(c6iq.out, &h, sizeof(h));
++    uint32_t len = sizeof(h) + c6iq.fill;
++    uint32_t crc = esp_rom_crc32_le(0, c6iq.out, len);
++    memcpy(c6iq.out + len, &crc, 4);
++    if (txq_push(c6iq.out, len + 4)) {
++        st.res->frames++;
++        c6iq.frame++;
++        c6iq.flags = 0;
++    } else {
++        st.res->drops++;
++        c6iq.flags |= 2;
++    }
++    c6iq.frame_index = c6iq.out_index;
++    c6iq.fill = 0;
++}
++
++static bool c6iq_start(const ring_config_t *cfg) {
++    unsigned d = cfg->iq_dec, l = 0;
++    if (d < 64u || d > 1024u || (d & (d - 1u)) || cfg->iq_bits != 8 || cfg->rate != 6 || cfg->iq_nco_hz < -500000 ||
++        cfg->iq_nco_hz > 500000)
++        return false;
++    while ((1u << l) < d) l++;
++    memset(&c6iq, 0, offsetof(typeof(c6iq), out));
++    c6iq.dec = d;
++    c6iq.d2 = d / 16u;
++    c6iq.bits = 8;
++    c6iq.shift = l + 2u; /* full scale: 512 * dec -> 128 */
++    c6iq.step = (uint32_t)(int32_t)((int64_t)cfg->iq_nco_hz * 4294967296ll / 1000000ll);
++    c6iq.next_pair = ~0ull;
++    if (!c6iq.out) c6iq.out = heap_caps_malloc(sizeof(c6iq_header_t) + C6IQ_PAYLOAD + 4, MALLOC_CAP_INTERNAL);
++    if (!c6iq_cos) {
++        c6iq_cos = heap_caps_malloc(1024 * sizeof(int16_t), MALLOC_CAP_INTERNAL);
++        if (c6iq_cos)
++            for (unsigned k = 0; k < 1024; k++)
++                c6iq_cos[k] = (int16_t)lrintf(16383.0f * cosf(6.28318531f * (float)k / 1024.0f));
++    }
++    return c6iq.out && c6iq_cos;
++}
++
++/* One stage-1 output (sums of 16 offset-binary pairs) through the NCO and stage 2. */
++IRAM_ATTR static inline void c6iq_s2(uint32_t all, uint32_t si) {
++    int32_t xi = (int32_t)si - 16 * 512, xq = (int32_t)((all - si) >> 10) - 16 * 512;
++    unsigned ph = c6iq.phase >> 22;
++    c6iq.phase += c6iq.step;
++    int32_t c = c6iq_cos[ph], sn = c6iq_cos[(ph + 768u) & 1023u]; /* sin = cos(x - 90 deg) */
++    /* x * e^{+j w n}: the ring is mirrored (RF above the LO at negative frequency) */
++    c6iq.a2i += (xi * c - xq * sn) >> 14;
++    c6iq.a2q += (xq * c + xi * sn) >> 14;
++    if (++c6iq.n2 < c6iq.d2) return;
++    int32_t h = 1 << (c6iq.shift - 1), i = (c6iq.a2i + h) >> c6iq.shift, q = (c6iq.a2q + h) >> c6iq.shift;
++    c6iq.a2i = c6iq.a2q = 0;
++    c6iq.n2 = 0;
++    i = i > 127 ? 127 : i < -128 ? -128 : i;
++    q = q > 127 ? 127 : q < -128 ? -128 : q;
++    uint8_t *o = c6iq.out + sizeof(c6iq_header_t) + c6iq.fill;
++    o[0] = (uint8_t)i;
++    o[1] = (uint8_t)q;
++    c6iq.fill += 2;
++    c6iq.out_index++;
++    if (c6iq.fill >= C6IQ_PAYLOAD) c6iq_flush();
++}
++
++IRAM_ATTR static void c6iq_segment(const uint32_t *p, uint32_t n) {
++    uint32_t all = c6iq.s1all, si = c6iq.s1i, k = c6iq.s1n;
++    while (n) {
++        if (k == 0 && n >= 16) { /* fast path: whole groups */
++            uint32_t a = 0, b = 0;
++#define C6IQ_ADD(j)                                     \
++    {                                                   \
++        uint32_t t = (p[j] & 0xfffffu) ^ 0x80200u;      \
++        a += t;                                         \
++        b += t & 0x3ffu;                                \
++    }
++            C6IQ_ADD(0) C6IQ_ADD(1) C6IQ_ADD(2) C6IQ_ADD(3) C6IQ_ADD(4) C6IQ_ADD(5) C6IQ_ADD(6) C6IQ_ADD(7)
++            C6IQ_ADD(8) C6IQ_ADD(9) C6IQ_ADD(10) C6IQ_ADD(11) C6IQ_ADD(12) C6IQ_ADD(13) C6IQ_ADD(14) C6IQ_ADD(15)
++#undef C6IQ_ADD
++            p += 16;
++            n -= 16;
++            c6iq_s2(a, b);
++            continue;
++        }
++        uint32_t t = (*p++ & 0xfffffu) ^ 0x80200u;
++        all += t;
++        si += t & 0x3ffu;
++        n--;
++        if (++k == 16) {
++            c6iq_s2(all, si);
++            all = si = k = 0;
++        }
++    }
++    c6iq.s1all = all;
++    c6iq.s1i = si;
++    c6iq.s1n = k;
++}
++
++IRAM_ATTR static void c6iq_unit(unsigned b, uint32_t first, uint32_t count, uint64_t index) {
++    if (c6iq.next_pair != ~0ull && index != c6iq.next_pair) { /* lost pairs: restart the filters */
++        uint64_t gap = index - c6iq.next_pair;
++        c6iq.lost_pairs += (uint32_t)gap;
++        c6iq_flush();
++        c6iq.out_index += gap / c6iq.dec;
++        c6iq.frame_index = c6iq.out_index;
++        c6iq.flags |= 1;
++        c6iq.s1n = c6iq.s1all = c6iq.s1i = 0;
++        c6iq.n2 = 0;
++        c6iq.a2i = c6iq.a2q = 0;
++    }
++    const uint32_t *p = bank_ptr(b);
++    if (!c6iq.fill) c6iq.gain = (uint8_t)(p[first & RING_MASK] >> 20);
++    uint32_t at = first & RING_MASK, first_part = RING_PAIRS - at;
++    if (first_part > count) first_part = count;
++    c6iq_segment(p + at, first_part);
++    if (count > first_part) c6iq_segment(p, count - first_part);
++    c6iq.next_pair = index + count;
++}
++#endif
++
+ RING_HOT void ring_capture_run(const ring_config_t *cfg, ring_result_t *r) {
+     memset(r, 0, sizeof(*r));
+     memset(&st, 0, sizeof(st));
+@@ -1576,6 +1737,12 @@ RING_HOT void ring_capture_run(const ring_config_t *cfg, ring_result_t *r) {
+         }
+         iqs_cyc = iqs_done = 0;
+     }
++#elif CONFIG_IDF_TARGET_ESP32C6
++    const bool iq = cfg->mode == RING_MODE_IQ;
++    if (iq && !c6iq_start(cfg)) {
++        fail(r, RING_FAIL_ARG, 2);
++        return;
++    }
+ #else
+     const bool iq = false;
+ #endif
+@@ -1936,6 +2103,14 @@ RING_HOT void ring_capture_run(const ring_config_t *cfg, ring_result_t *r) {
+             r->cap[unit] = (ring_unit_t){.bank = (uint16_t)b, .first = (uint16_t)first, .count = count};
+ #if CONFIG_IDF_TARGET_ESP32S3
+         if (iq && !dual) iqs_accept(b, first, count, index);
++#endif
++#if CONFIG_IDF_TARGET_ESP32C6
++        if (iq) {
++            uint32_t tw = esp_cpu_get_cycle_count();
++            c6iq_unit(b, first, count, index);
++            uint32_t dt = esp_cpu_get_cycle_count() - tw;
++            if (dt > r->work_max) r->work_max = dt; /* cycles for one unit */
++        }
+ #endif
+         uint32_t start = 0, todo = 0;
+         if (spec) {
+@@ -1992,6 +2167,12 @@ RING_HOT void ring_capture_run(const ring_config_t *cfg, ring_result_t *r) {
+     r->elapsed_us = (uint64_t)(esp_timer_get_time() - t_start);
+     r->pairs = index;
+     (void)host_input(); /* consume the stop request so the parser never sees it */
++#if CONFIG_IDF_TARGET_ESP32C6
++    if (iq) {
++        c6iq_flush();
++        r->ffts = c6iq.lost_pairs;
++    }
++#endif
+ #if !CONFIG_IDF_TARGET_ESP32S3
+     if (spec) {
+         while (scalar_work()) txq_pump();
+diff --git a/main/common/ring_capture.h b/main/common/ring_capture.h
+index 3c070a2..cbe63af 100644
+--- a/main/common/ring_capture.h
++++ b/main/common/ring_capture.h
+@@ -63,6 +63,7 @@ typedef struct {
+     unsigned iq_bits;         /* IQ: 4, 8 or 16 bits per component */
+     unsigned iq_shift;        /* IQ: rounding right shift of the FIR output (10-bit sample * 32) */
+     bool iq_rot;              /* IQ: shift by +fs/4 before the FIR (LO tuned fs/4 below) */
++    int32_t iq_nco_hz;        /* IQ (C6): NCO offset of the wanted signal from the LO, Hz */
+ } ring_config_t;
+ 
+ typedef struct {
+diff --git a/main/families/c5_c6_c61/receiver.c b/main/families/c5_c6_c61/receiver.c
+index 8a16425..4d7e92f 100644
+--- a/main/families/c5_c6_c61/receiver.c
++++ b/main/families/c5_c6_c61/receiver.c
+@@ -315,6 +315,67 @@ void app_main(void) {
+ 
+ #define BURST_MAX_RATE (CONFIG_IDF_TARGET_ESP32C6 ? 6 : 5)
+ #include "burst_commands.h"
++
++#if CONFIG_IDF_TARGET_ESP32C6
++/* Narrow I/Q stream (IQS1 frames, docs/iq-stream.md): "IQNCO <Hz>" sets where the wanted
++ * signal sits from the LO (the LO steps whole MHz), "IQS <ms> <dec> 8 6" streams 16 MS/s / dec. */
++static int32_t iq_nco_hz;
++static bool iqs_command(const char *line) {
++    int nco;
++    char extra;
++    if (sscanf(line, "IQNCO %d %c", &nco, &extra) == 1) {
++        if (nco < -500000 || nco > 500000) {
++            reply("ERR args\n");
++        } else {
++            iq_nco_hz = nco;
++            reply("OK\n");
++        }
++        return true;
++    }
++    if (strncmp(line, "IQS ", 4)) return false;
++    unsigned ms, dec, bits, rate, shift = 0, mode = 0;
++    int n = sscanf(line, "IQS %u %u %u %u %u %u %c", &ms, &dec, &bits, &rate, &shift, &mode, &extra);
++    if (n < 4 || n > 6) {
++        reply("ERR args\n");
++        return true;
++    }
++    if (burst_serial_port() == BURST_SERIAL_UART) {
++        reply("ERR transport\n");
++        return true;
++    }
++    if (rate != 6 || bits != 8 || mode != 0 || dec < 64 || dec > 1024 || (dec & (dec - 1)) || ms > 86400000u) {
++        reply("ERR args\n");
++        return true;
++    }
++    unsigned l = 0;
++    while ((1u << l) < dec) l++;
++    ring_capture_init();
++    char h[96];
++    snprintf(h, sizeof(h), "IQS %u %u %u %u %u %u\n", ring_capture_rate_hz(rate), dec, bits, l + 2u, mode,
++             frequency_mhz);
++    reply(h);
++    prepare_rx();
++    unsigned saved[2];
++    rx_analog_apply(saved);
++    ring_config_t cfg = {.mode = RING_MODE_IQ,
++                         .rate = rate,
++                         .duration_ms = ms,
++                         .iq_dec = dec,
++                         .iq_bits = bits,
++                         .iq_shift = l + 2u,
++                         .iq_nco_hz = iq_nco_hz};
++    ring_result_t r;
++    ring_capture_run(&cfg, &r);
++    rx_analog_restore(saved);
++    char e[200];
++    snprintf(e, sizeof(e), "IQSEND %u %u %u %llu %llu %u %u %u %u %u %u %u\n", (unsigned)r.status,
++             (unsigned)r.detail, (unsigned)r.units, (unsigned long long)r.pairs, (unsigned long long)r.elapsed_us,
++             (unsigned)r.late_max, (unsigned)r.work_max, (unsigned)r.frames, (unsigned)r.drops,
++             (unsigned)r.abandoned, (unsigned)r.ffts, r.stopped_by_host);
++    reply(e);
++    return true;
++}
++#endif
+ #include "iq_bench.h"
+ 
+ static void handle_command(char *line) {
+@@ -329,6 +390,9 @@ static void handle_command(char *line) {
+ #endif
+ #if CONFIG_IDF_TARGET_ESP32C61 || CONFIG_IDF_TARGET_ESP32C6
+     if (ring_test(line)) return;
++#endif
++#if CONFIG_IDF_TARGET_ESP32C6
++    if (iqs_command(line)) return;
+ #endif
+     if (spectrum_command(line, frequency_mhz, spectrum_acquire)) return;
+ #ifdef FILTER_REGISTER_PROBE
+@@ -345,7 +409,7 @@ static void handle_command(char *line) {
+             "CAPS VERSION GPIO SPEC SPECN SPECCAPS SPECSTAT DCT UARTBAUD RXLIMITS GAIN HWAGC IQ8 SERIALLEASE"
+             " TUNEEXT"
+ #if CONFIG_IDF_TARGET_ESP32C6
+-            " RX40 RX16"
++            " RX40 RX16 IQS IQNCO"
+ #else
+             " LPF LPF12"
+ #endif
+-- 
+2.43.0
+

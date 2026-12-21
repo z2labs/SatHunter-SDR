@@ -9,3 +9,4 @@
 .DS_Store
 __pycache__/
 /android/app/src/main/assets/licenses.txt
+/android/app/src/main/assets/espfw.zip

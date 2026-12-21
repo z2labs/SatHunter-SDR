@@ -1,4 +1,4 @@
-# SatHunterSDR 0.2.0 beta 14
+# SatHunterSDR 0.2.0 beta 15
 
 Android satellite-hunting SDR receiver. Install the APK below (allow installs from your browser or
 file manager when asked).
@@ -6,6 +6,24 @@ file manager when asked).
 **Coming from beta 1 or beta 2: uninstall the old app once** (Android says it "conflicts with an
 existing package"). Those builds had a throw-away signature; from beta 3 on every APK is signed
 with the same Z2Labs key and installs over the previous one.
+
+## New in beta 15
+
+- **ESP32 receivers** (ESPARGOS esp-sdr firmware): ESP32-S3 (continuous I/Q, the full receiver), ESP32-C6
+  (2.4 GHz) and the ESP32-S31 with its own USB streaming firmware. The board is identified on connect; the
+  tuning range and the satellite list follow it (S band for the ESP boards, so 70 cm satellites are hidden there).
+- **ESP32-C5 (experimental, spectrum only)**: recognised, firmware installed from the app, 2.4 and 5 GHz
+  spectrum and waterfall in snapshot mode; no demodulation yet and not tested on a real board. Narrow I/Q as on
+  the C6 is planned.
+- **Firmware from the app**: the app carries the ESP-SDR firmware and offers to install or update it when a
+  board with old or no firmware is plugged in (Settings, ESP-SDR firmware). No computer needed.
+- **ESP32-C6 narrow I/Q (experimental firmware)**: a gap-free 250 kS/s stream around the tuned frequency, so
+  the phone demodulates (CW, SSB, NFM, 9600 bd G3RUH) instead of showing snapshots only. Doppler shifts of up
+  to +-31 kHz are followed on the phone without restarting the stream. The chip's LO leakage and the I/Q
+  image are removed on the phone. Measured with a HackRF over the air: CW copy down to about 44 dB-Hz,
+  9600 bd G3RUH 98 % at 67 dB-Hz. The C6 boards tested so far read about 19-21 ppm high: set the PPM
+  correction (Settings) to about -19.
+- Boards without the new firmware keep working in snapshot mode (spectrum and waterfall only).
 
 ## New in beta 14
 

@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- ESP32-S3 native USB (USB Serial/JTAG) -->
+    <!-- ESP32 native USB (USB Serial/JTAG): S3, C3, C5, C6, C61, S31 ... -->
     <usb-device vendor-id="12346" product-id="4097" />
+    <!-- ESP32-S31 high-speed USB, esp32s31-stream firmware (0x303a:0x4531) -->
+    <usb-device vendor-id="12346" product-id="17713" />
     <!-- RTL2832U dongles -->
     <usb-device vendor-id="3034" product-id="10296" />
     <usb-device vendor-id="3034" product-id="10290" />

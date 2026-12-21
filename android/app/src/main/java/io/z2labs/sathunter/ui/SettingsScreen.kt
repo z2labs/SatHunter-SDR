@@ -14,7 +14,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
@@ -61,7 +64,7 @@ fun SettingsScreen(
         Section("Receiver")
         Text("Source", fontSize = 14.sp)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            for ((id, name) in listOf("demo" to "Demo", "rtl" to "RTL-SDR", "esp" to "ESP-SDR (ESP32-S3)")) {
+            for ((id, name) in listOf("demo" to "Demo", "rtl" to "RTL-SDR", "esp" to "ESP-SDR (ESP32)", "s31" to "ESP32-S31 stream")) {
                 FilterChip(
                     selected = st.source == id, onClick = { engine.source(id) }, enabled = id == "demo" || id in st.devices,
                     label = { Text(name) },
@@ -69,9 +72,10 @@ fun SettingsScreen(
             }
         }
         Text(
-            if (st.sourceStatus.isNotEmpty()) st.sourceStatus else "Plug in an RTL-SDR or an ESP32-S3 (its native USB port) with an OTG cable.",
+            if (st.sourceStatus.isNotEmpty()) st.sourceStatus else "Plug in an RTL-SDR, an ESP32 with ESP-SDR firmware (its native USB port) or an ESP32-S31 with the stream firmware (its high-speed USB port) with an OTG cable. The S3 and the S31 are full receivers; the C5, C6 and other ESP32s show the spectrum and waterfall only.",
             color = Dim, fontSize = 12.sp,
         )
+        if ("esp" in st.devices && (st.esp.chip.isNotEmpty() || st.esp.flashStage.isNotEmpty() || st.esp.offer == "install")) EspFirmwareRow(st.esp) { engine.espFlash() }
         Text("Sample rate", fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for (r in st.rates.ifEmpty { listOf(2_400_000.0, 2_048_000.0, 1_024_000.0, 250_000.0) }) {
@@ -99,12 +103,12 @@ fun SettingsScreen(
         }
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
             Text("Automatic gain", Modifier.weight(1f), fontSize = 14.sp)
-            Switch(checked = st.gain == null, onCheckedChange = { engine.gain(if (it) null else if (st.source == "esp") 60.0 else 32.8) })
+            Switch(checked = st.gain == null, onCheckedChange = { engine.gain(if (it) null else if (st.source == "esp" || st.source == "s31") (st.gains.maxOrNull() ?: 60.0).coerceAtMost(60.0) else 32.8) })
         }
         if (st.gain != null) {
             var g by remember(st.gain) { mutableFloatStateOf(st.gain.toFloat()) }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("%.1f dB".format(g), Modifier.width(70.dp), fontSize = 14.sp)
+                Text(if (st.source == "esp" || st.source == "s31") "index %.0f".format(g) else "%.1f dB".format(g), Modifier.width(70.dp), fontSize = 14.sp)
                 val gmax = (st.gains.maxOrNull() ?: 49.6).toFloat().coerceAtLeast(1f)
                 Slider(value = g.coerceIn(0f, gmax), onValueChange = { g = it }, valueRange = 0f..gmax, onValueChangeFinished = { engine.gain(g.toDouble()) })
             }
@@ -336,4 +340,50 @@ private fun LicencesDialog(onClose: () -> Unit) {
             }
         },
     )
+}
+
+
+/** The ESP32's firmware against the one bundled in the app, with an install button. */
+@Composable
+private fun EspFirmwareRow(e: io.z2labs.sathunter.EspState, onInstall: () -> Unit) {
+    var ask by remember { mutableStateOf(false) }
+    Column(Modifier.padding(top = 6.dp)) {
+        if (e.chip.isNotEmpty()) {
+            Text(
+                "ESP32-${e.chip} · firmware ${e.firmware.ifEmpty { "unknown" }}" +
+                    if (e.bundledRevision.isNotEmpty()) " · in the app: ${e.bundledDate} ${e.bundledRevision}" + if (e.bundledCurrent) " (installed)" else "" else " · no firmware in the app for this chip",
+                color = Dim, fontSize = 12.sp,
+            )
+        }
+        if (e.flashing) {
+            Text(e.flashStage, fontSize = 12.sp)
+            LinearProgressIndicator(progress = { e.flashProgress }, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+            Text("Keep the board plugged in. Android may ask again for USB permission while the board restarts.", color = Dim, fontSize = 12.sp)
+        } else {
+            if (e.flashError.isNotEmpty()) Text("Install failed: ${e.flashError}", color = androidx.compose.ui.graphics.Color(0xFFFF6B6B), fontSize = 12.sp)
+            else if (e.flashDone && e.flashStage == "Firmware installed") Text("Firmware installed.", fontSize = 12.sp)
+            if (e.offer == "install") {
+                Text("An ESP32 is plugged in, but no ESP-SDR firmware answers on it.", color = Dim, fontSize = 12.sp)
+                Button(onClick = { ask = true }, modifier = Modifier.padding(top = 4.dp)) { Text("Install ESP-SDR") }
+            } else if (e.chip.isNotEmpty() && e.bundledRevision.isNotEmpty()) {
+                Button(onClick = { ask = true }, modifier = Modifier.padding(top = 4.dp)) {
+                    Text(if (e.bundledCurrent) "Reinstall firmware" else "Install firmware ${e.bundledRevision}")
+                }
+            }
+        }
+    }
+    if (ask) {
+        AlertDialog(
+            onDismissRequest = { ask = false },
+            title = { Text("Install ESP-SDR firmware?") },
+            text = {
+                Text(
+                    (if (e.chip.isEmpty()) "The board gets the ESP-SDR firmware for its chip" else "The ESP32-${e.chip} gets ESP-SDR ${e.bundledDate} ${e.bundledRevision}") +
+                        " (github.com/ESPARGOS/esp-sdr) over this USB cable. It takes about a minute; the board restarts twice. Its current firmware is overwritten.",
+                )
+            },
+            confirmButton = { TextButton(onClick = { ask = false; onInstall() }) { Text("Install") } },
+            dismissButton = { TextButton(onClick = { ask = false }) { Text("Cancel") } },
+        )
+    }
 }

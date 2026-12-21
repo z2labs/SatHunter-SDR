@@ -1,0 +1,128 @@
+From fb8551d79b6388fb61b8616a0e7c9481178731f0 Mon Sep 17 00:00:00 2001
+From: Zoltan Doczi <zoltan.doczi@gmail.com>
+Date: Thu, 17 Dec 2026 17:32:50 +0100
+Subject: [PATCH 01/11] IQBENCH: cycle cost of a narrow-band I/Q path (boxcar +
+ NCO) on C5/C6/C61
+
+---
+ main/families/c5_c6_c61/iq_bench.h | 89 ++++++++++++++++++++++++++++++
+ main/families/c5_c6_c61/receiver.c |  5 ++
+ 2 files changed, 94 insertions(+)
+ create mode 100644 main/families/c5_c6_c61/iq_bench.h
+
+diff --git a/main/families/c5_c6_c61/iq_bench.h b/main/families/c5_c6_c61/iq_bench.h
+new file mode 100644
+index 0000000..2e57a39
+--- /dev/null
++++ b/main/families/c5_c6_c61/iq_bench.h
+@@ -0,0 +1,89 @@
++/* IQBENCH: how many CPU cycles a narrow-band I/Q path costs per ring pair on this chip.
++ * Ring words carry I in bits 0..9 and Q in bits 10..19 (signed 10-bit).
++ * Stage 1: boxcar of 8 pairs (SWAR: both fields summed in one 32-bit add), out at fs/8.
++ * Stage 2: NCO (1024-entry Q14 table) and a second boxcar of 8, out at fs/64.
++ * Reply: IQBENCH <pairs> <stage1 cycles x100 / pair> <stage1+2 cycles x100 / pair> <CPU MHz> */
++#pragma once
++#include <math.h>
++#include <stdlib.h>
++#include "esp_heap_caps.h"
++
++#define IQB_PAIRS 12288u
++/* Heap, not BSS: static buffers this large would run into the RF dump banks (sram_guard.ld) */
++static int16_t *iqb_cos, *iqb_sin;
++
++IRAM_ATTR static void iqb_stage1(const uint32_t *p, uint32_t *o, unsigned n) {
++    for (unsigned k = 0; k < n; k += 8, p += 8) {
++        uint32_t a = 0;
++#define IQB_ADD(x)                                                    \
++    {                                                                 \
++        uint32_t t = (x) ^ 0x80200u; /* signed fields -> offset binary */ \
++        a += (t & 0x3ffu) | ((t & 0xffc00u) << 6);                    \
++    }
++        IQB_ADD(p[0]) IQB_ADD(p[1]) IQB_ADD(p[2]) IQB_ADD(p[3])
++        IQB_ADD(p[4]) IQB_ADD(p[5]) IQB_ADD(p[6]) IQB_ADD(p[7])
++        *o++ = a; /* I sum in bits 0..15, Q sum in 16..31, each + 8 * 512 */
++    }
++}
++
++IRAM_ATTR static unsigned iqb_stage2(const uint32_t *s, unsigned n, uint32_t *phase, uint32_t step, int32_t *o) {
++    unsigned out = 0;
++    for (unsigned k = 0; k + 8 <= n; k += 8) {
++        int32_t ai = 0, aq = 0;
++        for (unsigned j = 0; j < 8; j++) {
++            int32_t i = (int32_t)(s[k + j] & 0xffffu) - 4096, q = (int32_t)(s[k + j] >> 16) - 4096;
++            unsigned ph = *phase >> 22;
++            *phase += step;
++            int32_t c = iqb_cos[ph], sn = iqb_sin[ph];
++            ai += i * c - q * sn;
++            aq += i * sn + q * c;
++        }
++        o[2 * out] = ai >> 14;
++        o[2 * out + 1] = aq >> 14;
++        out++;
++    }
++    return out;
++}
++
++static void iq_bench(void) {
++    uint32_t *iqb_ring = heap_caps_malloc(IQB_PAIRS * 4u, MALLOC_CAP_INTERNAL);
++    uint32_t *iqb_s1 = heap_caps_malloc(IQB_PAIRS / 8u * 4u, MALLOC_CAP_INTERNAL);
++    int32_t *iqb_out = heap_caps_malloc((IQB_PAIRS / 64u + 1u) * 8u, MALLOC_CAP_INTERNAL);
++    iqb_cos = heap_caps_malloc(2048, MALLOC_CAP_INTERNAL);
++    iqb_sin = heap_caps_malloc(2048, MALLOC_CAP_INTERNAL);
++    if (!iqb_ring || !iqb_s1 || !iqb_out || !iqb_cos || !iqb_sin) {
++        reply("ERR memory\n");
++        goto out;
++    }
++    for (unsigned k = 0; k < 1024; k++) {
++        iqb_cos[k] = (int16_t)lrintf(16383.0f * cosf(6.2831853f * k / 1024.0f));
++        iqb_sin[k] = (int16_t)lrintf(16383.0f * sinf(6.2831853f * k / 1024.0f));
++    }
++    uint32_t x = 12345;
++    for (unsigned k = 0; k < IQB_PAIRS; k++) {
++        x = x * 1664525u + 1013904223u;
++        iqb_ring[k] = x & 0xfffffu;
++    }
++    uint32_t best1 = UINT32_MAX, best2 = UINT32_MAX, phase = 0;
++    for (unsigned rep = 0; rep < 8; rep++) {
++        unsigned irq = portSET_INTERRUPT_MASK_FROM_ISR();
++        uint32_t t0 = esp_cpu_get_cycle_count();
++        iqb_stage1(iqb_ring, iqb_s1, IQB_PAIRS);
++        uint32_t t1 = esp_cpu_get_cycle_count();
++        iqb_stage2(iqb_s1, IQB_PAIRS / 8u, &phase, 0x01234567u, iqb_out);
++        uint32_t t2 = esp_cpu_get_cycle_count();
++        portCLEAR_INTERRUPT_MASK_FROM_ISR(irq);
++        if (t1 - t0 < best1) best1 = t1 - t0;
++        if (t2 - t0 < best2) best2 = t2 - t0;
++    }
++    char h[96];
++    snprintf(h, sizeof(h), "IQBENCH %u %u %u %u\n", IQB_PAIRS, (unsigned)(100ull * best1 / IQB_PAIRS),
++             (unsigned)(100ull * best2 / IQB_PAIRS), (unsigned)CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ);
++    reply(h);
++out:
++    free(iqb_ring);
++    free(iqb_s1);
++    free(iqb_out);
++    free(iqb_cos);
++    free(iqb_sin);
++}
+diff --git a/main/families/c5_c6_c61/receiver.c b/main/families/c5_c6_c61/receiver.c
+index e083dfa..8a16425 100644
+--- a/main/families/c5_c6_c61/receiver.c
++++ b/main/families/c5_c6_c61/receiver.c
+@@ -315,8 +315,13 @@ void app_main(void) {
+ 
+ #define BURST_MAX_RATE (CONFIG_IDF_TARGET_ESP32C6 ? 6 : 5)
+ #include "burst_commands.h"
++#include "iq_bench.h"
+ 
+ static void handle_command(char *line) {
++    if (!strcmp(line, "IQBENCH")) {
++        iq_bench();
++        return;
++    }
+     if (burst_version_command(line)) return;
+     if (burst_gpio_command(line)) return;
+ #ifdef RING_PROBE
+-- 
+2.43.0
+

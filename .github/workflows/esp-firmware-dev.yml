@@ -1,0 +1,67 @@
+name: ESP-SDR firmware (experiments)
+
+# Builds the pinned upstream ESP-SDR commit (firmware/esp-sdr.json) with the patches in
+# firmware/patches-dev/ for the targets listed in firmware/patches-dev/targets, as workflow
+# artifacts (not bundled in the app).
+
+on:
+  push:
+    paths: [firmware/patches-dev/**]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: app
+      - id: pin
+        run: |
+          echo "commit=$(jq -r .commit app/firmware/esp-sdr.json)" >> "$GITHUB_OUTPUT"
+          echo "targets=$(tr '\n' ' ' < app/firmware/patches-dev/targets)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: ESPARGOS/esp-sdr
+          ref: ${{ steps.pin.outputs.commit }}
+          path: fw
+          submodules: recursive
+      - name: Apply patches
+        working-directory: fw
+        run: |
+          for p in ../app/firmware/patches-dev/*.patch; do echo "== $p"; git apply --whitespace=nowarn "$p"; done
+          git status --short
+      - id: idf
+        run: echo "ref=$(jq -r '.profiles[] | select(.id=="esp32c6") | .idf_ref' fw/firmware-targets.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: espressif/esp-idf
+          ref: ${{ steps.idf.outputs.ref }}
+          path: .esp-idf
+          submodules: recursive
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y git wget flex bison gperf cmake ninja-build ccache libffi-dev libssl-dev python3-venv libusb-1.0-0
+      - run: .esp-idf/install.sh "$(echo ${{ steps.pin.outputs.targets }} | tr ' ' ',')"
+      - shell: bash
+        working-directory: fw
+        run: |
+          source ../.esp-idf/export.sh
+          for t in ${{ steps.pin.outputs.targets }}; do
+            python tools/build_firmware.py --profile "$t" --version "${{ steps.pin.outputs.commit }}-dev" --output ../artifacts
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: esp-fw-dev
+          path: artifacts/
+      - name: Publish as the prerelease esp-fw-dev (replaced on every run)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd artifacts && zip -qr ../esp-fw-dev.zip .)
+          gh release delete esp-fw-dev -y --cleanup-tag -R "$GITHUB_REPOSITORY" 2>/dev/null || true
+          gh release create esp-fw-dev esp-fw-dev.zip -R "$GITHUB_REPOSITORY" --prerelease --title "ESP-SDR firmware experiment" \
+            --notes "Upstream ESP-SDR ${{ steps.pin.outputs.commit }} with firmware/patches-dev from ${{ github.sha }}. For lab tests only."

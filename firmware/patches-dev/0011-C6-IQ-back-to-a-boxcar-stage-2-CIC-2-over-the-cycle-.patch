@@ -1,0 +1,64 @@
+From cad6080c25f8ba806d8e5650471be1b523ca771a Mon Sep 17 00:00:00 2001
+From: Zoltan Doczi <zoltan.doczi@gmail.com>
+Date: Thu, 17 Dec 2026 20:53:45 +0100
+Subject: [PATCH 11/11] C6 IQ: back to a boxcar stage 2 (CIC-2 over the cycle
+ budget)
+
+---
+ main/common/ring_capture.c | 24 +++++++-----------------
+ 1 file changed, 7 insertions(+), 17 deletions(-)
+
+diff --git a/main/common/ring_capture.c b/main/common/ring_capture.c
+index 69afd64..8a8fc9b 100644
+--- a/main/common/ring_capture.c
++++ b/main/common/ring_capture.c
+@@ -1561,8 +1561,7 @@ static struct {
+     int32_t dci, dcq;              /* LO leakage estimate (stage-1 units, Q4) */
+     int32_t sumi, sumq;            /* raw stage-1 sums over the current unit */
+     uint32_t nsum;
+-    uint32_t i1i, i1q, i2i, i2q;   /* CIC-2 integrators (wrap around on purpose) */
+-    uint32_t z1i, z1q, z2i, z2q;   /* CIC-2 comb delays */
++    int32_t a2i, a2q;              /* stage-2 sums */
+     uint32_t phase, step;
+     uint32_t shift, bits, dec;
+     uint64_t next_pair, out_index, frame_index;
+@@ -1640,21 +1639,13 @@ IRAM_ATTR static inline void c6iq_s2(uint32_t all, uint32_t si) {
+     c6iq.sumq += xq;
+     xi -= c6iq.dci >> 4;
+     xq -= c6iq.dcq >> 4;
+-    /* Stage 2: second-order CIC (boxcar squared) for twice the alias rejection in dB */
+-    c6iq.i1i += (uint32_t)((xi * c - xq * sn) >> 14);
+-    c6iq.i1q += (uint32_t)((xq * c + xi * sn) >> 14);
+-    c6iq.i2i += c6iq.i1i;
+-    c6iq.i2q += c6iq.i1q;
++    /* Stage 2: boxcar (a second-order CIC did not fit in the cycle budget) */
++    c6iq.a2i += (xi * c - xq * sn) >> 14;
++    c6iq.a2q += (xq * c + xi * sn) >> 14;
+     if (++c6iq.n2 < c6iq.d2) return;
++    int32_t h = 1 << (c6iq.shift - 1), i = (c6iq.a2i + h) >> c6iq.shift, q = (c6iq.a2q + h) >> c6iq.shift;
++    c6iq.a2i = c6iq.a2q = 0;
+     c6iq.n2 = 0;
+-    uint32_t y1i = c6iq.i2i - c6iq.z1i, y1q = c6iq.i2q - c6iq.z1q;
+-    c6iq.z1i = c6iq.i2i;
+-    c6iq.z1q = c6iq.i2q;
+-    int32_t yi = (int32_t)(y1i - c6iq.z2i), yq = (int32_t)(y1q - c6iq.z2q);
+-    c6iq.z2i = y1i;
+-    c6iq.z2q = y1q;
+-    const unsigned sh = c6iq.shift + c6iq.l2; /* the CIC adds a gain of d2 */
+-    int32_t h = 1 << (sh - 1), i = (yi + h) >> sh, q = (yq + h) >> sh;
+     i = i > 127 ? 127 : i < -128 ? -128 : i;
+     q = q > 127 ? 127 : q < -128 ? -128 : q;
+     uint8_t *o = c6iq.out + sizeof(c6iq_header_t) + c6iq.fill;
+@@ -1712,8 +1703,7 @@ IRAM_ATTR static void c6iq_unit(unsigned b, uint32_t first, uint32_t count, uint
+         c6iq.flags |= 1;
+         c6iq.s1n = c6iq.s1all = c6iq.s1i = 0;
+         c6iq.n2 = 0;
+-        c6iq.i1i = c6iq.i1q = c6iq.i2i = c6iq.i2q = 0;
+-        c6iq.z1i = c6iq.z1q = c6iq.z2i = c6iq.z2q = 0;
++        c6iq.a2i = c6iq.a2q = 0;
+     }
+     const uint32_t *p = bank_ptr(b);
+     if (!c6iq.fill) c6iq.gain = (uint8_t)(p[first & RING_MASK] >> 20);
+-- 
+2.43.0
+

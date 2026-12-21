@@ -1,0 +1,56 @@
+From 9e7248f619e36cd5925a2b6f5d57facc4d6e851f Mon Sep 17 00:00:00 2001
+From: Zoltan Doczi <zoltan.doczi@gmail.com>
+Date: Thu, 17 Dec 2026 18:21:28 +0100
+Subject: [PATCH 07/11] C6 IQ: stage 1 on even pairs to leave CPU for USB
+
+---
+ main/common/ring_capture.c | 19 ++++++++++++-------
+ 1 file changed, 12 insertions(+), 7 deletions(-)
+
+diff --git a/main/common/ring_capture.c b/main/common/ring_capture.c
+index f887b7f..f7cd6c9 100644
+--- a/main/common/ring_capture.c
++++ b/main/common/ring_capture.c
+@@ -1620,9 +1620,10 @@ static bool c6iq_start(const ring_config_t *cfg) {
+ 
+ /* One stage-1 output (sums of 16 offset-binary pairs) through the NCO and stage 2. */
+ IRAM_ATTR static inline void c6iq_s2(uint32_t all, uint32_t si) {
+-    /* Bits 20 and up of a ring word hold gain metadata, constant with a manual gain: summed 16
+-     * times they land at bit 24 and up, above the 14-bit Q sum (no per-word mask needed). */
+-    int32_t xi = (int32_t)si - 16 * 512, xq = (int32_t)(((all - si) >> 10) & 0x3fffu) - 16 * 512;
++    /* Bits 20 and up of a ring word hold gain metadata, constant with a manual gain: summed 8
++     * times they land at bit 23 and up, above the 13-bit Q sum (no per-word mask needed).
++     * Doubled to keep the scale of a 16-pair sum. */
++    int32_t xi = 2 * ((int32_t)si - 8 * 512), xq = 2 * ((int32_t)(((all - si) >> 10) & 0x1fffu) - 8 * 512);
+     unsigned ph = c6iq.phase >> 22;
+     c6iq.phase += c6iq.step;
+     int32_t c = c6iq_cos[ph], sn = c6iq_cos[(ph + 768u) & 1023u]; /* sin = cos(x - 90 deg) */
+@@ -1654,8 +1655,10 @@ IRAM_ATTR static void c6iq_segment(const uint32_t *p, uint32_t n) {
+         a += t;                                         \
+         b += t & 0x3ffu;                                \
+     }
+-            C6IQ_ADD(0) C6IQ_ADD(1) C6IQ_ADD(2) C6IQ_ADD(3) C6IQ_ADD(4) C6IQ_ADD(5) C6IQ_ADD(6) C6IQ_ADD(7)
+-            C6IQ_ADD(8) C6IQ_ADD(9) C6IQ_ADD(10) C6IQ_ADD(11) C6IQ_ADD(12) C6IQ_ADD(13) C6IQ_ADD(14) C6IQ_ADD(15)
++            /* Even pairs only: one core cannot filter all 16 MS/s and feed USB too. The span
++             * still nulls multiples of 1 MHz except 8 MHz from the LO, which folds onto the
++             * band (the analog filter attenuates it). */
++            C6IQ_ADD(0) C6IQ_ADD(2) C6IQ_ADD(4) C6IQ_ADD(6) C6IQ_ADD(8) C6IQ_ADD(10) C6IQ_ADD(12) C6IQ_ADD(14)
+ #undef C6IQ_ADD
+             p += 16;
+             n -= 16;
+@@ -1663,8 +1666,10 @@ IRAM_ATTR static void c6iq_segment(const uint32_t *p, uint32_t n) {
+             continue;
+         }
+         uint32_t t = *p++ ^ 0x80200u;
+-        all += t;
+-        si += t & 0x3ffu;
++        if (!(k & 1u)) {
++            all += t;
++            si += t & 0x3ffu;
++        }
+         n--;
+         if (++k == 16) {
+             c6iq_s2(all, si);
+-- 
+2.43.0
+

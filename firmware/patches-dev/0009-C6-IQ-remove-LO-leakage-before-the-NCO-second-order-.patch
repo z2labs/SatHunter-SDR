@@ -1,0 +1,80 @@
+From 9f05ab3c326d29ddee8368704f8fbc84b36ac4b6 Mon Sep 17 00:00:00 2001
+From: Zoltan Doczi <zoltan.doczi@gmail.com>
+Date: Thu, 17 Dec 2026 20:44:04 +0100
+Subject: [PATCH 09/11] C6 IQ: remove LO leakage before the NCO, second-order
+ CIC in stage 2
+
+---
+ main/common/ring_capture.c | 33 ++++++++++++++++++++++++++-------
+ 1 file changed, 26 insertions(+), 7 deletions(-)
+
+diff --git a/main/common/ring_capture.c b/main/common/ring_capture.c
+index 923b1c5..5b7ad75 100644
+--- a/main/common/ring_capture.c
++++ b/main/common/ring_capture.c
+@@ -1557,8 +1557,10 @@ _Static_assert(sizeof(c6iq_header_t) == 24, "IQS header");
+ static int16_t *c6iq_cos; /* 1024-entry cosine, Q14 (heap: BSS must end below the ring) */
+ static struct {
+     uint32_t s1n, s1all, s1i; /* partial stage-1 sums (across units and ring wrap) */
+-    uint32_t d2, n2;
+-    int32_t a2i, a2q;
++    uint32_t d2, n2, l2;           /* stage-2 decimation, count, log2 */
++    int32_t dci, dcq;              /* LO leakage estimate, Q8 */
++    uint32_t i1i, i1q, i2i, i2q;   /* CIC-2 integrators (wrap around on purpose) */
++    uint32_t z1i, z1q, z2i, z2q;   /* CIC-2 comb delays */
+     uint32_t phase, step;
+     uint32_t shift, bits, dec;
+     uint64_t next_pair, out_index, frame_index;
+@@ -1605,6 +1607,7 @@ static bool c6iq_start(const ring_config_t *cfg) {
+     memset(&c6iq, 0, offsetof(typeof(c6iq), out));
+     c6iq.dec = d;
+     c6iq.d2 = d / 16u;
++    c6iq.l2 = l - 4u;
+     c6iq.bits = 8;
+     c6iq.shift = cfg->iq_shift ? cfg->iq_shift : l + 2u; /* l + 2: full scale, 512 * dec -> 128 */
+     c6iq.step = (uint32_t)(int32_t)((int64_t)cfg->iq_nco_hz * 4294967296ll / 1000000ll);
+@@ -1629,12 +1632,27 @@ IRAM_ATTR static inline void c6iq_s2(uint32_t all, uint32_t si) {
+     c6iq.phase += c6iq.step;
+     int32_t c = c6iq_cos[ph], sn = c6iq_cos[(ph + 768u) & 1023u]; /* sin = cos(x - 90 deg) */
+     /* x * e^{+j w n}: the ring is mirrored (RF above the LO at negative frequency) */
+-    c6iq.a2i += (xi * c - xq * sn) >> 14;
+-    c6iq.a2q += (xq * c + xi * sn) >> 14;
++    /* Remove the LO leakage first: through the NCO and the decimation it would fold to fixed
++     * offsets from the LO (multiples of the output rate). Time constant 4096 inputs (4 ms). */
++    c6iq.dci += ((xi << 8) - c6iq.dci) >> 12;
++    c6iq.dcq += ((xq << 8) - c6iq.dcq) >> 12;
++    xi -= c6iq.dci >> 8;
++    xq -= c6iq.dcq >> 8;
++    /* Stage 2: second-order CIC (boxcar squared) for twice the alias rejection in dB */
++    c6iq.i1i += (uint32_t)((xi * c - xq * sn) >> 14);
++    c6iq.i1q += (uint32_t)((xq * c + xi * sn) >> 14);
++    c6iq.i2i += c6iq.i1i;
++    c6iq.i2q += c6iq.i1q;
+     if (++c6iq.n2 < c6iq.d2) return;
+-    int32_t h = 1 << (c6iq.shift - 1), i = (c6iq.a2i + h) >> c6iq.shift, q = (c6iq.a2q + h) >> c6iq.shift;
+-    c6iq.a2i = c6iq.a2q = 0;
+     c6iq.n2 = 0;
++    uint32_t y1i = c6iq.i2i - c6iq.z1i, y1q = c6iq.i2q - c6iq.z1q;
++    c6iq.z1i = c6iq.i2i;
++    c6iq.z1q = c6iq.i2q;
++    int32_t yi = (int32_t)(y1i - c6iq.z2i), yq = (int32_t)(y1q - c6iq.z2q);
++    c6iq.z2i = y1i;
++    c6iq.z2q = y1q;
++    const unsigned sh = c6iq.shift + c6iq.l2; /* the CIC adds a gain of d2 */
++    int32_t h = 1 << (sh - 1), i = (yi + h) >> sh, q = (yq + h) >> sh;
+     i = i > 127 ? 127 : i < -128 ? -128 : i;
+     q = q > 127 ? 127 : q < -128 ? -128 : q;
+     uint8_t *o = c6iq.out + sizeof(c6iq_header_t) + c6iq.fill;
+@@ -1692,7 +1710,8 @@ IRAM_ATTR static void c6iq_unit(unsigned b, uint32_t first, uint32_t count, uint
+         c6iq.flags |= 1;
+         c6iq.s1n = c6iq.s1all = c6iq.s1i = 0;
+         c6iq.n2 = 0;
+-        c6iq.a2i = c6iq.a2q = 0;
++        c6iq.i1i = c6iq.i1q = c6iq.i2i = c6iq.i2q = 0;
++        c6iq.z1i = c6iq.z1q = c6iq.z2i = c6iq.z2q = 0;
+     }
+     const uint32_t *p = bank_ptr(b);
+     if (!c6iq.fill) c6iq.gain = (uint8_t)(p[first & RING_MASK] >> 20);
+-- 
+2.43.0
+

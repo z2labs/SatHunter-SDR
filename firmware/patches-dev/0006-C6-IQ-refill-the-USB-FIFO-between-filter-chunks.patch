@@ -1,0 +1,47 @@
+From d63e13f74cc59163f98ad68f23e317177f8eec99 Mon Sep 17 00:00:00 2001
+From: Zoltan Doczi <zoltan.doczi@gmail.com>
+Date: Thu, 17 Dec 2026 18:16:24 +0100
+Subject: [PATCH 06/11] C6 IQ: refill the USB FIFO between filter chunks
+
+---
+ main/common/ring_capture.c | 17 +++++++++++++----
+ 1 file changed, 13 insertions(+), 4 deletions(-)
+
+diff --git a/main/common/ring_capture.c b/main/common/ring_capture.c
+index 6552c27..f887b7f 100644
+--- a/main/common/ring_capture.c
++++ b/main/common/ring_capture.c
+@@ -1544,6 +1544,7 @@ static inline bool bank_idle(bool dual, unsigned b) {
+  * rejection; the host filters the band it keeps. Each unit is processed in one
+  * go right after its bank switch, well before the bank is needed again. */
+ #define C6IQ_PAYLOAD 1024u
++#define C6IQ_CHUNK   1024u /* pairs between USB FIFO refills (~60 us at 16 MS/s) */
+ typedef struct __attribute__((packed)) {
+     uint32_t magic, frame;
+     uint64_t sample_index;
+@@ -1689,10 +1690,18 @@ IRAM_ATTR static void c6iq_unit(unsigned b, uint32_t first, uint32_t count, uint
+     }
+     const uint32_t *p = bank_ptr(b);
+     if (!c6iq.fill) c6iq.gain = (uint8_t)(p[first & RING_MASK] >> 20);
+-    uint32_t at = first & RING_MASK, first_part = RING_PAIRS - at;
+-    if (first_part > count) first_part = count;
+-    c6iq_segment(p + at, first_part);
+-    if (count > first_part) c6iq_segment(p, count - first_part);
++    /* Filter in chunks and refill the 64-byte USB FIFO between them: a packet takes ~45 us on
++     * the wire, so feeding USB only in the short slack after a unit caps output near 50 kB/s. */
++    uint32_t at = first & RING_MASK, left = count;
++    while (left) {
++        uint32_t n = RING_PAIRS - at;
++        if (n > left) n = left;
++        if (n > C6IQ_CHUNK) n = C6IQ_CHUNK;
++        c6iq_segment(p + at, n);
++        txq_pump();
++        at = (at + n) & RING_MASK;
++        left -= n;
++    }
+     c6iq.next_pair = index + count;
+ }
+ #endif
+-- 
+2.43.0
+

@@ -12,7 +12,7 @@ import android.os.Build
 import android.util.Log
 
 /**
- * USB SDRs (RTL-SDR, ESP32-S3 ESP-SDR): asks for permission, opens the device and hands the
+ * USB SDRs (RTL-SDR, ESP32 ESP-SDR, ESP32-S31 stream): asks for permission, opens the device and hands the
  * file descriptor to the Rust core, which drives it with nusb. Plug-and-play: plugging in
  * switches to the SDR, unplugging goes back to the demo source.
  */
@@ -67,7 +67,7 @@ class UsbSdrs(private val context: Context, private val engine: Engine) {
     }
 
     private fun supported(d: UsbDevice) =
-        (d.vendorId == 0x303a && d.productId == 0x1001) || (d.vendorId == 0x0bda && (d.productId == 0x2838 || d.productId == 0x2832))
+        (d.vendorId == 0x303a && (d.productId == 0x1001 || d.productId == 0x4531)) || (d.vendorId == 0x0bda && (d.productId == 0x2838 || d.productId == 0x2832))
 
     private fun request(d: UsbDevice) {
         if (!supported(d)) return
