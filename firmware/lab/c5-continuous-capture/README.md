@@ -1,7 +1,8 @@
-# ESP32-C5 continuous capture experiment (2026-12-21, closed)
+# ESP32-C5 continuous capture experiment (2026-12-21, first attempt)
 
 Lab-only firmware patches (on top of `firmware/patches-dev/`, upstream ESP-SDR 3ab3b65) used to find
-out whether the ESP32-C5 can stream gap-free narrow I/Q like the C6. It cannot; see
+out whether the ESP32-C5 can stream gap-free narrow I/Q like the C6. With one bank it cannot; the
+two-bank ring that works is now in `firmware/patches-dev/` (bank 1 upper + bank 2 lower). See
 [docs/ESP32.md](../../../docs/ESP32.md#esp32-c5-no-gap-free-stream) for the results.
 
 To repeat a test: copy these patches into `firmware/patches-dev/`, put `esp32c5` into
