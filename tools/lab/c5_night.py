@@ -51,6 +51,22 @@ def g(hz):
     return hz * (1 - EPPM * 1e-6)
 
 
+def lock(hz, dbm=-90):
+    """Re-measure the C5's error on a strong tone at `hz` and offset the generator by it. The error
+    drifts (warm-up) and differs a little per band (2.4 GHz +11.2 ppm, 5 GHz about +12.5 ppm on
+    2026-12-21), more than a 2 kHz measurement window allows."""
+    global EPPM
+    ph.cmd(cmd="tune", hz=hz); time.sleep(2.0)
+    for _ in range(2):
+        gen.cw(g(hz), dbm); time.sleep(1.6)
+        m = ph.measure(hz, bw=60e3, secs=2)
+        if m["peak_snr_db"] < 15:
+            log(f"lock {hz / 1e6:.1f}: weak ({m['peak_snr_db']:.1f} dB), error kept at {EPPM:+.3f} ppm"); break
+        EPPM += m["offset_hz"] / hz * 1e6
+    R.setdefault("locks", []).append({"t": time.strftime("%H:%M:%S"), "mhz": hz / 1e6, "ppm": round(EPPM, 3)})
+    log(f"lock {hz / 1e6:.1f} MHz: C5 error {EPPM:+.3f} ppm")
+
+
 def log(s):
     line = time.strftime("%H:%M:%S ") + s
     print(line, flush=True); LOG.write(line + "\n")
@@ -119,28 +135,28 @@ def p_gain():
     R["gain_sweep"] = {}
     for hz in (F0, 5800e6):
         rows = []; R["gain_sweep"][str(int(hz))] = rows
-        setup(hz)
-        for g in range(0, 83, 4):
-            ph.cmd(cmd="gain", db=g); gen.off(); time.sleep(1.6)
+        setup(hz); lock(hz)
+        for gi in range(0, 83, 4):
+            ph.cmd(cmd="gain", db=gi); gen.off(); time.sleep(1.6)
             fl = meas(hz)
             err = tone(hz, -90)
             m = meas(hz) if not err else {"error": err}
-            rows.append({"gain": g, "floor_dbfs_bin": fl["noise_dbfs_per_bin"], "tone": m}); save()
-            log(f"{hz / 1e6:.1f} MHz gain {g:2d}: floor {fl['noise_dbfs_per_bin']:6.1f} dBFS/bin, tone {m.get('peak_dbfs', 0):6.1f} dBFS, SNR {m.get('peak_snr_db', 0):5.1f}")
+            rows.append({"gain": gi, "floor_dbfs_bin": fl["noise_dbfs_per_bin"], "tone": m}); save()
+            log(f"{hz / 1e6:.1f} MHz gain {gi:2d}: floor {fl['noise_dbfs_per_bin']:6.1f} dBFS/bin, tone {m.get('peak_dbfs', 0):6.1f} dBFS, SNR {m.get('peak_snr_db', 0):5.1f}")
     gen.off()
 
 
 def p_linearity():
     R["linearity"] = {}
-    for g in (a.gain, 40):
-        rows = []; R["linearity"][str(int(g))] = rows
-        setup(gain=g)
+    for gg in (a.gain, 40):
+        rows = []; R["linearity"][str(int(gg))] = rows
+        setup(gain=gg); lock(F0, -80 if gg < 60 else -90)
         for lv in range(-135, -14, 5):
             err = tone(F0, lv)
             if err:
                 rows.append({"level": lv, "error": err}); continue
             m = meas(F0); rows.append({"level": lv, **m}); save()
-            log(f"gain {g:.0f} {lv:5d} dBm: {m['peak_dbfs']:6.1f} dBFS, SNR {m['peak_snr_db']:5.1f}, C/N0 {m['cn0_dbhz']:5.1f}")
+            log(f"gain {gg:.0f} {lv:5d} dBm: {m['peak_dbfs']:6.1f} dBFS, SNR {m['peak_snr_db']:5.1f}, C/N0 {m['cn0_dbhz']:5.1f}")
     gen.off()
 
 
@@ -168,7 +184,7 @@ def p_passband():
     R["passband"] = {}
     for rate in (250e3, 125e3, 62.5e3):
         rows = []; R["passband"][str(int(rate))] = rows
-        setup(rate=rate)
+        setup(rate=rate); lock(F0); ph.cmd(cmd="tune", hz=F0); time.sleep(2)
         c = ph.status().get("center_hz") or F0
         # keep the hardware put: tones are measured by absolute frequency within the span
         step = rate / 50
@@ -274,7 +290,9 @@ def p_sens():
     for hz, levels in ((F0, range(-90, -141, -4)), (2405.3e6, range(-94, -137, -6)), (5800.3e6, range(-90, -141, -6))):
         rows = []; R["sens"][str(int(hz))] = rows
         setup(hz)
-        for lv in levels:
+        for i, lv in enumerate(levels):
+            if i % 4 == 0:
+                lock(hz); ph.cmd(cmd="mode", mode="CW", bw=500.0)
             row = decode_row(hz, lv); rows.append(row); save()
             log(f"{hz / 1e6:.1f} {lv:5d} dBm: SNR {row.get('peak_snr_db')}, C/N0 {row.get('cn0_dbhz')}, CW {'OK ' if row.get('cw_ok') else 'BAD'}, 9k6 {row.get('g3ruh_success')}")
             if row.get("cn0_dbhz") is not None and row["cn0_dbhz"] < 30 and not row.get("cw_ok"):
@@ -291,7 +309,7 @@ def p_soak():
     while time.time() < end - 300:
         t0 = time.time(); row = {"t": time.strftime("%Y-%m-%d %H:%M:%S")}
         try:
-            setup(); gen.off(); time.sleep(1.4)
+            setup(); lock(F0); gen.off(); time.sleep(1.4)
             row["floor"] = meas(F0)["noise_dbfs_per_bin"]
             tone(F0, -110); row["tone"] = meas(F0, bw=4000)
             row["status"] = status()
