@@ -1,7 +1,7 @@
 From 03dae2cf49e88a549c8d12ec9aaa751558b1cf18 Mon Sep 17 00:00:00 2001
 From: Zoltan Doczi <zoltan.doczi@gmail.com>
 Date: Mon, 21 Dec 2026 15:46:12 +0100
-Subject: [PATCH 17/24] C5 lab: REGS also shows where data and bss sit
+Subject: [PATCH 17/25] C5 lab: REGS also shows where data and bss sit
 
 ---
  main/families/c5_c6_c61/receiver.c | 5 +++++

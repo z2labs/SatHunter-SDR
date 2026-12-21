@@ -1,7 +1,7 @@
 From 45431e96a59248a5b535a6838ad87522549596ab Mon Sep 17 00:00:00 2001
 From: Zoltan Doczi <zoltan.doczi@gmail.com>
 Date: Mon, 21 Dec 2026 18:28:50 +0100
-Subject: [PATCH 24/24] C5 lab: more USB pumping, sentinels only where the next
+Subject: [PATCH 24/25] C5 lab: more USB pumping, sentinels only where the next
  turn ends
 
 ---
