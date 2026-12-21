@@ -64,6 +64,14 @@ if n > 8192:
         if abs(f[i]) < 100: continue
         if all(abs(f[i] - g) > 300 for g, _ in pk): pk.append((f[i], db[i] - md))
     print("peaks (kHz, dB over floor):", [(round(a / 1e3, 2), round(b, 1)) for a, b in pk])
+    # where the strongest tone sits, second by second (4096-point FFTs)
+    per = int(fs); track = []
+    for j in range(int(n // per)):
+        seg = x[j * per:(j + 1) * per]
+        Sj = np.mean([np.abs(np.fft.fftshift(np.fft.fft(seg[k*4096:(k+1)*4096] * np.hanning(4096)))) ** 2 for k in range(len(seg) // 4096)], axis=0)
+        fj = (np.arange(4096) - 2048) / 4096 * fs; Sj[np.abs(fj) < 500] = 0; Sj[np.abs(fj + NCO) < 2000] = 0
+        track.append(round(fj[np.argmax(Sj)] / 1e3, 2))
+    print("tone per second (kHz):", track)
     tone = pk[0][0]
     # mix the strongest tone to 0, narrow low-pass, look for phase steps between 1 ms blocks
     t = np.arange(n) / fs
