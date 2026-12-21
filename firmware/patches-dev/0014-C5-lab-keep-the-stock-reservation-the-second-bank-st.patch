@@ -1,0 +1,51 @@
+From ed4a41f28a22007a203a4d86c09a08b5674c9b96 Mon Sep 17 00:00:00 2001
+From: Zoltan Doczi <zoltan.doczi@gmail.com>
+Date: Mon, 21 Dec 2026 15:09:01 +0100
+Subject: [PATCH 14/14] C5 lab: keep the stock reservation (the second bank
+ stops the boot); MCAP checks only the reserved bank
+
+---
+ main/families/c5_c6_c61/receiver.c | 7 ++++---
+ main/targets/esp32c5/chip.h        | 3 ++-
+ 2 files changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/main/families/c5_c6_c61/receiver.c b/main/families/c5_c6_c61/receiver.c
+index dbb5a4f..e94a8fc 100644
+--- a/main/families/c5_c6_c61/receiver.c
++++ b/main/families/c5_c6_c61/receiver.c
+@@ -414,9 +414,10 @@ static void handle_command(char *line) {
+     if (sscanf(line, "MCAP %u %u %u %c", &mn, &mdiv, &mbit, &extra) == 3 && mn >= 64 && mn <= 16380 && mdiv <= 5 &&
+         mbit >= 8 && mbit <= 16) {
+         /* lab: a C61-style manual snapshot with one SRAM ownership bit; which 64 KiB block got written? */
+-        volatile uint32_t *const blk[4] = {(uint32_t *)0x40820000, (uint32_t *)0x40830000, (uint32_t *)0x40840000,
+-                                           (uint32_t *)0x40850000};
+-        for (unsigned k = 0; k < 4; k++)
++        /* only the reserved 128 KiB bank is checked: anything else is live RAM */
++        volatile uint32_t *const blk[4] = {(uint32_t *)0x40820000, (uint32_t *)0x40830000, (uint32_t *)0x40820000,
++                                           (uint32_t *)0x40830000};
++        for (unsigned k = 0; k < 2; k++)
+             for (unsigned i = 0; i < 16384; i++) blk[k][i] = 0xA5C33C5Au;
+         const uint32_t owner = REG_READ(SRAM_OWNER_REG);
+         REG_WRITE(0x600a9004u, 0);
+diff --git a/main/targets/esp32c5/chip.h b/main/targets/esp32c5/chip.h
+index b1ab381..dbbfa4d 100644
+--- a/main/targets/esp32c5/chip.h
++++ b/main/targets/esp32c5/chip.h
+@@ -1,12 +1,13 @@
+ #pragma once
+ #define C5_RING_LAB 1 /* lab build: continuous capture experiments */
++/* C5_RING_LAB_BANK2: reserving 0x40840000-0x40860000 as well stops the firmware from booting (2026-12-21) */
+ #include "rx_tuning.h"
+ #define SRAM_OWNER_REG 0x60095004u
+ #define IQ_WORDS       16380u
+ #define IQ_BUFFER      ((uint32_t *)0x40830000)
+ #define BURST_ID       "C5SDR"
+ /* C5 ownership bit 1 covers an entire 128 KiB bank. */
+-#ifdef C5_RING_LAB
++#ifdef C5_RING_LAB_BANK2
+ /* lab: a second 128 KiB bank for continuous capture (does the firmware still fit?) */
+ SOC_RESERVE_MEMORY_REGION(0x40820000, 0x40860000, c5_rf_dump);
+ #else
+-- 
+2.43.0
+
