@@ -55,14 +55,22 @@ print(f"start: {start_line}")
 print(f"{secs:.0f} s: {frames} frames, {n} samples ({n / fs / secs * 100:.1f} % of {fs / 1e3:.1f} kS/s), gaps {gaps}, crc errors {bad}, flagged {flagged}")
 print(f"end: {endline}")
 if n > 8192:
-    S = np.abs(np.fft.fftshift(np.fft.fft(x[:65536 if n > 65536 else n // 2 * 2] * np.hanning(min(65536, n // 2 * 2)))))
-    f = (np.arange(len(S)) - len(S) // 2) / len(S) * fs
-    pk = f[np.argmax(S)]
-    # mix the tone to 0, low-pass, and look for phase steps
+    N = 8192; m_ = n // N
+    S = np.mean([np.abs(np.fft.fftshift(np.fft.fft(x[j*N:(j+1)*N] * np.hanning(N)))) ** 2 for j in range(m_)], axis=0)
+    f = (np.arange(N) - N // 2) / N * fs; db = 10 * np.log10(S + 1e-9); md = np.median(db)
+    pk = []
+    for i in np.argsort(db)[::-1]:
+        if len(pk) >= 6: break
+        if abs(f[i]) < 100: continue
+        if all(abs(f[i] - g) > 300 for g, _ in pk): pk.append((f[i], db[i] - md))
+    print("peaks (kHz, dB over floor):", [(round(a / 1e3, 2), round(b, 1)) for a, b in pk])
+    tone = pk[0][0]
+    # mix the strongest tone to 0, narrow low-pass, look for phase steps between 1 ms blocks
     t = np.arange(n) / fs
-    y = x * np.exp(-2j * np.pi * pk * t)
-    m = 64; yy = np.convolve(y, np.ones(m) / m, mode="valid")[::m]
+    y = x * np.exp(-2j * np.pi * tone * t)
+    m = int(fs / 1000); yy = np.add.reduceat(y[: len(y) // m * m], np.arange(0, len(y) // m * m, m)) / m
     ph = np.unwrap(np.angle(yy)); dph = np.diff(ph)
     jumps = int(np.sum(np.abs(dph - np.median(dph)) > 0.5))
-    drift = (ph[-1] - ph[0]) / (2 * np.pi) / (len(ph) * m / fs)
-    print(f"tone at {pk / 1e3:+.2f} kHz, level {20 * np.log10(np.abs(yy).mean() + 1e-9):.1f} dBFS-ish, phase jumps > 0.5 rad: {jumps} of {len(dph)}, residual drift {drift:+.1f} Hz")
+    snr = 20 * np.log10(np.abs(yy).mean() / (np.abs(np.diff(yy)).std() / np.sqrt(2) + 1e-9))
+    print(f"tone {tone / 1e3:+.2f} kHz: 1 ms blocks {len(yy)}, SNR in 1 kHz about {snr:.1f} dB, phase steps > 0.5 rad: {jumps}, "
+          f"phase drift {np.median(dph) / (2 * np.pi) * 1000:+.2f} Hz")
