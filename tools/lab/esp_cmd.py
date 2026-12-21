@@ -19,4 +19,4 @@ for c in sys.argv[2:]:
     txt = o.decode(errors="replace")
     if c.startswith("CAP16"):
         h = txt.find("DATA "); txt = txt[h:txt.find("\n", h)] if h >= 0 else txt[:80]
-    print(f"{c} -> {txt.strip()[:400]}", flush=True)
+    print(f"{c} -> {txt.strip()[:int(__import__("os").environ.get("ESP_CMD_MAX", "400"))]}", flush=True)
