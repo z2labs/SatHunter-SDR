@@ -49,12 +49,13 @@ def top(f, db, k=5):
         if db[i] < md + 10 or len(out) >= k: break
         if all(abs(f[i] - g) > 500 for g, _ in out): out.append((round(f[i] / 1e3, 2), round(db[i] - md, 1)))
     return out
-for nco in (0, 37000, 125000, 223500, -311000):
+OFFS = [int(v) for v in sys.argv[3].split(",")] if len(sys.argv) > 3 else list(range(-400, 401, 50))
+for nco in ((0, 37000, 125000, 223500, -311000) if len(sys.argv) <= 3 else ()):
     x, rep, gaps = capture(nco)
     f, db = spec(x)
     print(f"off nco {nco/1e3:+.1f}k: {len(x)} samples, gaps {gaps}, rms {np.sqrt(np.mean(np.abs(x)**2)):.1f}, tones {top(f, db)}\n   {rep}", flush=True)
 print("HackRF tone sweep (stream centred at LO+100k):")
-for off in range(-400, 401, 50):
+for off in OFFS:
     gen(cmd="cw", offset=LO * 1e6 + 100e3 + off * 1e3 - HLO, scale=0.5); time.sleep(0.6)
     x, rep, gaps = capture(100000, 500)
     f, db = spec(x)
