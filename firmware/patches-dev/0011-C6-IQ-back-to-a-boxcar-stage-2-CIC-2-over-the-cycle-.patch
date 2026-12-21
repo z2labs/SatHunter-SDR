@@ -1,7 +1,7 @@
 From cad6080c25f8ba806d8e5650471be1b523ca771a Mon Sep 17 00:00:00 2001
 From: Zoltan Doczi <zoltan.doczi@gmail.com>
 Date: Thu, 17 Dec 2026 20:53:45 +0100
-Subject: [PATCH 11/16] C6 IQ: back to a boxcar stage 2 (CIC-2 over the cycle
+Subject: [PATCH 11/17] C6 IQ: back to a boxcar stage 2 (CIC-2 over the cycle
  budget)
 
 ---
