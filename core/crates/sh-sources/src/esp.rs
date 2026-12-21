@@ -1006,10 +1006,20 @@ impl Source for EspSource {
         self.want().rate
     }
 
+    /// The crystal correction reaches the board: FREQ/NCO (stream) and the snapshot LO are planned
+    /// with it. Until 2026-12-21 this fell through to the trait's no-op, so the app's ppm setting
+    /// did nothing on any ESP board.
+    fn set_ppm(&mut self, ppm: f64) -> Result<(), SourceError> {
+        self.set_want(|w| w.ppm = ppm);
+        Ok(())
+    }
+
     fn set_gain(&mut self, db: Option<f32>) -> Result<(), SourceError> {
         let (lo, hi) = (self.profile.gain_min, self.profile.gain_max);
         let stream = self.profile.stream;
-        let auto = if self.profile.iq_nco {
+        let auto = if self.profile.iq_nco && self.profile.nco_fs < 8e6 {
+            72
+        } else if self.profile.iq_nco {
             50
         } else if stream {
             60

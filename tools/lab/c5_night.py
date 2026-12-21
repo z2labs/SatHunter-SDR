@@ -44,6 +44,11 @@ R = {"atten": a.atten, "gain": a.gain, "started": time.strftime("%Y-%m-%d %H:%M:
      "note": "conducted, HackRF nominal levels at the C5 input (2.4 GHz about right, 5 GHz reads high)"}
 LOG = open(os.path.join(out, "night.log"), "a", buffering=1)
 F0 = 2440.3e6
+EPPM = 0.0  # the C5's crystal error against the HackRF; the generator is offset by it (app ppm stays 0)
+
+
+def g(hz):
+    return hz * (1 - EPPM * 1e-6)
 
 
 def log(s):
@@ -71,7 +76,7 @@ def guard(name, fn):
 
 def tone(hz, dbm, settle=1.6):
     try:
-        gen.cw(hz, dbm)
+        gen.cw(g(hz), dbm)
     except SystemExit as e:
         return str(e)
     time.sleep(settle)
@@ -96,18 +101,17 @@ def status():
 
 # ------------------------------------------------------------------------------------------------
 def p_ppm():
+    # app ppm 0 (this app build may not pass it to the board), the generator follows the C5 instead
+    global EPPM
     ph.cmd(cmd="ppm", ppm=0.0); setup()
-    tone(F0, -90); m = meas(F0, bw=150e3)
-    ppm = m["offset_ppm"]; R["ppm"] = {"raw": m}
-    log(f"raw offset {m['offset_hz']:+.0f} Hz ({ppm:+.2f} ppm), SNR {m['peak_snr_db']} dB")
-    best = None
-    for sgn in (1, -1):
-        ph.cmd(cmd="ppm", ppm=round(sgn * ppm, 2)); time.sleep(2.5)
-        r = meas(F0, bw=150e3)
-        log(f"ppm {sgn * ppm:+.2f}: residual {r['offset_hz']:+.0f} Hz")
-        if best is None or abs(r["offset_hz"]) < abs(best[1]["offset_hz"]):
-            best = (round(sgn * ppm, 2), r)
-    ph.cmd(cmd="ppm", ppm=best[0]); R["ppm"].update({"set": best[0], "residual": best[1]})
+    rows = []
+    for hz in (F0, 5800.3e6):
+        ph.cmd(cmd="tune", hz=hz); time.sleep(2.5)
+        tone(hz, -90); m = meas(hz, bw=150e3); rows.append({"hz": hz, **m})
+        log(f"{hz / 1e6:.1f} MHz raw offset {m['offset_hz']:+.0f} Hz ({m['offset_ppm']:+.2f} ppm), SNR {m['peak_snr_db']} dB")
+    EPPM = rows[0]["offset_ppm"]; R["ppm"] = {"raw": rows, "used_ppm": EPPM}
+    ph.cmd(cmd="tune", hz=F0); time.sleep(2.5); tone(F0, -90); r = meas(F0, bw=4000)
+    R["ppm"]["residual"] = r; log(f"generator offset by {EPPM:+.2f} ppm: residual {r['offset_hz']:+.0f} Hz")
     gen.off()
 
 
@@ -153,7 +157,7 @@ def p_range():
             rows.append({"mhz": hz / 1e6, "error": str(e)}); log(f"{hz / 1e6:.1f}: tune refused"); continue
         gen.off(); time.sleep(1.4); f = meas(hz)
         err = tone(hz, -100)
-        m = meas(hz) if not err else {"error": err}
+        m = meas(hz, bw=20000) if not err else {"error": err}
         st = status()
         rows.append({"mhz": hz / 1e6, "floor_dbfs_bin": f["noise_dbfs_per_bin"], "tone": m, "center_hz": st.get("center_hz")}); save()
         log(f"{hz / 1e6:8.1f} MHz: floor {f['noise_dbfs_per_bin']:6.1f}, tone -100 dBm SNR {m.get('peak_snr_db', 0):5.1f} dB, off {m.get('offset_hz', 0):+6.0f} Hz, centre {st.get('center_hz')}")
@@ -252,11 +256,11 @@ def decode_row(hz, lv, g3_secs=12):
     row.update(meas(hz))
     msg_s = len(cw_keying(TEXT, WPM, 100)) / 100
     env = np.array(cw_keying(TEXT, WPM, 100e3)).astype(np.complex64)
-    gen.play(hz, lv, f"c5n_cw_{WPM}.cf32", env, 100e3); time.sleep(max(8.0, 2.2 * msg_s))
+    gen.play(g(hz), lv, f"c5n_cw_{WPM}.cf32", env, 100e3); time.sleep(max(8.0, 2.2 * msg_s))
     c = ph.cw(max(8, int(2.2 * msg_s)))
     row["cw_text"] = c["text"]; row["cw_ok"] = TEXT.replace(" ", "") in c["text"].replace(" ", "")
     ph.cmd(cmd="mode", mode="NFM", bw=20000.0); ph.cmd(cmd="fsk9k6", on=True)
-    gen.play(hz, lv, f"c5n_g3ruh_{DEV}.cf32", G3, 100e3); time.sleep(1.5)
+    gen.play(g(hz), lv, f"c5n_g3ruh_{DEV}.cf32", G3, 100e3); time.sleep(1.5)
     c0 = ph._req("GET", "/aprs?since=0")["count"]; t0 = time.time(); time.sleep(g3_secs)
     r = ph._req("GET", f"/aprs?since={c0}"); dt = time.time() - t0
     good = [f for f in r["frames"] if "SatHunter 9k6 lab frame" in f.get("info", "")]
