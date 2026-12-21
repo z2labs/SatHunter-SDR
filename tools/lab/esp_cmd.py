@@ -8,7 +8,7 @@ while time.time() < end:
     boot += p.read(4096)
 print("boot:", boot.decode(errors="replace").strip().replace("\r", "")[-400:], flush=True)
 for c in sys.argv[2:]:
-    w = 4.0 if c.startswith(("MCAP", "CAP")) else 1.5
+    w = 9.0 if c.startswith("SWAP") else 4.0 if c.startswith(("MCAP", "CAP")) else 1.5
     try:
         p.write((c + "\n").encode())
     except serial.SerialTimeoutException:
