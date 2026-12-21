@@ -12,7 +12,7 @@ def cmd(c, w=2.0, want=None):
 print(cmd("SYNC 5", 1.5, b"SYNC"), "|", cmd("VERSION?", 1.5, b"}")[:150])
 print(cmd("FREQ 2440", 1, b"OK"), cmd("GAIN MANUAL 40", 1, b"OK"))
 for div in (5,):
-    for bit in range(8, 14):
+    for bit in (9, 10, 11, 12, 13, 8):  # risky last: a bit that hands live RAM to the RF crashes the board
         print(cmd(f"MCAP 16380 {div} {bit}", 3.0, b"heap"), flush=True)
 print(cmd("MCAP 4096 0 9", 3.0, b"heap"))
 print(cmd("CAP16 16380 5", 2.0, b"DATA")[:60])
