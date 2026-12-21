@@ -1,0 +1,77 @@
+From 861f19eb32f8196daf6876e8a467a3129b8a674d Mon Sep 17 00:00:00 2001
+From: Zoltan Doczi <zoltan.doczi@gmail.com>
+Date: Mon, 21 Dec 2026 16:15:47 +0100
+Subject: [PATCH 21/22] C5 lab: LIVECHK2 hands the bank to the CPU for the
+ copy, counts RF holes
+
+---
+ main/families/c5_c6_c61/receiver.c | 30 +++++++++++++++++++++++++-----
+ 1 file changed, 25 insertions(+), 5 deletions(-)
+
+diff --git a/main/families/c5_c6_c61/receiver.c b/main/families/c5_c6_c61/receiver.c
+index 15545b8..a0cfa68 100644
+--- a/main/families/c5_c6_c61/receiver.c
++++ b/main/families/c5_c6_c61/receiver.c
+@@ -540,8 +540,9 @@ static void handle_command(char *line) {
+ #endif
+ #if CONFIG_IDF_TARGET_ESP32C5 && defined(C5_RING_LAB)
+     if (c5_iqs_command(line)) return;
+-    unsigned ldiv;
+-    if (sscanf(line, "LIVECHK %u %c", &ldiv, &extra) == 1 && ldiv <= 5) {
++    unsigned ldiv, ltoggle = 0;
++    if ((sscanf(line, "LIVECHK %u %c", &ldiv, &extra) == 1 || (sscanf(line, "LIVECHK2 %u %c", &ldiv, &extra) == 1 && (ltoggle = 1))) &&
++        ldiv <= 5) {
+         /* lab: are words read while the RF owns the bank the words it wrote? A finite 16380-pair
+          * dump; once the write index passes 9000, copy words 0..4095 live; compare after release. */
+         volatile uint32_t *const ring = (uint32_t *)0x40820000;
+@@ -576,8 +577,19 @@ static void handle_command(char *line) {
+             if (widx >= 9000u) break;
+         }
+         const uint32_t t0 = esp_cpu_get_cycle_count();
++        if (ltoggle) { /* hand the bank to the CPU for the copy, then back: does the RF lose words meanwhile? */
++            REG_WRITE(SRAM_OWNER_REG, owner);
++            __asm__ __volatile__("fence rw, rw" ::: "memory");
++            (void)REG_READ(SRAM_OWNER_REG);
++        }
+         for (unsigned i = 0; i < 4096; i++) copy[i] = ring[i];
++        if (ltoggle) {
++            REG_WRITE(SRAM_OWNER_REG, (owner & ~0x1ff00u) | (1u << 9));
++            __asm__ __volatile__("fence rw, rw" ::: "memory");
++            (void)REG_READ(SRAM_OWNER_REG);
++        }
+         const uint32_t copy_cycles = esp_cpu_get_cycle_count() - t0;
++        const uint32_t widx_after = REG_READ(0x600a9008u) & 0x3fffu;
+         bool done = false;
+         while (esp_cpu_get_cycle_count() - c0 < 240000000u)
+             if ((done = (REG_READ(0x600a9004u) & (1u << 18)) != 0)) break;
+@@ -586,7 +598,12 @@ static void handle_command(char *line) {
+         __asm__ __volatile__("fence rw, rw" ::: "memory");
+         (void)REG_READ(SRAM_OWNER_REG);
+         portCLEAR_INTERRUPT_MASK_FROM_ISR(irq);
+-        unsigned same = 0, sent = 0, zero = 0, after_sent = 0;
++        unsigned same = 0, sent = 0, zero = 0, after_sent = 0, holes = 0, first_hole = 0xffffu;
++        for (unsigned i = 0; i < 16379; i++)
++            if (ring[i] == 0xA5C33C5Au) {
++                if (first_hole == 0xffffu) first_hole = i;
++                holes++;
++            }
+         for (unsigned i = 0; i < 4096; i++) {
+             if (copy[i] == ring[i]) same++;
+             if (copy[i] == 0xA5C33C5Au) sent++;
+@@ -594,8 +611,11 @@ static void handle_command(char *line) {
+             if (ring[i] == 0xA5C33C5Au) after_sent++;
+         }
+         char t[200];
+-        snprintf(t, sizeof t, "LIVECHK div %u done %d widx %lu copy_cycles %lu same %u sentinel %u zero %u after_sentinel %u c0 %08lx r0 %08lx\n", ldiv, done,
+-                 (unsigned long)widx, (unsigned long)copy_cycles, same, sent, zero, after_sent, (unsigned long)copy[100], (unsigned long)ring[100]);
++        snprintf(t, sizeof t, "LIVECHK%s div %u done %d widx %lu..%lu copy_cycles %lu same %u sentinel %u holes %u first %u c0 %08lx r0 %08lx\n",
++                 ltoggle ? "2" : "", ldiv, done, (unsigned long)widx, (unsigned long)widx_after, (unsigned long)copy_cycles, same, sent, holes, first_hole,
++                 (unsigned long)copy[100], (unsigned long)ring[100]);
++        (void)zero;
++        (void)after_sent;
+         free(copy);
+         reply(t);
+         return;
+-- 
+2.43.0
+

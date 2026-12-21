@@ -1,0 +1,160 @@
+From 4e84816faf2cd7710d92fcf267211cbb37b3f99a Mon Sep 17 00:00:00 2001
+From: Zoltan Doczi <zoltan.doczi@gmail.com>
+Date: Mon, 21 Dec 2026 16:02:50 +0100
+Subject: [PATCH 19/22] C5 lab: faster per-pair loop, counters reset, DC
+ estimate in IQSEND
+
+---
+ main/families/c5_c6_c61/c5_iq.h | 103 ++++++++++++++++++--------------
+ 1 file changed, 59 insertions(+), 44 deletions(-)
+
+diff --git a/main/families/c5_c6_c61/c5_iq.h b/main/families/c5_c6_c61/c5_iq.h
+index 977b02f..c5e251c 100644
+--- a/main/families/c5_c6_c61/c5_iq.h
++++ b/main/families/c5_c6_c61/c5_iq.h
+@@ -111,22 +111,29 @@ static inline int8_t c5iq_sat(int32_t v) {
+     return (int8_t)(v > 127 ? 127 : v < -127 ? -127 : v);
+ }
+ 
+-/* process n pairs starting at ring index at (no wrap inside) */
++/* process n pairs starting at ring index at (no wrap inside). Hot state in locals: the
++ * volatile ring reads would otherwise make the compiler reload every field per pair. */
+ static void c5iq_block(uint32_t at, uint32_t n) {
+-    volatile const uint32_t *p = C5IQ_RING + at;
+-    const int32_t dci = c5iq->dci >> 4, dcq = c5iq->dcq >> 4;
+-    uint32_t ph = c5iq->phase;
+-    const uint32_t step = c5iq->step;
+-    uint32_t i1i = c5iq->i1i, i1q = c5iq->i1q, i2i = c5iq->i2i, i2q = c5iq->i2q, i3i = c5iq->i3i, i3q = c5iq->i3q;
++    typeof(c5iq) st = c5iq;
++    const uint32_t *p = (const uint32_t *)(C5IQ_RING + at);
++    const int16_t *cosv = c5iq_cos;
++    const int32_t dci = st->dci >> 4, dcq = st->dcq >> 4;
++    uint32_t ph = st->phase;
++    const uint32_t step = st->step, dec = st->dec, shift = st->shift;
++    const int32_t hh = 1 << (shift - 1);
++    uint32_t i1i = st->i1i, i1q = st->i1q, i2i = st->i2i, i2q = st->i2q, i3i = st->i3i, i3q = st->i3q;
++    uint32_t cnt = st->n, fill = st->fill;
++    uint8_t *const out = st->out + sizeof(c5iq_header_t);
+     int32_t sumi = 0, sumq = 0;
+     for (uint32_t k = 0; k < n; k++) {
+-        const uint32_t w = p[k];
++        const uint32_t w = __atomic_load_n(&p[k], __ATOMIC_RELAXED);
+         int32_t xi = (int32_t)(w << 22) >> 22, xq = (int32_t)(w << 12) >> 22;
+         sumi += xi;
+         sumq += xq;
+         xi -= dci;
+         xq -= dcq;
+-        const int32_t c = c5iq_cos[ph >> 22], s = c5iq_cos[((ph >> 22) - 256u) & 1023u]; /* sin = cos(x - pi/2) */
++        const uint32_t ix = ph >> 22;
++        const int32_t c = cosv[ix], s = cosv[(ix - 256u) & 1023u]; /* sin = cos(x - pi/2) */
+         ph += step;
+         const int32_t yi = (xi * c - xq * s) >> 14, yq = (xq * c + xi * s) >> 14;
+         i1i += (uint32_t)yi;
+@@ -135,45 +142,50 @@ static void c5iq_block(uint32_t at, uint32_t n) {
+         i2q += i1q;
+         i3i += i2i;
+         i3q += i2q;
+-        if (++c5iq->n < c5iq->dec) continue;
+-        c5iq->n = 0;
+-        uint32_t a = i3i - c5iq->z1i, b = i3q - c5iq->z1q;
+-        c5iq->z1i = i3i;
+-        c5iq->z1q = i3q;
+-        uint32_t a2 = a - c5iq->z2i, b2 = b - c5iq->z2q;
+-        c5iq->z2i = a;
+-        c5iq->z2q = b;
+-        int32_t oi = (int32_t)(a2 - c5iq->z3i), oq = (int32_t)(b2 - c5iq->z3q);
+-        c5iq->z3i = a2;
+-        c5iq->z3q = b2;
+-        const int32_t hh = 1 << (c5iq->shift - 1);
+-        c5iq->out[sizeof(c5iq_header_t) + c5iq->fill++] = (uint8_t)c5iq_sat((oi + hh) >> c5iq->shift);
+-        c5iq->out[sizeof(c5iq_header_t) + c5iq->fill++] = (uint8_t)c5iq_sat((oq + hh) >> c5iq->shift);
+-        c5iq->out_index++;
+-        if (c5iq->fill >= C5IQ_PAYLOAD) c5iq_flush();
++        if (++cnt < dec) continue;
++        cnt = 0;
++        uint32_t a = i3i - st->z1i, b = i3q - st->z1q;
++        st->z1i = i3i;
++        st->z1q = i3q;
++        uint32_t a2 = a - st->z2i, b2 = b - st->z2q;
++        st->z2i = a;
++        st->z2q = b;
++        int32_t oi = (int32_t)(a2 - st->z3i), oq = (int32_t)(b2 - st->z3q);
++        st->z3i = a2;
++        st->z3q = b2;
++        out[fill++] = (uint8_t)c5iq_sat((oi + hh) >> shift);
++        out[fill++] = (uint8_t)c5iq_sat((oq + hh) >> shift);
++        st->out_index++;
++        if (fill >= C5IQ_PAYLOAD) {
++            st->fill = fill;
++            c5iq_flush();
++            fill = 0;
++        }
+     }
+-    c5iq->phase = ph;
+-    c5iq->i1i = i1i;
+-    c5iq->i1q = i1q;
+-    c5iq->i2i = i2i;
+-    c5iq->i2q = i2q;
+-    c5iq->i3i = i3i;
+-    c5iq->i3q = i3q;
++    st->n = cnt;
++    st->fill = fill;
++    st->phase = ph;
++    st->i1i = i1i;
++    st->i1q = i1q;
++    st->i2i = i2i;
++    st->i2q = i2q;
++    st->i3i = i3i;
++    st->i3q = i3q;
+     /* leakage estimate: follow the block means, 1/8 per 4096 pairs (about 8 ms) */
+-    c5iq->sumi += sumi;
+-    c5iq->sumq += sumq;
+-    c5iq->nsum += n;
+-    if (c5iq->nsum >= 4096u) {
+-        const int32_t mi = (c5iq->sumi << 4) / (int32_t)c5iq->nsum, mq = (c5iq->sumq << 4) / (int32_t)c5iq->nsum;
+-        if (c5iq->blocks++ == 0) {
+-            c5iq->dci = mi;
+-            c5iq->dcq = mq;
++    st->sumi += sumi;
++    st->sumq += sumq;
++    st->nsum += n;
++    if (st->nsum >= 4096u) {
++        const int32_t mi = (st->sumi << 4) / (int32_t)st->nsum, mq = (st->sumq << 4) / (int32_t)st->nsum;
++        if (st->blocks++ == 0) {
++            st->dci = mi;
++            st->dcq = mq;
+         } else {
+-            c5iq->dci += (mi - c5iq->dci) >> 3;
+-            c5iq->dcq += (mq - c5iq->dcq) >> 3;
++            st->dci += (mi - st->dci) >> 3;
++            st->dcq += (mq - st->dcq) >> 3;
+         }
+-        c5iq->sumi = c5iq->sumq = 0;
+-        c5iq->nsum = 0;
++        st->sumi = st->sumq = 0;
++        st->nsum = 0;
+     }
+ }
+ 
+@@ -199,6 +211,9 @@ static bool c5iq_run(unsigned ms, unsigned dec, unsigned shift_req) {
+     c5iq->step = (uint32_t)(int32_t)((int64_t)c5_iq_nco_hz * 4294967296ll / 4000000ll);
+     c5iq->qh = c5iq->qt = 0;
+     c5iq->fill = 0;
++    c5iq->frame = c5iq->frames = c5iq->drops = 0;
++    c5iq->flags = 0;
++    c5iq->out_index = c5iq->frame_index = 0;
+ 
+     char s[96];
+     snprintf(s, sizeof s, "IQS %u %u 8 %u 0 %u\n", 4000000u / dec, dec, (unsigned)c5iq->shift, frequency_mhz);
+@@ -291,7 +306,7 @@ static bool c5iq_run(unsigned ms, unsigned dec, unsigned shift_req) {
+     portCLEAR_INTERRUPT_MASK_FROM_ISR(irq);
+     char e[200];
+     /* same 12 fields as the C6: status detail units pairs us late work_max frames drops abandoned lost stopped */
+-    snprintf(e, sizeof e, "IQSEND %u %u %u %llu %llu %u %u %u %u %u %llu %u\n", (unsigned)status, (unsigned)backlog_max, 0u,
++    snprintf(e, sizeof e, "IQSEND %u %u %u %llu %llu %u %u %u %u %u %llu %u\n", (unsigned)status, (unsigned)(((uint32_t)(c5iq->dci >> 4) & 0xffffu) << 16 | ((uint32_t)(c5iq->dcq >> 4) & 0xffffu)), (unsigned)backlog_max,
+              (unsigned long long)consumed, (unsigned long long)(esp_timer_get_time() - t0), 0u, (unsigned)work_max,
+              (unsigned)c5iq->frames, (unsigned)c5iq->drops, 0u, (unsigned long long)lost, (unsigned)stopped_by_host);
+     reply(e);
+-- 
+2.43.0
+

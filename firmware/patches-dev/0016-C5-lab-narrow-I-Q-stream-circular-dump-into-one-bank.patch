@@ -1,0 +1,391 @@
+From 97053e9744b3939ad83fefcc151a4bf1c4c4ed1b Mon Sep 17 00:00:00 2001
+From: Zoltan Doczi <zoltan.doczi@gmail.com>
+Date: Mon, 21 Dec 2026 15:38:28 +0100
+Subject: [PATCH 16/22] C5 lab: narrow I/Q stream (circular dump into one bank,
+ NCO + CIC3, IQS1 frames)
+
+---
+ main/families/c5_c6_c61/c5_iq.h    | 324 +++++++++++++++++++++++++++++
+ main/families/c5_c6_c61/receiver.c |   8 +
+ sdkconfig.defaults.esp32c5         |   4 +
+ 3 files changed, 336 insertions(+)
+ create mode 100644 main/families/c5_c6_c61/c5_iq.h
+
+diff --git a/main/families/c5_c6_c61/c5_iq.h b/main/families/c5_c6_c61/c5_iq.h
+new file mode 100644
+index 0000000..4746732
+--- /dev/null
++++ b/main/families/c5_c6_c61/c5_iq.h
+@@ -0,0 +1,324 @@
++/* ESP32-C5 narrow I/Q stream (lab): continuous circular RF dump into the one RF-owned
++ * 128 KiB bank (ownership bit 9, ring of 16384 pairs at 0x40820000), read behind the write
++ * index by the CPU while the RF keeps writing (checked 2026-12-21: the CPU reads RF-owned
++ * memory live on the C5; the index runs at exactly the set rate).
++ *
++ * Chain per input pair at 4 MS/s (60 cycles per pair at 240 MHz): LO-leakage removal
++ * (mean per block), NCO e^{+j w n} (as on the C6: the dump is mirrored, the host conjugates),
++ * third-order CIC decimating by dec (16/32/64 -> 250/125/62.5 kS/s). Output: IQS1 frames
++ * (docs/iq-stream.md), 8-bit, 512 samples each. Commands: "IQNCO <Hz>", then
++ * "IQS <ms> <dec> 8 5 [shift]" (rate code 5 = 4 MS/s); any byte from the host stops it. */
++#pragma once
++#include <math.h>
++#include <string.h>
++#include "esp_cpu.h"
++#include "esp_rom_crc.h"
++#include "esp_timer.h"
++#include "esp_heap_caps.h"
++#include "freertos/FreeRTOS.h"
++#include "ring_io.h"
++
++#define C5IQ_RING     ((volatile uint32_t *)0x40820000)
++#define C5IQ_PAIRS    16384u
++#define C5IQ_MASK     (C5IQ_PAIRS - 1u)
++#define C5IQ_SENTINEL 0xA5C33C5Au
++#define C5IQ_PAYLOAD  1024u /* bytes: 512 samples of int8 I,Q */
++#define C5IQ_TXQ      8192u
++#define C5IQ_CHUNK    256u /* pairs per processing step (64 us at 4 MS/s) */
++
++typedef struct __attribute__((packed)) {
++    uint32_t magic, frame;
++    uint64_t sample_index;
++    uint16_t samples;
++    uint8_t bits, flags;
++    uint16_t dec;
++    uint8_t gain, shift;
++} c5iq_header_t;
++_Static_assert(sizeof(c5iq_header_t) == 24, "IQS header");
++
++static int32_t c5_iq_nco_hz;
++
++static struct {
++    /* DSP state */
++    uint32_t phase, step;
++    int32_t dci, dcq;       /* leakage estimate, Q4 */
++    int32_t sumi, sumq;     /* raw sums over the current block */
++    uint32_t nsum, blocks;
++    uint32_t i1i, i1q, i2i, i2q, i3i, i3q; /* CIC integrators (wrap on purpose) */
++    uint32_t z1i, z1q, z2i, z2q, z3i, z3q; /* CIC comb delays */
++    uint32_t n, dec, shift;
++    /* output */
++    uint8_t out[sizeof(c5iq_header_t) + C5IQ_PAYLOAD + 4];
++    uint32_t fill, frame, flags;
++    uint64_t out_index, frame_index;
++    uint32_t frames, drops;
++    /* USB queue */
++    uint8_t q[C5IQ_TXQ];
++    uint32_t qh, qt; /* head (write), tail (read), free-running */
++} *c5iq;
++static int16_t *c5iq_cos; /* 1024-entry Q14 cosine */
++
++static bool c5iq_push(const uint8_t *p, uint32_t n) {
++    if (C5IQ_TXQ - (c5iq->qh - c5iq->qt) < n) return false;
++    for (uint32_t i = 0; i < n; i++) c5iq->q[(c5iq->qh + i) & (C5IQ_TXQ - 1u)] = p[i];
++    c5iq->qh += n;
++    return true;
++}
++
++/* one USB packet if the FIFO takes it; returns true if the queue moved */
++static bool c5iq_pump(void) {
++    uint32_t n = c5iq->qh - c5iq->qt;
++    if (!n) return false;
++    if (n > 64u) n = 64u;
++    uint8_t b[64];
++    for (uint32_t i = 0; i < n; i++) b[i] = c5iq->q[(c5iq->qt + i) & (C5IQ_TXQ - 1u)];
++    int w = ring_write(b, n);
++    if (w <= 0) return false;
++    c5iq->qt += (uint32_t)w;
++    return true;
++}
++
++static void c5iq_flush(void) {
++    if (!c5iq->fill) return;
++    c5iq_header_t h = {.magic = 0x31535149u,
++                       .frame = c5iq->frame,
++                       .sample_index = c5iq->frame_index,
++                       .samples = (uint16_t)(c5iq->fill / 2u),
++                       .bits = 8,
++                       .flags = (uint8_t)c5iq->flags,
++                       .dec = (uint16_t)c5iq->dec,
++                       .gain = 0,
++                       .shift = (uint8_t)c5iq->shift};
++    memcpy(c5iq->out, &h, sizeof(h));
++    uint32_t len = sizeof(h) + c5iq->fill;
++    uint32_t crc = esp_rom_crc32_le(0, c5iq->out, len);
++    memcpy(c5iq->out + len, &crc, 4);
++    if (c5iq_push(c5iq->out, len + 4)) {
++        c5iq->frames++;
++        c5iq->frame++;
++        c5iq->flags = 0;
++    } else {
++        c5iq->drops++;
++        c5iq->flags |= 2;
++    }
++    c5iq->frame_index = c5iq->out_index;
++    c5iq->fill = 0;
++}
++
++static inline int8_t c5iq_sat(int32_t v) {
++    return (int8_t)(v > 127 ? 127 : v < -127 ? -127 : v);
++}
++
++/* process n pairs starting at ring index at (no wrap inside) */
++static void c5iq_block(uint32_t at, uint32_t n) {
++    volatile const uint32_t *p = C5IQ_RING + at;
++    const int32_t dci = c5iq->dci >> 4, dcq = c5iq->dcq >> 4;
++    uint32_t ph = c5iq->phase;
++    const uint32_t step = c5iq->step;
++    uint32_t i1i = c5iq->i1i, i1q = c5iq->i1q, i2i = c5iq->i2i, i2q = c5iq->i2q, i3i = c5iq->i3i, i3q = c5iq->i3q;
++    int32_t sumi = 0, sumq = 0;
++    for (uint32_t k = 0; k < n; k++) {
++        const uint32_t w = p[k];
++        int32_t xi = (int32_t)(w << 22) >> 22, xq = (int32_t)(w << 12) >> 22;
++        sumi += xi;
++        sumq += xq;
++        xi -= dci;
++        xq -= dcq;
++        const int32_t c = c5iq_cos[ph >> 22], s = c5iq_cos[((ph >> 22) - 256u) & 1023u]; /* sin = cos(x - pi/2) */
++        ph += step;
++        const int32_t yi = (xi * c - xq * s) >> 14, yq = (xq * c + xi * s) >> 14;
++        i1i += (uint32_t)yi;
++        i1q += (uint32_t)yq;
++        i2i += i1i;
++        i2q += i1q;
++        i3i += i2i;
++        i3q += i2q;
++        if (++c5iq->n < c5iq->dec) continue;
++        c5iq->n = 0;
++        uint32_t a = i3i - c5iq->z1i, b = i3q - c5iq->z1q;
++        c5iq->z1i = i3i;
++        c5iq->z1q = i3q;
++        uint32_t a2 = a - c5iq->z2i, b2 = b - c5iq->z2q;
++        c5iq->z2i = a;
++        c5iq->z2q = b;
++        int32_t oi = (int32_t)(a2 - c5iq->z3i), oq = (int32_t)(b2 - c5iq->z3q);
++        c5iq->z3i = a2;
++        c5iq->z3q = b2;
++        const int32_t hh = 1 << (c5iq->shift - 1);
++        c5iq->out[sizeof(c5iq_header_t) + c5iq->fill++] = (uint8_t)c5iq_sat((oi + hh) >> c5iq->shift);
++        c5iq->out[sizeof(c5iq_header_t) + c5iq->fill++] = (uint8_t)c5iq_sat((oq + hh) >> c5iq->shift);
++        c5iq->out_index++;
++        if (c5iq->fill >= C5IQ_PAYLOAD) c5iq_flush();
++    }
++    c5iq->phase = ph;
++    c5iq->i1i = i1i;
++    c5iq->i1q = i1q;
++    c5iq->i2i = i2i;
++    c5iq->i2q = i2q;
++    c5iq->i3i = i3i;
++    c5iq->i3q = i3q;
++    /* leakage estimate: follow the block means, 1/8 per 4096 pairs (about 8 ms) */
++    c5iq->sumi += sumi;
++    c5iq->sumq += sumq;
++    c5iq->nsum += n;
++    if (c5iq->nsum >= 4096u) {
++        const int32_t mi = (c5iq->sumi << 4) / (int32_t)c5iq->nsum, mq = (c5iq->sumq << 4) / (int32_t)c5iq->nsum;
++        if (c5iq->blocks++ == 0) {
++            c5iq->dci = mi;
++            c5iq->dcq = mq;
++        } else {
++            c5iq->dci += (mi - c5iq->dci) >> 3;
++            c5iq->dcq += (mq - c5iq->dcq) >> 3;
++        }
++        c5iq->sumi = c5iq->sumq = 0;
++        c5iq->nsum = 0;
++    }
++}
++
++/* returns false on bad arguments */
++static bool c5iq_run(unsigned ms, unsigned dec, unsigned shift_req) {
++    if (dec != 16u && dec != 32u && dec != 64u) return false;
++    if (!c5iq) c5iq = heap_caps_malloc(sizeof(*c5iq), MALLOC_CAP_8BIT);
++    if (!c5iq_cos) {
++        c5iq_cos = heap_caps_malloc(1024 * sizeof(int16_t), MALLOC_CAP_8BIT);
++        if (c5iq_cos)
++            for (unsigned i = 0; i < 1024; i++) c5iq_cos[i] = (int16_t)lrintf(16383.0f * cosf(6.28318530718f * i / 1024.0f));
++    }
++    if (!c5iq || !c5iq_cos) {
++        reply("ERR memory\n");
++        return true;
++    }
++    memset(c5iq, 0, offsetof(typeof(*c5iq), out));
++    c5iq->dec = dec;
++    unsigned l = dec == 16u ? 4u : dec == 32u ? 5u : 6u;
++    /* default: noise-scaled (CIC3 noise gain ~0.74 R^2.5), strong carriers clip */
++    c5iq->shift = shift_req ? shift_req : (5u * l) / 2u + 1u;
++    if (c5iq->shift > 3u * l + 2u) c5iq->shift = 3u * l + 2u;
++    c5iq->step = (uint32_t)(int32_t)((int64_t)c5_iq_nco_hz * 4294967296ll / 4000000ll);
++    c5iq->qh = c5iq->qt = 0;
++    c5iq->fill = 0;
++
++    char s[96];
++    snprintf(s, sizeof s, "IQS %u %u 8 %u 0 %u\n", 4000000u / dec, dec, (unsigned)c5iq->shift, frequency_mhz);
++    reply(s);
++    (void)usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(50));
++
++    for (unsigned i = 0; i < C5IQ_PAIRS; i++) C5IQ_RING[i] = C5IQ_SENTINEL;
++    const uint32_t owner = REG_READ(SRAM_OWNER_REG);
++    const uint32_t ctrl = 0x00024000u; /* circular ring of 16384 pairs */
++    unsigned irq = portSET_INTERRUPT_MASK_FROM_ISR();
++    REG_WRITE(0x600a9004u, 0);
++    REG_WRITE(0x600a9018u, (REG_READ(0x600a9018u) & ~0x01ffffffu) | 24u | (25u << 6) | (26u << 12) | (27u << 18) | (1u << 24));
++    REG_WRITE(0x600a900cu, 0);
++    REG_WRITE(0x600a9c04u, 0xffffffffu);
++    REG_SET_BIT(0x600a0800u, 4);
++    REG_CLR_BIT(0x600a20b4u, 1);
++    REG_WRITE(0x600a9008u, (REG_READ(0x600a9008u) & ~0x00fe0000u) | (15u << 17) | (5u << 21)); /* 80 MHz / 20 = 4 MS/s */
++    REG_WRITE(0x600a9004u, ctrl | (1u << 18));
++    REG_WRITE(0x600a9004u, ctrl);
++    REG_WRITE(SRAM_OWNER_REG, (owner & ~0x1ff00u) | (1u << 9));
++    __asm__ __volatile__("fence rw, rw" ::: "memory");
++    (void)REG_READ(SRAM_OWNER_REG);
++    REG_WRITE(0x600a9004u, ctrl | 0x80000000u);
++
++    const int64_t t0 = esp_timer_get_time();
++    int64_t last_read = t0;
++    uint32_t lastw = REG_READ(0x600a9008u) & C5IQ_MASK;
++    /* skip the first 2048 pairs: the dump settles and the ring still holds sentinels */
++    uint32_t rd = lastw;
++    uint64_t written = 0, consumed = 0, lost = 0;
++    uint32_t work_max = 0, backlog_max = 0, stopped_by_host = 0, status = 0;
++    bool started = false;
++    uint32_t qt_seen = 0, iter = 0;
++    for (;;) {
++        const uint32_t w = REG_READ(0x600a9008u) & C5IQ_MASK;
++        written += (w - lastw) & C5IQ_MASK;
++        lastw = w;
++        uint32_t avail = (w - rd) & C5IQ_MASK;
++        if (!started) {
++            if (written < 2048u) continue;
++            rd = (w - 256u) & C5IQ_MASK;
++            started = true;
++            continue;
++        }
++        if (avail > C5IQ_PAIRS - 1024u) { /* fell behind: skip to just behind the writer */
++            lost += avail;
++            rd = (w - 256u) & C5IQ_MASK;
++            c5iq->flags |= 1;
++            continue;
++        }
++        if (avail > backlog_max) backlog_max = avail;
++        if (avail >= C5IQ_CHUNK) {
++            uint32_t n = C5IQ_CHUNK, room = C5IQ_PAIRS - rd;
++            if (n > room) n = room;
++            const uint32_t c0 = esp_cpu_get_cycle_count();
++            c5iq_block(rd, n);
++            const uint32_t dt = esp_cpu_get_cycle_count() - c0;
++            if (dt > work_max) work_max = dt;
++            rd = (rd + n) & C5IQ_MASK;
++            consumed += n;
++        }
++        c5iq_pump();
++        if (c5iq->qt != qt_seen) {
++            qt_seen = c5iq->qt;
++            last_read = esp_timer_get_time();
++        }
++        if ((++iter & 255u) == 0) { /* stop conditions, now and then */
++            const int64_t now = esp_timer_get_time();
++            if (ms && now - t0 >= (int64_t)ms * 1000) break;
++            if (ring_input_available()) {
++                uint8_t b;
++                while (ring_read_byte(&b) > 0) {}
++                stopped_by_host = 1;
++                break;
++            }
++            if (!ms && now - last_read > 2000000) { /* nobody reads: end an open-ended run */
++                stopped_by_host = 1;
++                status = 3;
++                break;
++            }
++        }
++    }
++    REG_WRITE(0x600a9004u, ctrl);
++    REG_WRITE(SRAM_OWNER_REG, owner);
++    __asm__ __volatile__("fence rw, rw" ::: "memory");
++    (void)REG_READ(SRAM_OWNER_REG);
++    c5iq_flush();
++    const int64_t t_end = esp_timer_get_time() + 200000;
++    while (c5iq->qh != c5iq->qt && esp_timer_get_time() < t_end) c5iq_pump();
++    portCLEAR_INTERRUPT_MASK_FROM_ISR(irq);
++    char e[200];
++    /* same 12 fields as the C6: status detail units pairs us late work_max frames drops abandoned lost stopped */
++    snprintf(e, sizeof e, "IQSEND %u %u %u %llu %llu %u %u %u %u %u %llu %u\n", (unsigned)status, (unsigned)backlog_max, 0u,
++             (unsigned long long)consumed, (unsigned long long)(esp_timer_get_time() - t0), 0u, (unsigned)work_max,
++             (unsigned)c5iq->frames, (unsigned)c5iq->drops, 0u, (unsigned long long)lost, (unsigned)stopped_by_host);
++    reply(e);
++    return true;
++}
++
++static bool c5_iqs_command(const char *line) {
++    int nco;
++    unsigned ms, dec, bits, rate, shift = 0;
++    char extra;
++    if (sscanf(line, "IQNCO %d %c", &nco, &extra) == 1) {
++        if (nco < -1000000 || nco > 1000000) {
++            reply("ERR args\n");
++        } else {
++            c5_iq_nco_hz = nco;
++            reply("OK\n");
++        }
++        return true;
++    }
++    if (strncmp(line, "IQS ", 4)) return false;
++    int n = sscanf(line, "IQS %u %u %u %u %u %c", &ms, &dec, &bits, &rate, &shift, &extra);
++    if (n < 4 || n > 5 || bits != 8 || rate != 5 || ms > 86400000u || shift > 30u) {
++        reply("ERR args\n");
++        return true;
++    }
++    if (burst_serial_port() == BURST_SERIAL_UART) {
++        reply("ERR transport\n");
++        return true;
++    }
++    if (!c5iq_run(ms, dec, shift)) reply("ERR args\n");
++    return true;
++}
+diff --git a/main/families/c5_c6_c61/receiver.c b/main/families/c5_c6_c61/receiver.c
+index b75c9b1..40e1b82 100644
+--- a/main/families/c5_c6_c61/receiver.c
++++ b/main/families/c5_c6_c61/receiver.c
+@@ -316,6 +316,9 @@ void app_main(void) {
+ 
+ #define BURST_MAX_RATE (CONFIG_IDF_TARGET_ESP32C6 ? 6 : 5)
+ #include "burst_commands.h"
++#if CONFIG_IDF_TARGET_ESP32C5 && defined(C5_RING_LAB)
++#include "c5_iq.h"
++#endif
+ 
+ #if CONFIG_IDF_TARGET_ESP32C6
+ /* Narrow I/Q stream (IQS1 frames, docs/iq-stream.md): "IQNCO <Hz>" sets where the wanted
+@@ -535,6 +538,9 @@ static void handle_command(char *line) {
+         return;
+     }
+ #endif
++#if CONFIG_IDF_TARGET_ESP32C5 && defined(C5_RING_LAB)
++    if (c5_iqs_command(line)) return;
++#endif
+ #if CONFIG_IDF_TARGET_ESP32C5
+     if (!strcmp(line, "REGS")) { /* lab: the RF dump block as the stock capture left it */
+         static const uint32_t a[] = {0x60095004u, 0x600a0800u, 0x600a20b4u, 0x600a9c04u};
+@@ -553,6 +559,8 @@ static void handle_command(char *line) {
+             " TUNEEXT"
+ #if CONFIG_IDF_TARGET_ESP32C6
+             " RX40 RX16 IQS IQNCO"
++#elif CONFIG_IDF_TARGET_ESP32C5 && defined(C5_RING_LAB)
++            " LPF LPF12 IQS IQNCO"
+ #else
+             " LPF LPF12"
+ #endif
+diff --git a/sdkconfig.defaults.esp32c5 b/sdkconfig.defaults.esp32c5
+index 13c89b2..6967172 100644
+--- a/sdkconfig.defaults.esp32c5
++++ b/sdkconfig.defaults.esp32c5
+@@ -23,3 +23,7 @@ CONFIG_ESP_SDR_UART_ENABLED=y
+ CONFIG_ESP_SDR_UART_BAUD=2000000
+ CONFIG_ESP_SDR_UART_TX_PIN=11
+ CONFIG_ESP_SDR_UART_RX_PIN=12
++
++# Lab (C5 narrow I/Q): the stream masks interrupts for its whole run.
++# CONFIG_ESP_INT_WDT is not set
++# CONFIG_ESP_TASK_WDT_EN is not set
+-- 
+2.43.0
+

@@ -1,0 +1,35 @@
+From 165883f43ebc4b45d38d819ff04b785c99e5b6dc Mon Sep 17 00:00:00 2001
+From: Zoltan Doczi <zoltan.doczi@gmail.com>
+Date: Mon, 21 Dec 2026 14:32:42 +0100
+Subject: [PATCH 12/22] C5 lab: REGS dumps the RF dump block registers
+
+---
+ main/families/c5_c6_c61/receiver.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/main/families/c5_c6_c61/receiver.c b/main/families/c5_c6_c61/receiver.c
+index 365a6a4..3b11b3f 100644
+--- a/main/families/c5_c6_c61/receiver.c
++++ b/main/families/c5_c6_c61/receiver.c
+@@ -408,6 +408,18 @@ static void handle_command(char *line) {
+     unsigned n;
+     unsigned rate __attribute__((unused)); /* only the diagnostic probes use it */
+     char extra;
++#if CONFIG_IDF_TARGET_ESP32C5
++    if (!strcmp(line, "REGS")) { /* lab: the RF dump block as the stock capture left it */
++        static const uint32_t a[] = {0x60095004u, 0x600a0800u, 0x600a20b4u, 0x600a9c04u};
++        char t[640];
++        int k = snprintf(t, sizeof t, "REGS");
++        for (unsigned i = 0; i < sizeof a / sizeof a[0]; i++) k += snprintf(t + k, sizeof t - k, " %08lx=%08lx", (unsigned long)a[i], (unsigned long)REG_READ(a[i]));
++        for (uint32_t r = 0x600a9000u; r <= 0x600a9040u; r += 4) k += snprintf(t + k, sizeof t - k, " %03lx=%08lx", (unsigned long)(r & 0xfffu), (unsigned long)REG_READ(r));
++        snprintf(t + k, sizeof t - k, "\n");
++        reply(t);
++        return;
++    }
++#endif
+     if (!strcmp(line, "CAPS")) {
+         reply(
+             "CAPS VERSION GPIO SPEC SPECN SPECCAPS SPECSTAT DCT UARTBAUD RXLIMITS GAIN HWAGC IQ8 SERIALLEASE"
+-- 
+2.43.0
+
