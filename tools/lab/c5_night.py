@@ -44,7 +44,7 @@ R = {"atten": a.atten, "gain": a.gain, "started": time.strftime("%Y-%m-%d %H:%M:
      "note": "conducted, HackRF nominal levels at the C5 input (2.4 GHz about right, 5 GHz reads high)"}
 LOG = open(os.path.join(out, "night.log"), "a", buffering=1)
 F0 = 2440.3e6
-EPPM = 0.0  # the C5's crystal error against the HackRF; the generator is offset by it (app ppm stays 0)
+EPPM = 11.2  # the C5's crystal error against the HackRF; the generator is offset by it (app ppm stays 0)
 
 
 def g(hz):
@@ -59,7 +59,7 @@ def lock(hz, dbm=-90):
     ph.cmd(cmd="tune", hz=hz); time.sleep(2.0)
     for _ in range(2):
         gen.cw(g(hz), dbm); time.sleep(1.6)
-        m = ph.measure(hz, bw=60e3, secs=2)
+        m = ph.measure(hz, bw=150e3, secs=2)
         if m["peak_snr_db"] < 15:
             log(f"lock {hz / 1e6:.1f}: weak ({m['peak_snr_db']:.1f} dB), error kept at {EPPM:+.3f} ppm"); break
         EPPM += m["offset_hz"] / hz * 1e6
