@@ -1,7 +1,7 @@
 From 99e4b821ceb095c2283e597fb9081d88967c11b4 Mon Sep 17 00:00:00 2001
 From: Zoltan Doczi <zoltan.doczi@gmail.com>
 Date: Thu, 17 Dec 2026 18:06:13 +0100
-Subject: [PATCH 04/19] C6 IQ: feed USB in the slack after each unit; report
+Subject: [PATCH 04/20] C6 IQ: feed USB in the slack after each unit; report
  mean work per unit
 
 ---
