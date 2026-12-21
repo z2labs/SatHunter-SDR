@@ -13,7 +13,8 @@ def cmd(c, w=2.0):
     return o.decode(errors="replace").strip()
 for c in ("SYNC 5", "VERSION?", "INFO", "CAPS", "RANGE?", "LIMITS?", f"FREQ {mhz}", "GAIN MANUAL 40"):
     print(f"{c:16s} -> {cmd(c)[:300]}")
-t0 = time.time(); p.write(b"CAP16 16380 6\n"); buf = b""; end = time.time() + 4
+code = sys.argv[3] if len(sys.argv) > 3 else "6"
+t0 = time.time(); p.write(f"CAP16 16380 {code}\n".encode()); buf = b""; end = time.time() + 4
 while time.time() < end:
     buf += p.read(65536)
     h = buf.find(b"DATA ")
