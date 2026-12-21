@@ -1,0 +1,67 @@
+From 45431e96a59248a5b535a6838ad87522549596ab Mon Sep 17 00:00:00 2001
+From: Zoltan Doczi <zoltan.doczi@gmail.com>
+Date: Mon, 21 Dec 2026 18:28:50 +0100
+Subject: [PATCH 24/24] C5 lab: more USB pumping, sentinels only where the next
+ turn ends
+
+---
+ main/families/c5_c6_c61/c5_iq.h | 29 ++++++++++++++++++++---------
+ 1 file changed, 20 insertions(+), 9 deletions(-)
+
+diff --git a/main/families/c5_c6_c61/c5_iq.h b/main/families/c5_c6_c61/c5_iq.h
+index a5013a3..f1c292a 100644
+--- a/main/families/c5_c6_c61/c5_iq.h
++++ b/main/families/c5_c6_c61/c5_iq.h
+@@ -39,7 +39,7 @@
+ #define C5_SENTINEL   0xA5C33C5Au
+ #define C5_PAYLOAD    1024u /* bytes: 512 samples of int8 I,Q */
+ #define C5_TXQ        8192u
+-#define C5_CHUNK      512u /* pairs between USB refills */
++#define C5_CHUNK      256u /* pairs between USB refills (~12 us of DSP) */
+ #define C5_CYC_PER_US 240u
+ 
+ typedef struct __attribute__((packed)) {
+@@ -136,13 +136,16 @@ static bool c5_push(const uint8_t *p, uint32_t n) {
+     return true;
+ }
+ static void c5_pump(void) {
+-    uint32_t n = c5s.qh - c5s.qt;
+-    if (!n) return;
+-    if (n > 64u) n = 64u;
+-    uint8_t b[64];
+-    for (uint32_t i = 0; i < n; i++) b[i] = c5s.q[(c5s.qt + i) & (C5_TXQ - 1u)];
+-    int w = ring_write(b, n);
+-    if (w > 0) c5s.qt += (uint32_t)w;
++    for (unsigned k = 0; k < 2; k++) { /* up to two packets if the FIFO keeps taking them */
++        uint32_t n = c5s.qh - c5s.qt;
++        if (!n) return;
++        if (n > 64u) n = 64u;
++        uint8_t b[64];
++        for (uint32_t i = 0; i < n; i++) b[i] = c5s.q[(c5s.qt + i) & (C5_TXQ - 1u)];
++        int w = ring_write(b, n);
++        if (w <= 0) return;
++        c5s.qt += (uint32_t)w;
++    }
+ }
+ static void c5_flush(void) {
+     if (!c5s.fill) return;
+@@ -320,7 +323,15 @@ static void c5_ring_run(unsigned div, unsigned units, unsigned ms, bool dsp, c5_
+         }
+         r->pairs += seg;
+         r->units++;
+-        c5_fill(bank); /* ready for its next turn */
++        /* ready for its next turn, which starts about one unit after e: only the stretch where it
++         * can end needs sentinels (SWAP refills the whole bank, so it also checks the rest) */
++        if (dsp) {
++            /* two turns of about one unit each bring it back to about e (one unit = half the ring) */
++            const uint32_t from = (e - 64u) & C5_MASK;
++            for (uint32_t i = 0; i < 4096u; i++) bank[(from + i) & C5_MASK] = C5_SENTINEL;
++        } else {
++            c5_fill(bank);
++        }
+         cur ^= 1u;
+         s = e;
+         /* stop conditions */
+-- 
+2.43.0
+

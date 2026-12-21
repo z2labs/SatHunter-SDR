@@ -1,7 +1,7 @@
 From 35ed1b8dcd5f0e3075e966b1a419528ac5a4bcf8 Mon Sep 17 00:00:00 2001
 From: Zoltan Doczi <zoltan.doczi@gmail.com>
 Date: Thu, 17 Dec 2026 18:00:45 +0100
-Subject: [PATCH 03/23] C6 IQ: no per-word mask in stage 1 (gain bits land
+Subject: [PATCH 03/24] C6 IQ: no per-word mask in stage 1 (gain bits land
  above the Q sum)
 
 ---
