@@ -500,7 +500,11 @@ impl EspSource {
     /// A board that `probe` has identified
     pub fn with_profile(id: UsbId, profile: EspProfile) -> Self {
         let rate = profile.rates()[0];
-        let gain = if profile.iq_nco {
+        // C5 (4 MS/s NCO path): below ~70 the C5's own ADC noise sets the floor (measured
+        // 2026-12-21: C/N0 33/42/44/45 dB-Hz at gain 50/60/70/80 for the same tone)
+        let gain = if profile.iq_nco && profile.nco_fs < 8e6 {
+            72
+        } else if profile.iq_nco {
             50
         } else if profile.stream {
             60
