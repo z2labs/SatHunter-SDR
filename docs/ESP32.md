@@ -8,8 +8,8 @@ covers the whole family; what the app can do depends on the chip.
 |---|---|---|---|---|
 | ESP32-S3 | ESP-SDR `esp32s3` | native USB (Serial/JTAG) | **full receiver**: continuous I/Q at 250 / 125 / 62.5 kS/s, audio, decoders, recording | 2204–2804 MHz |
 | ESP32-S31 | ESP-SDR `esp32s31-stream` | **high-speed USB** (USB-A on the Function-CoreBoard) | **full receiver**: continuous I/Q at 4 / 8 / 16 / 20 MS/s, decimation 1/2/4/8 in the app | about 2150–2850 MHz |
-| ESP32-C5 | ESP-SDR `esp32c5` | native USB (Serial/JTAG) | spectrum and waterfall, 4–80 MHz wide, **also at 5 GHz** | about 2.2–2.65 GHz and 5.18–5.8 GHz |
-| ESP32-C6 | ESP-SDR `esp32c6` | native USB (Serial/JTAG) | spectrum and waterfall, 16 / 40 / 80 MHz wide | about 1.95–2.85 GHz |
+| ESP32-C5 | ESP-SDR `esp32c5` | native USB (Serial/JTAG) | spectrum and waterfall, 4–80 MHz wide, **also at 5 GHz** (no gap-free stream: [below](#esp32-c5-no-gap-free-stream)) | about 2.2–2.65 GHz and 5.18–5.8 GHz |
+| ESP32-C6 | ESP-SDR `esp32c6` + SatHunter patches (experimental) | native USB (Serial/JTAG) | **narrow I/Q**: continuous 250 / 125 / 62.5 kS/s, demodulation and decoders; old firmware: spectrum and waterfall | about 1.95–2.85 GHz |
 | C61, C3, S2, H2, S31 (ordinary firmware) | ESP-SDR for the chip | native USB | spectrum and waterfall | around 2.4 GHz (table in ESP-SDR `docs/rx-controls.md`) |
 
 The app asks the board what it is (`INFO`, `CAPS`, `RANGE?`, `LIMITS?`) when it is plugged in, and
@@ -18,7 +18,7 @@ shows the chip and firmware in Settings → Receiver.
 **Spectrum only** means: the firmware of these chips sends separate snapshots of up to 16380
 samples (`CAP16`) with gaps between them. They are fine for looking at a band (Wi-Fi, Bluetooth,
 5 GHz, a satellite's S-band beacon), but they can't be demodulated, decoded or recorded, so audio
-stays silent. The S3 and the S31 stream without gaps.
+stays silent. The S3, the S31 and the C6 with the app's firmware stream without gaps.
 
 The receive range is where the chip's PLL actually locks (ESP-SDR `docs/rx-controls.md`, measured
 reception range); outside it the board accepts the frequency but receives nothing useful. The gain
@@ -89,3 +89,36 @@ at 4 and 8 MS/s strong signals up to 6.5 MHz away fold into the band.
   `ESR2` packets). Source: `core/crates/sh-sources/src/esp_s31.rs`.
 - On the desktop, [esp-sdr-bridge](https://github.com/z2labs/esp-sdr-bridge) serves an S3 to
   SDR++, SDR# and GNU Radio (SpyServer / rtl_tcp); SoapyESPSDR does the same for the S31.
+
+## ESP32-C5: no gap-free stream
+
+Measured on 2026-12-21 with an ESP32-C5 DevKit (chip v1.0, 48 MHz crystal) on a PC, a HackRF through
+60 dB of attenuators as the source, and lab firmware (`firmware/lab/c5-continuous-capture/`).
+Result: the C5 cannot stream continuous I/Q the way the C6 does, so it stays a spectrum and
+waterfall receiver in the app.
+
+What works:
+
+- The RF dump block is the C61's: same registers (`0x600a9004` control, `0x600a9008` write index and
+  rate, `0x600a9018` packing `0x016da658`), the same word layout as the C6 (I in bits 0–9, Q in
+  10–19), and the rate is 80 MHz divided by 1, 2, 4, 8, 10 or 20 (80…4 MS/s).
+- A circular dump runs: the write index advances at exactly the set rate (4.000, 8.000, 10.00 and
+  80.00 MS/s measured).
+- Snapshots (`CAP16`) see a HackRF tone where it belongs, mirrored like the other chips.
+
+Why there is no continuous stream:
+
+1. **One RF bank only.** SRAM ownership works in 128 KiB banks (bit 9 of `0x60095004` = the bank at
+   `0x40820000`; the dump writes its first 64 KiB). The C6 alternates two banks; on the C5 the next
+   bank (`0x40840000`, bit 10) holds live RAM: the board resets at once when the RF gets it, and
+   reserving it as well stops the firmware from booting (72 KB of heap are free with one bank).
+2. **The CPU can't see the RF's writes while the RF owns the bank.** Words read during the dump are
+   the bank's old contents (4 to 115 of 4096 matched the final data).
+3. **Taking the bank back stops the RF.** With the bank handed to the CPU for a copy and back, the
+   words written meanwhile are lost (411 holes for a 103 µs copy at 4 MS/s). A copy costs about
+   6 CPU cycles per word, so at least about 10 % of the samples are lost however the work is split.
+
+A stream with regular gaps (about 90 % of the time) would be possible but was not built: fine for a
+waterfall or CW, poor for 9600 bd FSK and audio. Also seen: this C5 reads about 178 kHz high at
+2440 MHz (about 73 ppm, the C6 boards about 20 ppm), so set the PPM correction accordingly.
+
