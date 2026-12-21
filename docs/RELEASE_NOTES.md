@@ -9,10 +9,12 @@ with the same Z2Labs key and installs over the previous one.
 
 ## New in beta 15
 
-- **ESP32 receivers** (ESPARGOS esp-sdr firmware): ESP32-S3 (continuous I/Q, the full receiver), ESP32-C5 and
-  ESP32-C6 (Wi-Fi bands, 2.4 GHz and on the C5 also 5 GHz), and the ESP32-S31 with its own USB streaming
-  firmware. The board is identified on connect; the tuning range and the satellite list follow it (S band for
-  the ESP boards, so 70 cm satellites are hidden there).
+- **ESP32 receivers** (ESPARGOS esp-sdr firmware): ESP32-S3 (continuous I/Q, the full receiver), ESP32-C6
+  (2.4 GHz) and the ESP32-S31 with its own USB streaming firmware. The board is identified on connect; the
+  tuning range and the satellite list follow it (S band for the ESP boards, so 70 cm satellites are hidden there).
+- **ESP32-C5 (experimental, spectrum only)**: recognised, firmware installed from the app, 2.4 and 5 GHz
+  spectrum and waterfall in snapshot mode; no demodulation yet and not tested on a real board. Narrow I/Q as on
+  the C6 is planned.
 - **Firmware from the app**: the app carries the ESP-SDR firmware and offers to install or update it when a
   board with old or no firmware is plugged in (Settings, ESP-SDR firmware). No computer needed.
 - **ESP32-C6 narrow I/Q (experimental firmware)**: a gap-free 250 kS/s stream around the tuned frequency, so
