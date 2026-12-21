@@ -3,12 +3,13 @@
 import json, socket, serial, struct, sys, time, zlib
 import numpy as np
 port = sys.argv[1] if len(sys.argv) > 1 else "COM6"
-LO, NCO, OFF = 2440, 100000, 20000
+LO = int(sys.argv[2]) if len(sys.argv) > 2 else 2440
+NCO, OFF = 100000, 20000
 s = socket.create_connection(("127.0.0.1", 5125), timeout=10); sf = s.makefile("rw")
 def gen(**m):
     sf.write(json.dumps(m) + "\n"); sf.flush(); return json.loads(sf.readline())
 HLO = LO * 1e6 - 700e3
-gen(cmd="lo", hz=HLO); gen(cmd="gain", vga=40, amp=False); gen(cmd="cw", offset=LO * 1e6 + NCO + OFF - HLO, scale=0.5)
+gen(cmd="lo", hz=HLO); gen(cmd="gain", vga=int(sys.argv[3]) if len(sys.argv) > 3 else 40, amp=False); gen(cmd="cw", offset=LO * 1e6 + NCO + OFF - HLO, scale=0.5)
 p = serial.Serial(port, 115200, timeout=0.05, write_timeout=2)
 p.dtr = False; p.rts = True; time.sleep(0.1); p.rts = False; time.sleep(2.5); p.reset_input_buffer()
 def cmd(c, w=1.0, until=b"\n"):
