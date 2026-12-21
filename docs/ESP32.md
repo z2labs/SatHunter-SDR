@@ -134,3 +134,39 @@ The stream (`IQNCO <Hz>`, `IQS <ms> <dec> 8 5`, IQS1 frames as on the C6):
 
 The stock snapshot path (`CAP16`) is separate and unchanged; at code 5 its frequency axis does not
 match 4 MS/s (a tone moves 1.67 kHz per kHz), to be looked at upstream.
+
+### C5 on a phone (2026-12-21, over the air)
+
+Xiaomi phone running the app with the bundled firmware (installed by the app), HackRF at
+2440.3 MHz over the air, levels nominal (relative only). The app compensates the C5's crystal
+error (+26 kHz, +10.7 ppm on this board).
+
+- Gain: the C5 needs about 70 or more. For the same tone, C/N0 was 33 / 42 / 44 / 45 dB-Hz
+  at gain 50 / 60 / 70 / 80; below 70 the C5's own noise after the LNA sets the floor. The app
+  now starts the C5 at 72 (the C6 stays at 50).
+- Sweep at gain 75 (`tools/lab/c6_sens.py`):
+
+| Level (nominal) | C/N0 | CW (15 wpm) | 9600 G3RUH frames |
+|---|---|---|---|
+| -25 dBm | 75.0 dB-Hz | ok | 99 % |
+| -30 dBm | 70.2 dB-Hz | ok | 91 % |
+| -35 dBm | 64.4 dB-Hz | ok | 60 % |
+| -40 dBm | 58.6 dB-Hz | ok | 31 % |
+| -45 dBm | 53.9 dB-Hz | ok | 86 % (outlier) |
+| -50 dBm | 52.7 dB-Hz | ok | 21 % |
+| -55 dBm | 47.9 dB-Hz | ok | 0 |
+| -60 dBm | 43.4 dB-Hz | ok | 0 |
+| -65 dBm | 38.1 dB-Hz | one letter wrong | 0 |
+| -70 dBm | 33.8 dB-Hz | garbled | 0 |
+
+  The CW threshold is about 38 dB-Hz, a little better than the C6 (44 dB-Hz). The 9k6 threshold
+  is about 5 dB worse than the C6's (98 % at 67 dB-Hz, 67 % at 59 dB-Hz). The -45 dBm outlier shows
+  that the interference changes over time. No samples were dropped; the residual tone offset
+  stayed within 150 Hz.
+- Interference (`tools/lab/esp_burst.py`, generator silent, 3 s per frequency, 1 ms slices):
+  - 2412 MHz: Wi-Fi bursts, 17 per second, median 4 ms, 13 dB over the floor, flat across the
+    passband.
+  - 2484 MHz: 10 short bursts per second.
+  - 2440, 2462 and 2500 MHz: clean.
+  - No steady carrier of the board's own in any passband, so the Wi-Fi comes in from outside:
+    the home Wi-Fi and the phone's own link.
