@@ -1096,6 +1096,18 @@ mod tests {
         assert_eq!(c5.gain_max, 63);
         assert_eq!(c5.rates()[0], 4e6); // narrowest span first
         assert_eq!(c5.name(), "ESP-SDR (ESP32-C5)");
+        // a real C5 (DevKit, 2026-12-21, firmware 3ab3b65): snapshots, 2.4 and 5 GHz
+        let c5 = EspProfile::from_replies(
+            "C5SDR 6 burst 16380",
+            "CAPS VERSION GPIO SPEC SPECN SPECCAPS SPECSTAT DCT UARTBAUD RXLIMITS GAIN HWAGC IQ8 SERIALLEASE TUNEEXT LPF LPF12 ALPF DUALSERIAL",
+            Some("RANGE 100 6000 1"),
+            Some(r#"LIMITS {"gain":[0,79,1],"bandwidth":[11,48,1,0],"rates":[80000000,40000000,20000000,10000000,8000000,4000000],"bits":[8,10]}"#),
+        )
+        .unwrap();
+        assert!(!c5.stream && !c5.iq_nco);
+        assert_eq!((c5.min_hz, c5.max_hz, c5.gain_max), (2150e6, 6000e6, 79));
+        assert_eq!(c5.rates(), vec![4e6, 8e6, 10e6, 20e6, 40e6, 80e6]);
+        assert!(c5.rates().iter().all(|&r| rate_code(r).is_some()));
         let s3 = EspProfile::from_replies("S3SDR 6 burst 16380", "CAPS IQS IQTUNE VERSION", Some("RANGE 100 6000 1"), None).unwrap();
         assert!(s3.stream && s3.iq_tune);
         assert_eq!((s3.min_hz, s3.max_hz), (FMIN, FMAX));
