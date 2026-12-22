@@ -181,7 +181,7 @@ Runs:
   - Image more than 45 dB down.
   - Aliases are only 18-30 dB down (CIC3), so trust only +-60 kHz when strong neighbours are present.
   - 125 kS/s: flat to +-30 kHz.
-  - 62.5 kS/s (not shown) had a frequency-axis error, since fixed.
+  - 62.5 kS/s (not shown): the overnight pass was invalid because the stream re-centred during it. A re-check on 2026-12-22 (`tools/lab/esp_rate_check.py`) found the frequency axis right at 250, 125 and 62.5 kS/s: every tone landed at the same place to within 50 Hz.
 - **Crystal:** +{min(ppms):.2f} to +{max(ppms):.2f} ppm against the HackRF over the soak, no trend.
 - **Soak:** 7 h, 0 dropped samples, floor and SNR within about 1 dB.
 

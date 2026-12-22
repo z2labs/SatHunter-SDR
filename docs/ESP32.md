@@ -176,7 +176,7 @@ error (+26 kHz, +10.7 ppm on this board).
 Setup and level reference:
 - Chain: HackRF One (home unit) -> 2 x 30 dB -> C5 u.FL. The C5 is on the phone with the app and the lab link.
 - Levels are at the C5 input, from the HackRF's nominal output (P0 -48 dBm). At 2.4 GHz this is about right (+-3 dB). At 5 GHz the HackRF puts out less, so 5 GHz results look worse than the C5 is.
-- Raw data on the ProBook in `measurements/2026-12-21_2108_c5-night` (range, spurs, Wi-Fi) and `2026-12-21_2311_c5-night` (the rest). Script: `tools/lab/c5_night.py`.
+- Report, charts and raw data: `measurements/2026-12-22_c5-conducted-overnight/`. Script: `tools/lab/c5_night.py`.
 
 **Crystal:**
 - The C5 reads +10.6 to +11.6 ppm high against the HackRF (whose own error is -0.8 ppm against the BB60C).
@@ -243,7 +243,7 @@ Setup and level reference:
 | -185 kHz | +65 kHz | 30 dB |
 
   With strong neighbours, trust only the inner +-60 kHz.
-- 62.5 kS/s has a frequency-axis error: every tone sits +260 Hz off, plus 0.65 % of its offset. It is not used until this is fixed.
+- 62.5 kS/s: the overnight pass showed tones +260 Hz off plus 0.65 % of their offset, but that was the measurement, not the receiver: the stream re-centred during it. A re-check on 2026-12-22 (`tools/lab/esp_rate_check.py`) put tones within 50 Hz of each other at 250, 125 and 62.5 kS/s.
 
 **Spurs:** only weak ones, 10-12 dB over the median, near +50 kHz at 2500, 5500 and 5800 MHz.
 
