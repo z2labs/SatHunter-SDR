@@ -63,7 +63,14 @@ android {
     }
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // R8: shrink and obfuscate the Kotlin/Java side (Play's DEX optimization check). The DSP
+            // is the Rust library and is not touched; the JNI entry points stay (proguard-rules.pro).
+            // The bundle carries the R8 mapping and the native symbol tables, so Play can
+            // deobfuscate and symbolicate crash reports.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            ndk { debugSymbolLevel = "SYMBOL_TABLE" }
             signingConfig = signingConfigs.getByName(if (releaseKs != null) "release" else "debug")
         }
     }
