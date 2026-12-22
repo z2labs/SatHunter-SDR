@@ -20,9 +20,10 @@ for rate in rates:
     ph.cmd(cmd="rate", hz=rate); ph.cmd(cmd="tune", hz=F); time.sleep(3)
     st = ph.status()
     print(f"rate {rate:.0f}: center {st.get('center_hz')} spectrum {st.get('spectrum_center_hz')} {st.get('spectrum_rate')}", flush=True)
-    for frac in (-0.3, -0.15, 0, 0.15, 0.3):
-        off = round(frac * rate); hz = F + off
+    c = st.get("spectrum_center_hz") or st.get("center_hz")
+    for frac in (-0.4, -0.3, -0.15, 0.05, 0.15, 0.3, 0.4):
+        off = round(frac * rate); hz = c + off
         gen.cw(hz * (1 - E * 1e-6), -90); time.sleep(2)
         m = ph.measure(hz, bw=rate / 20, secs=2)
-        print(f"  off {off:+7d} Hz: seen {m['offset_hz']:+8.1f} Hz from it, SNR {m['peak_snr_db']:.1f}, centre {m['center_hz']}", flush=True)
+        print(f"  centre {off:+7d} Hz: seen {m['offset_hz']:+8.1f} Hz from it, SNR {m['peak_snr_db']:.1f}, centre {m['center_hz']}", flush=True)
 gen.off(); ph.cmd(cmd="rate", hz=250000.0)
