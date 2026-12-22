@@ -120,6 +120,9 @@ jobs:
             echo "::error title=Signing::release_tag set but the ANDROID_KEYSTORE_B64 secret is missing"
             exit 1
           fi
+          # The NDK the core was built with: AGP strips the native libraries for the APK and puts
+          # their symbol tables into the Play bundle (Play: native debug symbols)
+          export ANDROID_NDK_VERSION="$(basename "$ANDROID_NDK_LATEST_HOME")"
           chmod +x gradlew
           # fetch the Gradle distribution first, with retries (GitHub release assets were flaky)
           for i in 1 2 3 4 5; do ./gradlew --no-daemon --version >/dev/null 2>&1 && break; echo "Gradle download failed, retry $i"; sleep 30; done

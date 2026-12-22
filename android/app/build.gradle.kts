@@ -13,6 +13,8 @@ val gitRev: String = providers.exec { commandLine("git", "rev-parse", "--short=7
 android {
     namespace = "io.z2labs.sathunter"
     compileSdk = 36
+    // CI passes the NDK the Rust core was built with (strip + native symbol tables for Play)
+    System.getenv("ANDROID_NDK_VERSION")?.takeIf { it.isNotBlank() }?.let { ndkVersion = it }
     defaultConfig {
         applicationId = "io.z2labs.sathunter"
         minSdk = 26
