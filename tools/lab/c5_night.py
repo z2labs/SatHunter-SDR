@@ -32,6 +32,7 @@ ap.add_argument("--atten", type=float, default=60.0)
 ap.add_argument("--until", default="07:00", help="local time the soak stops")
 ap.add_argument("--parts", default="ppm,gain,linearity,range,passband,spurs,wifi,sens,soak")
 ap.add_argument("--gain", type=float, default=72)
+ap.add_argument("--ppm0", type=float, default=11.2, help="starting guess of the board's crystal error")
 a = ap.parse_args()
 
 out = os.path.join(os.path.expanduser("~"), "measurements", time.strftime("%Y-%m-%d_%H%M") + "_c5-night")
@@ -39,16 +40,45 @@ os.makedirs(out, exist_ok=True)
 # HackRF #1's reference error from its BB60C calibration, nominal output level (no cal above 438 MHz)
 cal = os.path.join(out, "hackrf_cal_nominal.json")
 json.dump({"method": "nominal P0 -48 dBm (no calibration at 2.4/5.8 GHz)", "p0": {}, "ppm": -0.8}, open(cal, "w"))
-ph = Phone(a.phone, a.pin); gen = HackRfGen(a.atten, cal=cal)
+ph = Phone(a.phone, a.pin); a_atten = a.atten; gen = HackRfGen(a.atten, cal=cal)
 R = {"atten": a.atten, "gain": a.gain, "started": time.strftime("%Y-%m-%d %H:%M:%S"),
      "note": "conducted, HackRF nominal levels at the C5 input (2.4 GHz about right, 5 GHz reads high)"}
 LOG = open(os.path.join(out, "night.log"), "a", buffering=1)
 F0 = 2440.3e6
-EPPM = 11.2  # the C5's crystal error against the HackRF; the generator is offset by it (app ppm stays 0)
+EPPM = a.ppm0  # the C5's crystal error against the HackRF; the generator is offset by it (app ppm stays 0)
 
 
 def g(hz):
     return hz * (1 - EPPM * 1e-6)
+
+
+def gen_alive():
+    """The HackRF server can stop transmitting (written_s frozen, underruns rising: 2026-12-21
+    23:02 and 2026-12-22 22:31). Check it and restart the server (Windows scheduled task
+    HackRFServer) if it is stuck."""
+    global gen
+    try:
+        a = gen._cmd(cmd="status")["written_s"]; time.sleep(1.2); b = gen._cmd(cmd="status")["written_s"]
+        if b > a:
+            return True
+    except BaseException as e:
+        log(f"HackRF server status failed: {e!r}")
+    log("HackRF server stuck: restarting it")
+    R.setdefault("hackrf_restarts", []).append(time.strftime("%H:%M:%S"))
+    try:
+        gen._cmd(cmd="quit")
+    except BaseException:
+        pass
+    try:
+        gen.close()
+    except BaseException:
+        pass
+    time.sleep(4)
+    import subprocess
+    subprocess.run(["schtasks", "/run", "/tn", "HackRFServer"], capture_output=True)
+    time.sleep(14)
+    gen = HackRfGen(a_atten, cal=cal)
+    return False
 
 
 def lock(hz, dbm=-90):
@@ -56,13 +86,18 @@ def lock(hz, dbm=-90):
     drifts (warm-up) and differs a little per band (2.4 GHz +11.2 ppm, 5 GHz about +12.5 ppm on
     2026-12-21), more than a 2 kHz measurement window allows."""
     global EPPM
+    gen_alive()
     ph.cmd(cmd="tune", hz=hz); time.sleep(2.0)
     for _ in range(2):
         gen.cw(g(hz), dbm); time.sleep(1.6)
         m = ph.measure(hz, bw=150e3, secs=2)
         if m["peak_snr_db"] < 15:
             log(f"lock {hz / 1e6:.1f}: weak ({m['peak_snr_db']:.1f} dB), error kept at {EPPM:+.3f} ppm"); break
-        EPPM += m["offset_hz"] / hz * 1e6
+        new = EPPM + m["offset_hz"] / hz * 1e6
+        if abs(new - EPPM) > 2.5 and R.get("locks"):
+            # more than 2.5 ppm in one step: a spur, not our tone (2026-12-22 22:31, generator dead)
+            log(f"lock {hz / 1e6:.1f}: jump to {new:+.3f} ppm rejected (spur?)"); break
+        EPPM = new
     R.setdefault("locks", []).append({"t": time.strftime("%H:%M:%S"), "mhz": hz / 1e6, "ppm": round(EPPM, 3)})
     log(f"lock {hz / 1e6:.1f} MHz: C5 error {EPPM:+.3f} ppm")
 
