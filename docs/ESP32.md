@@ -263,3 +263,28 @@ Setup and level reference:
 - No dropped samples, no stream restarts.
 - Floor -49.5 +- 0.7 dBFS/bin. SNR of a -110 dBm tone 27.5 +- 0.8 dB.
 - Before the run, at 23:02, the HackRF stopped transmitting while a USB hub was being replugged, and the phone's spectrum froze once (the ESP was reset by hand). Nothing like that happened overnight.
+
+### Compared with ESPsoup and C5VRX (2026-12-22)
+
+[ESPsoup](https://github.com/pit711/ESPsoup) is a C5 scanner app. Its firmware, [espsoup-firmware](https://github.com/pit711/espsoup-firmware), is a GPL-3.0-or-later fork of esp-sdr and is documented in `docs/espsoup-c5.md`. [C5VRX](https://github.com/konradit/C5VRX) is an analog FPV receiver on the C5. Both work on the C5's RF dump.
+
+**Gap-free capture.**
+- ESPsoup's continuous engine copies one bank-1 dump after another and gets 91-96 % of the samples at 4 MS/s.
+- Its gap-free path takes the modem diagnostic bus through the GPIO matrix into PARLIO RX. That path is 40 MS/s but only 4+4 bit, and it is CPU-bound above about 50 kS/s output.
+- Both projects found that the bank the modem owns cannot be read live. ESPsoup concludes that a ping-pong ring on the dump bank is impossible, because ownership is per 128 KiB bank.
+- Our ring alternates between halves of two different banks (bank 1 upper, bank 2 lower). That respects the per-bank ownership and gives 100 % of the 10-bit samples, which neither project has. The proof is in the sections above: sentinel hole count 0, 7 h with no dropped samples, continuous 9k6 decode.
+
+**What we can take over:**
+- **Anti-aliasing.** Below 80 MS/s the dump just drops samples, with no anti-alias filter. Everything in the 40-55 MHz analog passband folds into a 4 MS/s stream, Wi-Fi 10-20 MHz away included.
+  - The firmware's `BANDWIDTH` command (narrow analog filter) attenuates signals 8/10/20 MHz away by about 13-19/18-28/29 dB.
+  - Our stream does not set it yet. It is the most likely reason for the Wi-Fi bursts seen with no antenna and for the weak alias rejection. Next to try: `BANDWIDTH` narrowest before `IQS`.
+- **Hardware DC calibration.** ESPsoup's `dc_cal.h` is a port of the S31 `receiver_dc_calibrate()` to the C5 PBUS DC DACs. It lowers the DC by 9-18 dB at 2.4 GHz and 27-47 dB at 5 GHz in 50-100 ms. Our DC leftover is +12-14 dB over the floor.
+- **Tuning above 5.7 GHz.** ESPsoup's `TUNEM 2/4` path (`esp_wifi_set_channel` + `phy_change_channel`) gives 1.5-20 dB more at 5.7-5.99 GHz, depending on the board.
+- **Register `0x600a20b4`.** Every access stalls the bus for about 0.8 ms; it only needs checking once per boot.
+- **Gap accounting.** The CPU cycle counter runs on the same crystal as the dump.
+- **App side.**
+  - Fixed manual gain for packets: the hardware AGC changes the gain inside packets.
+  - Crystal calibration from LTE cells in band 7/38/40/41.
+  - A per-board spur mask.
+  - A hint to switch the phone to airplane mode while measuring, which matches the Wi-Fi bursts we saw.
+- **Tuning range.** ESPsoup reports 2130-2730 and 4790-5990 MHz, as measured here.
