@@ -14,7 +14,7 @@ import android.util.Log
 /**
  * USB SDRs (RTL-SDR, ESP32 ESP-SDR, ESP32-S31 stream): asks for permission, opens the device and hands the
  * file descriptor to the Rust core, which drives it with nusb. Plug-and-play: plugging in
- * switches to the SDR, unplugging goes back to the demo source.
+ * switches to the SDR, unplugging stops the receiver (no switch to the demo source).
  */
 class UsbSdrs(private val context: Context, private val engine: Engine) {
     private val um = context.getSystemService(Context.USB_SERVICE) as UsbManager

@@ -781,10 +781,9 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
             }
             if gone.iter().any(|g| g.kind == cur) {
                 i.note(format!("USB: {cur} unplugged"));
+                // Stop and stay quiet: no switch to the demo source (2026-12-22: unplugging the
+                // ESP after leaving the app started the demo's audio in the background)
                 stop(i);
-                if lock(&i.cfg).demo_when_no_device {
-                    switch_source(i, "demo")?;
-                }
             }
             Ok(json!({}))
         }
