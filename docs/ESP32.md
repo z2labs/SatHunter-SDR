@@ -4,6 +4,8 @@ SatHunterSDR uses the receiver of an ordinary ESP32 board through the
 [ESP-SDR firmware](https://github.com/ESPARGOS/esp-sdr) (ESPARGOS project, GPL-3.0). One protocol
 covers the whole family; what the app can do depends on the chip.
 
+See also [ESP32-BANDS.md](ESP32-BANDS.md): where every ESP32 receives, bands and repositories.
+
 | Chip | Firmware | USB port | In the app | Frequencies |
 |---|---|---|---|---|
 | ESP32-S3 | ESP-SDR `esp32s3` | native USB (Serial/JTAG) | **full receiver**: continuous I/Q at 250 / 125 / 62.5 kS/s, audio, decoders, recording | 2204–2804 MHz |
