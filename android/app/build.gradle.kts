@@ -13,6 +13,8 @@ val gitRev: String = providers.exec { commandLine("git", "rev-parse", "--short=7
 android {
     namespace = "io.z2labs.sathunter"
     compileSdk = 36
+    // CI passes the NDK the Rust core was built with (strip + native symbol tables for Play)
+    System.getenv("ANDROID_NDK_VERSION")?.takeIf { it.isNotBlank() }?.let { ndkVersion = it }
     defaultConfig {
         applicationId = "io.z2labs.sathunter"
         minSdk = 26
@@ -63,7 +65,14 @@ android {
     }
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // R8: shrink and obfuscate the Kotlin/Java side (Play's DEX optimization check). The DSP
+            // is the Rust library and is not touched; the JNI entry points stay (proguard-rules.pro).
+            // The bundle carries the R8 mapping and the native symbol tables, so Play can
+            // deobfuscate and symbolicate crash reports.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            ndk { debugSymbolLevel = "SYMBOL_TABLE" }
             signingConfig = signingConfigs.getByName(if (releaseKs != null) "release" else "debug")
         }
     }

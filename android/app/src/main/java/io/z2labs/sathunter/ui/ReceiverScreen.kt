@@ -511,6 +511,7 @@ private fun TopBar(
             Column(Modifier.weight(1f).padding(start = 4.dp)) {
                 LevelLine(st)
                 val base = when {
+                    st.esp.unstable -> "The ESP32 keeps reconnecting: check its power (hub, cable). Waiting until it stays"
                     !st.running && st.devices.isEmpty() && st.source != "demo" -> "No SDR connected: plug one in, or pick Demo in Settings"
                     st.sourceStatus.isNotEmpty() -> "${st.sourceName} · ${st.sourceStatus}"
                     else -> st.sourceName
