@@ -145,11 +145,11 @@ class MainActivity : ComponentActivity() {
             if (r.values.any { it }) gps.start()
         }
 
-        // Start right away: a permitted USB SDR switches over by itself, otherwise the demo source
+        // A permitted USB SDR switches over by itself. Without one the app stays stopped and quiet;
+        // the demo source runs only when picked in Settings
         LaunchedEffect(Unit) {
-            val sdrReady = usb.scan()
+            usb.scan()
             usb.handleIntent(intent)
-            if (!sdrReady) engine.source("demo")
             if (st.followGps && !hasLocation()) {
                 askLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
             }

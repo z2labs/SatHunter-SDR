@@ -235,6 +235,8 @@ enum Cmd {
     LabStart { port: Option<u16> },
     /// Fixed lab PIN (4-8 digits), empty = random each time
     LabPin { pin: String },
+    /// The device's offset from UTC in minutes (local time in the lab log)
+    UtcOffset { minutes: i32 },
     LabStop,
     /// APRS / AX.25 decoder (AFSK 1200 on the FM audio) on / off (remembered)
     Aprs { on: bool },
@@ -626,6 +628,10 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
             }
         }
         Cmd::LabStart { port } => lab::start(i, port),
+        Cmd::UtcOffset { minutes } => {
+            lab::UTC_OFFSET_S.store(minutes.clamp(-14 * 60, 14 * 60) as i64 * 60, std::sync::atomic::Ordering::Relaxed);
+            Ok(json!({}))
+        }
         Cmd::LabPin { pin } => {
             let pin = pin.trim().to_string();
             if !pin.is_empty() && !lab::valid_pin(&pin) {
@@ -775,10 +781,9 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
             }
             if gone.iter().any(|g| g.kind == cur) {
                 i.note(format!("USB: {cur} unplugged"));
+                // Stop and stay quiet: no switch to the demo source (2026-12-22: unplugging the
+                // ESP after leaving the app started the demo's audio in the background)
                 stop(i);
-                if lock(&i.cfg).demo_when_no_device {
-                    switch_source(i, "demo")?;
-                }
             }
             Ok(json!({}))
         }

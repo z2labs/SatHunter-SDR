@@ -28,7 +28,7 @@ pub struct Config {
     pub auto_demod: bool,
     pub selected: Option<u64>,
     pub selected_tx: Option<String>,
-    /// Start in the demo source when no SDR is plugged in
+    /// Kept for old config files; the demo source no longer starts by itself
     pub demo_when_no_device: bool,
     /// Switch to an SDR when one is plugged in
     pub usb_autostart: bool,
@@ -83,7 +83,7 @@ impl Default for Config {
             auto_demod: true,
             selected: None,
             selected_tx: None,
-            demo_when_no_device: true,
+            demo_when_no_device: false,
             usb_autostart: true,
             center_tuning: false,
             bias_tee: false,

@@ -1,0 +1,42 @@
+From 7bfa5fc8ad44919916d17f10c6cbdfbccb73c2bb Mon Sep 17 00:00:00 2001
+From: Zoltan Doczi <zoltan.doczi@gmail.com>
+Date: Mon, 21 Dec 2026 18:40:37 +0100
+Subject: [PATCH 25/25] C5 lab: DSP loop and USB pump in IRAM
+
+---
+ main/families/c5_c6_c61/c5_iq.h | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/main/families/c5_c6_c61/c5_iq.h b/main/families/c5_c6_c61/c5_iq.h
+index f1c292a..3159457 100644
+--- a/main/families/c5_c6_c61/c5_iq.h
++++ b/main/families/c5_c6_c61/c5_iq.h
+@@ -20,6 +20,7 @@
+ #pragma once
+ #include <math.h>
+ #include <string.h>
++#include "esp_attr.h"
+ #include "esp_cpu.h"
+ #include "esp_heap_caps.h"
+ #include "esp_rom_crc.h"
+@@ -135,7 +136,7 @@ static bool c5_push(const uint8_t *p, uint32_t n) {
+     c5s.qh += n;
+     return true;
+ }
+-static void c5_pump(void) {
++static IRAM_ATTR void c5_pump(void) {
+     for (unsigned k = 0; k < 2; k++) { /* up to two packets if the FIFO keeps taking them */
+         uint32_t n = c5s.qh - c5s.qt;
+         if (!n) return;
+@@ -179,7 +180,7 @@ static inline int8_t c5_sat(int32_t v) {
+ 
+ /* DSP over n pairs of one bank from index at (no wrap inside): LO leakage removal, NCO
+  * e^{+j w n} (the dump is mirrored, the host conjugates, as on the C6), CIC3 / dec. */
+-static void c5_block(const volatile uint32_t *bank, uint32_t at, uint32_t n, int64_t *sum_i, int64_t *sum_q) {
++static IRAM_ATTR void c5_block(const volatile uint32_t *bank, uint32_t at, uint32_t n, int64_t *sum_i, int64_t *sum_q) {
+     const uint32_t *p = (const uint32_t *)(bank + at);
+     const int32_t dci = c5s.dci >> 4, dcq = c5s.dcq >> 4;
+     uint32_t ph = c5s.phase;
+-- 
+2.43.0
+

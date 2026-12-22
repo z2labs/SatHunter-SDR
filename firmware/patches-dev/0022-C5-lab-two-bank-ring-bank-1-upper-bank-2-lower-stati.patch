@@ -1,0 +1,1047 @@
+From 7aaea931f527cfeb6c5f8e7f32bbe58a6becdeb8 Mon Sep 17 00:00:00 2001
+From: Zoltan Doczi <zoltan.doczi@gmail.com>
+Date: Mon, 21 Dec 2026 18:15:53 +0100
+Subject: [PATCH 22/25] C5 lab: two-bank ring (bank 1 upper + bank 2 lower),
+ static working set in bank 0, spectrum buffers on the heap; SWAP check and
+ IQS stream
+
+---
+ main/common/spectrum.c             |  30 +-
+ main/families/c5_c6_c61/c5_iq.h    | 613 ++++++++++++++++++-----------
+ main/families/c5_c6_c61/receiver.c | 206 ----------
+ main/targets/esp32c5/chip.h        |  12 +-
+ 4 files changed, 412 insertions(+), 449 deletions(-)
+
+diff --git a/main/common/spectrum.c b/main/common/spectrum.c
+index 6abfbf9..bce2035 100644
+--- a/main/common/spectrum.c
++++ b/main/common/spectrum.c
+@@ -13,6 +13,7 @@
+ #include "esp_timer.h"
+ #include "freertos/FreeRTOS.h"
+ #include "freertos/task.h"
++#include <assert.h>
+ #include <inttypes.h>
+ #include <math.h>
+ #include <stdio.h>
+@@ -26,6 +27,28 @@
+ #else
+ #define SPEC_STORAGE
+ #endif
++#if CONFIG_IDF_TARGET_ESP32C5
++/* C5: the 24 KiB of spectrum buffers live on the heap, so SRAM bank 0 keeps room for the narrow
++ * I/Q stream's working set (bank 0 is the only bank the CPU owns all through a two-bank capture). */
++#include "esp_heap_caps.h"
++typedef union {
++    float mean[MAX_FFT];
++    uint32_t maximum[MAX_FFT];
++} spec_powers_t;
++static int16_t *fft_data, *window, *twiddles;
++static spec_powers_t *powers_p;
++static uint8_t *frame;
++#define powers (*powers_p)
++static void spec_alloc(void) {
++    if (fft_data) return;
++    fft_data = heap_caps_aligned_alloc(16, 2 * MAX_FFT * sizeof(int16_t), MALLOC_CAP_8BIT);
++    window = heap_caps_malloc(MAX_FFT * sizeof(int16_t), MALLOC_CAP_8BIT);
++    twiddles = heap_caps_aligned_alloc(16, MAX_FFT * sizeof(int16_t), MALLOC_CAP_8BIT);
++    powers_p = heap_caps_malloc(sizeof(spec_powers_t), MALLOC_CAP_8BIT);
++    frame = heap_caps_malloc(HEADER_BYTES + MAX_FFT + 4, MALLOC_CAP_8BIT);
++    assert(fft_data && window && twiddles && powers_p && frame);
++}
++#else
+ static int16_t fft_data[2 * MAX_FFT] __attribute__((aligned(16))) SPEC_STORAGE;
+ static int16_t window[MAX_FFT] SPEC_STORAGE;
+ /* Same workspace size for both detectors. Max-hold never needs floats;
+@@ -35,15 +58,19 @@ static union {
+     uint32_t maximum[MAX_FFT];
+ } powers SPEC_STORAGE;
+ static uint8_t frame[HEADER_BYTES + MAX_FFT + 4] SPEC_STORAGE;
++static int16_t twiddles[MAX_FFT] __attribute__((aligned(16))) SPEC_STORAGE;
++static void spec_alloc(void) {}
++#endif
+ static unsigned setup_n;
+ static bool ready;
+ spectrum_workspace_t spectrum_workspace(void) {
++    spec_alloc();
+     setup_n = 0;
+     return (spectrum_workspace_t){fft_data, window, powers.mean, frame};
+ }
+ 
+-static int16_t twiddles[MAX_FFT] __attribute__((aligned(16))) SPEC_STORAGE;
+ bool spectrum_fft_init(void) {
++    spec_alloc();
+     if (!ready) ready = dsps_fft2r_init_sc16(twiddles, MAX_FFT) == ESP_OK;
+     return ready;
+ }
+@@ -158,6 +185,7 @@ static size_t pack_spectrum(unsigned n, unsigned log2n, unsigned det, unsigned m
+ }
+ 
+ bool spectrum_command(const char *line, unsigned frequency_mhz, spectrum_acquire_fn acquire) {
++    spec_alloc();
+     unsigned dc_mode;
+     char dc_extra;
+     if (!strcmp(line, "DC?")) {
+diff --git a/main/families/c5_c6_c61/c5_iq.h b/main/families/c5_c6_c61/c5_iq.h
+index c5e251c..a5013a3 100644
+--- a/main/families/c5_c6_c61/c5_iq.h
++++ b/main/families/c5_c6_c61/c5_iq.h
+@@ -1,32 +1,46 @@
+-/* ESP32-C5 narrow I/Q stream (lab): continuous circular RF dump into the one RF-owned
+- * 128 KiB bank (ownership bit 9, ring of 16384 pairs at 0x40820000), read behind the write
+- * index by the CPU while the RF keeps writing (checked 2026-12-21: the CPU reads RF-owned
+- * memory live on the C5; the index runs at exactly the set rate).
++/* ESP32-C5 two-bank RF dump ring and narrow I/Q stream (lab).
+  *
+- * Chain per input pair at 4 MS/s (60 cycles per pair at 240 MHz): LO-leakage removal
+- * (mean per block), NCO e^{+j w n} (as on the C6: the dump is mirrored, the host conjugates),
+- * third-order CIC decimating by dec (16/32/64 -> 250/125/62.5 kS/s). Output: IQS1 frames
+- * (docs/iq-stream.md), 8-bit, 512 samples each. Commands: "IQNCO <Hz>", then
+- * "IQS <ms> <dec> 8 5 [shift]" (rate code 5 = 4 MS/s); any byte from the host stops it. */
++ * HP_SYSTEM_SRAM_USAGE_CONF_REG (0x60095004) hands whole 128 KiB SRAM banks to the MAC dump
++ * (bits 11:8, one per bank) and MAC_DUMP_ALLOC (bit 16) puts the dump into the upper 64 KiB of
++ * the bank. While the RF owns a bank the CPU does not see its writes, and taking the bank back
++ * stops them (measured 2026-12-21), so the dump alternates between two banks:
++ *   A: bank 1 upper, 0x40830000 (bit 9 + ALLOC)  - also the stock capture buffer
++ *   B: bank 2 lower, 0x40840000 (bit 10)
++ * Both are reserved (one contiguous 128 KiB); the heap keeps bank 1 lower and bank 2 upper. The
++ * RF writes one bank while the CPU works on the other; every switch moves the ring's write
++ * position into the other bank, and sentinels show exactly where the old bank's data ends.
++ *
++ * During a run the CPU owns only bank 0 for sure (plus one of banks 1/2 at a time), so every
++ * byte the capture touches is static (bank 0): the task stack, the DSP state, the USB queue.
++ * Interrupts are masked for the whole run.
++ *
++ * Commands: "SWAP <div> <units>" checks the ring (no DSP); "IQNCO <Hz>" and
++ * "IQS <ms> <dec> 8 5 [shift]" stream 4 MS/s / dec (16/32/64) as IQS1 frames (docs/iq-stream.md).
++ * Any byte from the host stops a stream. */
+ #pragma once
+ #include <math.h>
+ #include <string.h>
+ #include "esp_cpu.h"
++#include "esp_heap_caps.h"
+ #include "esp_rom_crc.h"
+-#include "rom/ets_sys.h"
+ #include "esp_rom_sys.h"
+ #include "esp_timer.h"
+-#include "esp_heap_caps.h"
+ #include "freertos/FreeRTOS.h"
++#include "freertos/semphr.h"
++#include "freertos/task.h"
+ #include "ring_io.h"
+ 
+-#define C5IQ_RING     ((volatile uint32_t *)0x40820000)
+-#define C5IQ_PAIRS    16384u
+-#define C5IQ_MASK     (C5IQ_PAIRS - 1u)
+-#define C5IQ_SENTINEL 0xA5C33C5Au
+-#define C5IQ_PAYLOAD  1024u /* bytes: 512 samples of int8 I,Q */
+-#define C5IQ_TXQ      8192u
+-#define C5IQ_CHUNK    256u /* pairs per processing step (64 us at 4 MS/s) */
++#define C5_BANK_A     ((volatile uint32_t *)0x40830000)
++#define C5_BANK_B     ((volatile uint32_t *)0x40840000)
++#define C5_PAIRS      16384u
++#define C5_MASK       (C5_PAIRS - 1u)
++#define C5_UNIT       8192u /* pairs per bank turn (2 ms at 4 MS/s) */
++#define C5_LIMIT      (C5_PAIRS - 512u) /* a bank must be released before this many pairs */
++#define C5_SENTINEL   0xA5C33C5Au
++#define C5_PAYLOAD    1024u /* bytes: 512 samples of int8 I,Q */
++#define C5_TXQ        8192u
++#define C5_CHUNK      512u /* pairs between USB refills */
++#define C5_CYC_PER_US 240u
+ 
+ typedef struct __attribute__((packed)) {
+     uint32_t magic, frame;
+@@ -35,105 +49,152 @@ typedef struct __attribute__((packed)) {
+     uint8_t bits, flags;
+     uint16_t dec;
+     uint8_t gain, shift;
+-} c5iq_header_t;
+-_Static_assert(sizeof(c5iq_header_t) == 24, "IQS header");
++} c5_header_t;
++_Static_assert(sizeof(c5_header_t) == 24, "IQS header");
+ 
++/* ---- everything below is static: SRAM bank 0 ---- */
+ static int32_t c5_iq_nco_hz;
+-
++static int16_t c5_cos[1024];
++static bool c5_cos_ready;
+ static struct {
+-    /* DSP state */
+     uint32_t phase, step;
+-    int32_t dci, dcq;       /* leakage estimate, Q4 */
+-    int32_t sumi, sumq;     /* raw sums over the current block */
+-    uint32_t nsum, blocks;
++    int32_t dci, dcq; /* LO leakage estimate, Q4 */
++    uint32_t blocks;
+     uint32_t i1i, i1q, i2i, i2q, i3i, i3q; /* CIC integrators (wrap on purpose) */
+     uint32_t z1i, z1q, z2i, z2q, z3i, z3q; /* CIC comb delays */
+     uint32_t n, dec, shift;
+-    /* output */
+-    uint8_t out[sizeof(c5iq_header_t) + C5IQ_PAYLOAD + 4];
+-    uint32_t fill, frame, flags;
++    uint32_t fill, frame, flags, frames, drops;
+     uint64_t out_index, frame_index;
+-    uint32_t frames, drops;
+-    /* USB queue */
+-    uint8_t q[C5IQ_TXQ];
+-    uint32_t qh, qt; /* head (write), tail (read), free-running */
+-} *c5iq;
+-static int16_t *c5iq_cos; /* 1024-entry Q14 cosine */
++    uint32_t qh, qt;
++    uint8_t out[sizeof(c5_header_t) + C5_PAYLOAD + 4];
++    uint8_t q[C5_TXQ];
++} c5s;
+ 
+-static bool c5iq_push(const uint8_t *p, uint32_t n) {
+-    if (C5IQ_TXQ - (c5iq->qh - c5iq->qt) < n) return false;
+-    for (uint32_t i = 0; i < n; i++) c5iq->q[(c5iq->qh + i) & (C5IQ_TXQ - 1u)] = p[i];
+-    c5iq->qh += n;
+-    return true;
++/* the job handed to the capture task */
++static struct {
++    unsigned kind; /* 1 SWAP, 2 IQS */
++    unsigned div, units, ms;
++} c5_job;
++static StackType_t c5_stack[6144];
++static StaticTask_t c5_tcb;
++static TaskHandle_t c5_task;
++static StaticSemaphore_t c5_done_buf;
++static SemaphoreHandle_t c5_done;
++
++static uint32_t c5_owner_saved;
++static inline uint32_t c5_cfg(unsigned bank) {
++    return (c5_owner_saved & ~0x1ff00u) | (bank ? (1u << 10) : ((1u << 9) | (1u << 16)));
++}
++static inline void c5_owner(uint32_t v) {
++    REG_WRITE(SRAM_OWNER_REG, v);
++    __asm__ __volatile__("fence rw, rw" ::: "memory");
++    (void)REG_READ(SRAM_OWNER_REG);
++}
++static inline volatile uint32_t *c5_bank(unsigned b) {
++    return b ? C5_BANK_B : C5_BANK_A;
++}
++static inline uint32_t c5_index(void) {
++    return REG_READ(0x600a9008u) & C5_MASK;
++}
++static void c5_fill(volatile uint32_t *bank) {
++    for (unsigned i = 0; i < C5_PAIRS; i++) bank[i] = C5_SENTINEL;
++}
++
++/* circular dump into bank A at 80 MHz / divider code (C61 register set, measured on the C5) */
++static void c5_dump_start(unsigned div) {
++    REG_WRITE(0x600a9004u, 0);
++    REG_WRITE(0x600a9018u, (REG_READ(0x600a9018u) & ~0x01ffffffu) | 24u | (25u << 6) | (26u << 12) | (27u << 18) | (1u << 24));
++    REG_WRITE(0x600a900cu, 0);
++    REG_WRITE(0x600a9c04u, 0xffffffffu);
++    REG_SET_BIT(0x600a0800u, 4);
++    REG_CLR_BIT(0x600a20b4u, 1);
++    REG_WRITE(0x600a9008u, (REG_READ(0x600a9008u) & ~0x00fe0000u) | (15u << 17) | ((uint32_t)div << 21));
++    REG_WRITE(0x600a9004u, 0x00024000u | (1u << 18));
++    REG_WRITE(0x600a9004u, 0x00024000u);
++    c5_owner(c5_cfg(0));
++    REG_WRITE(0x600a9004u, 0x00024000u | 0x80000000u);
++}
++static void c5_dump_stop(void) {
++    REG_WRITE(0x600a9004u, 0x00024000u);
++    REG_WRITE(0x600a9004u, 0);
++    c5_owner(c5_owner_saved);
+ }
+ 
+-/* one USB packet if the FIFO takes it; returns true if the queue moved */
+-static bool c5iq_pump(void) {
+-    uint32_t n = c5iq->qh - c5iq->qt;
+-    if (!n) return false;
++/* After the RF has left a bank (the CPU owns it again), find where its data ends: the first
++ * sentinel at or after 'from', within the bank's turn that started at 'start'. */
++static uint32_t c5_find_end(volatile uint32_t *bank, uint32_t start, uint32_t from) {
++    uint32_t e = from;
++    while (((e - start) & C5_MASK) < C5_LIMIT && bank[e] != C5_SENTINEL) e = (e + 1u) & C5_MASK;
++    return e;
++}
++
++/* ---- USB queue (static) ---- */
++static bool c5_push(const uint8_t *p, uint32_t n) {
++    if (C5_TXQ - (c5s.qh - c5s.qt) < n) return false;
++    for (uint32_t i = 0; i < n; i++) c5s.q[(c5s.qh + i) & (C5_TXQ - 1u)] = p[i];
++    c5s.qh += n;
++    return true;
++}
++static void c5_pump(void) {
++    uint32_t n = c5s.qh - c5s.qt;
++    if (!n) return;
+     if (n > 64u) n = 64u;
+     uint8_t b[64];
+-    for (uint32_t i = 0; i < n; i++) b[i] = c5iq->q[(c5iq->qt + i) & (C5IQ_TXQ - 1u)];
++    for (uint32_t i = 0; i < n; i++) b[i] = c5s.q[(c5s.qt + i) & (C5_TXQ - 1u)];
+     int w = ring_write(b, n);
+-    if (w <= 0) return false;
+-    c5iq->qt += (uint32_t)w;
+-    return true;
++    if (w > 0) c5s.qt += (uint32_t)w;
+ }
+-
+-static void c5iq_flush(void) {
+-    if (!c5iq->fill) return;
+-    c5iq_header_t h = {.magic = 0x31535149u,
+-                       .frame = c5iq->frame,
+-                       .sample_index = c5iq->frame_index,
+-                       .samples = (uint16_t)(c5iq->fill / 2u),
+-                       .bits = 8,
+-                       .flags = (uint8_t)c5iq->flags,
+-                       .dec = (uint16_t)c5iq->dec,
+-                       .gain = 0,
+-                       .shift = (uint8_t)c5iq->shift};
+-    memcpy(c5iq->out, &h, sizeof(h));
+-    uint32_t len = sizeof(h) + c5iq->fill;
+-    uint32_t crc = esp_rom_crc32_le(0, c5iq->out, len);
+-    memcpy(c5iq->out + len, &crc, 4);
+-    if (c5iq_push(c5iq->out, len + 4)) {
+-        c5iq->frames++;
+-        c5iq->frame++;
+-        c5iq->flags = 0;
++static void c5_flush(void) {
++    if (!c5s.fill) return;
++    c5_header_t h = {.magic = 0x31535149u,
++                     .frame = c5s.frame,
++                     .sample_index = c5s.frame_index,
++                     .samples = (uint16_t)(c5s.fill / 2u),
++                     .bits = 8,
++                     .flags = (uint8_t)c5s.flags,
++                     .dec = (uint16_t)c5s.dec,
++                     .gain = 0,
++                     .shift = (uint8_t)c5s.shift};
++    memcpy(c5s.out, &h, sizeof(h));
++    uint32_t len = sizeof(h) + c5s.fill;
++    uint32_t crc = esp_rom_crc32_le(0, c5s.out, len);
++    memcpy(c5s.out + len, &crc, 4);
++    if (c5_push(c5s.out, len + 4)) {
++        c5s.frames++;
++        c5s.frame++;
++        c5s.flags = 0;
+     } else {
+-        c5iq->drops++;
+-        c5iq->flags |= 2;
++        c5s.drops++;
++        c5s.flags |= 2;
+     }
+-    c5iq->frame_index = c5iq->out_index;
+-    c5iq->fill = 0;
++    c5s.frame_index = c5s.out_index;
++    c5s.fill = 0;
+ }
+-
+-static inline int8_t c5iq_sat(int32_t v) {
++static inline int8_t c5_sat(int32_t v) {
+     return (int8_t)(v > 127 ? 127 : v < -127 ? -127 : v);
+ }
+ 
+-/* process n pairs starting at ring index at (no wrap inside). Hot state in locals: the
+- * volatile ring reads would otherwise make the compiler reload every field per pair. */
+-static void c5iq_block(uint32_t at, uint32_t n) {
+-    typeof(c5iq) st = c5iq;
+-    const uint32_t *p = (const uint32_t *)(C5IQ_RING + at);
+-    const int16_t *cosv = c5iq_cos;
+-    const int32_t dci = st->dci >> 4, dcq = st->dcq >> 4;
+-    uint32_t ph = st->phase;
+-    const uint32_t step = st->step, dec = st->dec, shift = st->shift;
++/* DSP over n pairs of one bank from index at (no wrap inside): LO leakage removal, NCO
++ * e^{+j w n} (the dump is mirrored, the host conjugates, as on the C6), CIC3 / dec. */
++static void c5_block(const volatile uint32_t *bank, uint32_t at, uint32_t n, int64_t *sum_i, int64_t *sum_q) {
++    const uint32_t *p = (const uint32_t *)(bank + at);
++    const int32_t dci = c5s.dci >> 4, dcq = c5s.dcq >> 4;
++    uint32_t ph = c5s.phase;
++    const uint32_t step = c5s.step, dec = c5s.dec, shift = c5s.shift;
+     const int32_t hh = 1 << (shift - 1);
+-    uint32_t i1i = st->i1i, i1q = st->i1q, i2i = st->i2i, i2q = st->i2q, i3i = st->i3i, i3q = st->i3q;
+-    uint32_t cnt = st->n, fill = st->fill;
+-    uint8_t *const out = st->out + sizeof(c5iq_header_t);
+-    int32_t sumi = 0, sumq = 0;
++    uint32_t i1i = c5s.i1i, i1q = c5s.i1q, i2i = c5s.i2i, i2q = c5s.i2q, i3i = c5s.i3i, i3q = c5s.i3q;
++    uint32_t cnt = c5s.n, fill = c5s.fill;
++    uint8_t *const out = c5s.out + sizeof(c5_header_t);
++    int32_t si = 0, sq = 0;
+     for (uint32_t k = 0; k < n; k++) {
+-        const uint32_t w = __atomic_load_n(&p[k], __ATOMIC_RELAXED);
++        const uint32_t w = p[k];
+         int32_t xi = (int32_t)(w << 22) >> 22, xq = (int32_t)(w << 12) >> 22;
+-        sumi += xi;
+-        sumq += xq;
++        si += xi;
++        sq += xq;
+         xi -= dci;
+         xq -= dcq;
+         const uint32_t ix = ph >> 22;
+-        const int32_t c = cosv[ix], s = cosv[(ix - 256u) & 1023u]; /* sin = cos(x - pi/2) */
++        const int32_t c = c5_cos[ix], s = c5_cos[(ix - 256u) & 1023u];
+         ph += step;
+         const int32_t yi = (xi * c - xq * s) >> 14, yq = (xq * c + xi * s) >> 14;
+         i1i += (uint32_t)yi;
+@@ -144,179 +205,240 @@ static void c5iq_block(uint32_t at, uint32_t n) {
+         i3q += i2q;
+         if (++cnt < dec) continue;
+         cnt = 0;
+-        uint32_t a = i3i - st->z1i, b = i3q - st->z1q;
+-        st->z1i = i3i;
+-        st->z1q = i3q;
+-        uint32_t a2 = a - st->z2i, b2 = b - st->z2q;
+-        st->z2i = a;
+-        st->z2q = b;
+-        int32_t oi = (int32_t)(a2 - st->z3i), oq = (int32_t)(b2 - st->z3q);
+-        st->z3i = a2;
+-        st->z3q = b2;
+-        out[fill++] = (uint8_t)c5iq_sat((oi + hh) >> shift);
+-        out[fill++] = (uint8_t)c5iq_sat((oq + hh) >> shift);
+-        st->out_index++;
+-        if (fill >= C5IQ_PAYLOAD) {
+-            st->fill = fill;
+-            c5iq_flush();
++        uint32_t a = i3i - c5s.z1i, b = i3q - c5s.z1q;
++        c5s.z1i = i3i;
++        c5s.z1q = i3q;
++        uint32_t a2 = a - c5s.z2i, b2 = b - c5s.z2q;
++        c5s.z2i = a;
++        c5s.z2q = b;
++        int32_t oi = (int32_t)(a2 - c5s.z3i), oq = (int32_t)(b2 - c5s.z3q);
++        c5s.z3i = a2;
++        c5s.z3q = b2;
++        out[fill++] = (uint8_t)c5_sat((oi + hh) >> shift);
++        out[fill++] = (uint8_t)c5_sat((oq + hh) >> shift);
++        c5s.out_index++;
++        if (fill >= C5_PAYLOAD) {
++            c5s.fill = fill;
++            c5_flush();
+             fill = 0;
+         }
+     }
+-    st->n = cnt;
+-    st->fill = fill;
+-    st->phase = ph;
+-    st->i1i = i1i;
+-    st->i1q = i1q;
+-    st->i2i = i2i;
+-    st->i2q = i2q;
+-    st->i3i = i3i;
+-    st->i3q = i3q;
+-    /* leakage estimate: follow the block means, 1/8 per 4096 pairs (about 8 ms) */
+-    st->sumi += sumi;
+-    st->sumq += sumq;
+-    st->nsum += n;
+-    if (st->nsum >= 4096u) {
+-        const int32_t mi = (st->sumi << 4) / (int32_t)st->nsum, mq = (st->sumq << 4) / (int32_t)st->nsum;
+-        if (st->blocks++ == 0) {
+-            st->dci = mi;
+-            st->dcq = mq;
+-        } else {
+-            st->dci += (mi - st->dci) >> 3;
+-            st->dcq += (mq - st->dcq) >> 3;
+-        }
+-        st->sumi = st->sumq = 0;
+-        st->nsum = 0;
+-    }
++    c5s.n = cnt;
++    c5s.fill = fill;
++    c5s.phase = ph;
++    c5s.i1i = i1i;
++    c5s.i1q = i1q;
++    c5s.i2i = i2i;
++    c5s.i2q = i2q;
++    c5s.i3i = i3i;
++    c5s.i3q = i3q;
++    *sum_i += si;
++    *sum_q += sq;
+ }
+ 
+-/* returns false on bad arguments */
+-static bool c5iq_run(unsigned ms, unsigned dec, unsigned shift_req) {
+-    if (dec != 16u && dec != 32u && dec != 64u) return false;
+-    if (!c5iq) c5iq = heap_caps_malloc(sizeof(*c5iq), MALLOC_CAP_8BIT);
+-    if (!c5iq_cos) {
+-        c5iq_cos = heap_caps_malloc(1024 * sizeof(int16_t), MALLOC_CAP_8BIT);
+-        if (c5iq_cos)
+-            for (unsigned i = 0; i < 1024; i++) c5iq_cos[i] = (int16_t)lrintf(16383.0f * cosf(6.28318530718f * i / 1024.0f));
++/* the leakage estimate follows the unit means: the first unit sets it, then 1/8 per unit (~16 ms) */
++static void c5_dc_update(int64_t sum_i, int64_t sum_q, uint32_t n) {
++    if (!n) return;
++    const int32_t mi = (int32_t)((sum_i << 4) / (int64_t)n), mq = (int32_t)((sum_q << 4) / (int64_t)n);
++    if (c5s.blocks++ == 0) {
++        c5s.dci = mi;
++        c5s.dcq = mq;
++    } else {
++        c5s.dci += (mi - c5s.dci) >> 3;
++        c5s.dcq += (mq - c5s.dcq) >> 3;
+     }
+-    if (!c5iq || !c5iq_cos) {
+-        reply("ERR memory\n");
+-        return true;
++}
++
++/* Process a released bank's turn [start, end) (mod ring) in chunks, refilling USB between them. */
++static void c5_process(unsigned b, uint32_t start, uint32_t end, uint32_t *work_max) {
++    volatile uint32_t *bank = c5_bank(b);
++    uint32_t left = (end - start) & C5_MASK, at = start;
++    int64_t si = 0, sq = 0;
++    const uint32_t total = left;
++    const uint32_t c0 = esp_cpu_get_cycle_count();
++    while (left) {
++        uint32_t n = C5_PAIRS - at;
++        if (n > left) n = left;
++        if (n > C5_CHUNK) n = C5_CHUNK;
++        c5_block(bank, at, n, &si, &sq);
++        c5_pump();
++        at = (at + n) & C5_MASK;
++        left -= n;
+     }
+-    memset(c5iq, 0, offsetof(typeof(*c5iq), out));
+-    c5iq->dec = dec;
+-    unsigned l = dec == 16u ? 4u : dec == 32u ? 5u : 6u;
+-    /* default: noise-scaled (CIC3 noise gain ~0.74 R^2.5), strong carriers clip */
+-    c5iq->shift = shift_req ? shift_req : (5u * l) / 2u + 1u;
+-    if (c5iq->shift > 3u * l + 2u) c5iq->shift = 3u * l + 2u;
+-    c5iq->step = (uint32_t)(int32_t)((int64_t)c5_iq_nco_hz * 4294967296ll / 4000000ll);
+-    c5iq->qh = c5iq->qt = 0;
+-    c5iq->fill = 0;
+-    c5iq->frame = c5iq->frames = c5iq->drops = 0;
+-    c5iq->flags = 0;
+-    c5iq->out_index = c5iq->frame_index = 0;
++    c5_dc_update(si, sq, total);
++    const uint32_t dt = esp_cpu_get_cycle_count() - c0;
++    if (dt > *work_max) *work_max = dt;
++}
+ 
+-    char s[96];
+-    snprintf(s, sizeof s, "IQS %u %u 8 %u 0 %u\n", 4000000u / dec, dec, (unsigned)c5iq->shift, frequency_mhz);
+-    reply(s);
+-    esp_rom_delay_us(3000); /* let the reply leave (no USB driver here: the serial layer owns the port) */
++typedef struct {
++    uint32_t units, holes, seg_min, seg_max, late_max, scan_max, overruns, work_max, stop, status;
++    uint64_t pairs;
++    uint32_t elapsed_us;
++} c5_ring_result_t;
+ 
+-    for (unsigned i = 0; i < C5IQ_PAIRS; i++) C5IQ_RING[i] = C5IQ_SENTINEL;
+-    const uint32_t owner = REG_READ(SRAM_OWNER_REG);
+-    const uint32_t ctrl = 0x00024000u; /* circular ring of 16384 pairs */
++/* The ring loop shared by SWAP (dsp = false) and IQS. */
++static void c5_ring_run(unsigned div, unsigned units, unsigned ms, bool dsp, c5_ring_result_t *r) {
++    memset(r, 0, sizeof(*r));
++    r->seg_min = UINT32_MAX;
++    c5_owner_saved = REG_READ(SRAM_OWNER_REG);
++    c5_fill(C5_BANK_A);
++    c5_fill(C5_BANK_B);
+     unsigned irq = portSET_INTERRUPT_MASK_FROM_ISR();
+-    REG_WRITE(0x600a9004u, 0);
+-    REG_WRITE(0x600a9018u, (REG_READ(0x600a9018u) & ~0x01ffffffu) | 24u | (25u << 6) | (26u << 12) | (27u << 18) | (1u << 24));
+-    REG_WRITE(0x600a900cu, 0);
+-    REG_WRITE(0x600a9c04u, 0xffffffffu);
+-    REG_SET_BIT(0x600a0800u, 4);
+-    REG_CLR_BIT(0x600a20b4u, 1);
+-    REG_WRITE(0x600a9008u, (REG_READ(0x600a9008u) & ~0x00fe0000u) | (15u << 17) | (5u << 21)); /* 80 MHz / 20 = 4 MS/s */
+-    REG_WRITE(0x600a9004u, ctrl | (1u << 18));
+-    REG_WRITE(0x600a9004u, ctrl);
+-    REG_WRITE(SRAM_OWNER_REG, (owner & ~0x1ff00u) | (1u << 9));
+-    __asm__ __volatile__("fence rw, rw" ::: "memory");
+-    (void)REG_READ(SRAM_OWNER_REG);
+-    REG_WRITE(0x600a9004u, ctrl | 0x80000000u);
+-
+-    const int64_t t0 = esp_timer_get_time();
+-    int64_t last_read = t0;
+-    uint32_t lastw = REG_READ(0x600a9008u) & C5IQ_MASK;
+-    /* skip the first 2048 pairs: the dump settles and the ring still holds sentinels */
+-    uint32_t rd = lastw;
+-    uint64_t written = 0, consumed = 0, lost = 0;
+-    uint32_t work_max = 0, backlog_max = 0, stopped_by_host = 0, status = 0;
+-    bool started = false;
+-    uint32_t qt_seen = 0, iter = 0;
++    c5_dump_start(div);
++    uint64_t cycles = 0;
++    uint32_t c_last = esp_cpu_get_cycle_count(), c_read = c_last;
++    uint32_t qt_seen = c5s.qt;
++    unsigned cur = 0;        /* bank the RF writes */
++    uint32_t s = c5_index(); /* where its turn started */
+     for (;;) {
+-        const uint32_t w = REG_READ(0x600a9008u) & C5IQ_MASK;
+-        written += (w - lastw) & C5IQ_MASK;
+-        lastw = w;
+-        uint32_t avail = (w - rd) & C5IQ_MASK;
+-        if (!started) {
+-            if (written < 2048u) continue;
+-            rd = (w - 256u) & C5IQ_MASK;
+-            started = true;
+-            continue;
+-        }
+-        if (avail > C5IQ_PAIRS - 1024u) { /* fell behind: skip to just behind the writer */
+-            lost += avail;
+-            rd = (w - 256u) & C5IQ_MASK;
+-            c5iq->flags |= 1;
+-            continue;
+-        }
+-        if (avail > backlog_max) backlog_max = avail;
+-        if (avail >= C5IQ_CHUNK) {
+-            uint32_t n = C5IQ_CHUNK, room = C5IQ_PAIRS - rd;
+-            if (n > room) n = room;
+-            const uint32_t c0 = esp_cpu_get_cycle_count();
+-            c5iq_block(rd, n);
+-            const uint32_t dt = esp_cpu_get_cycle_count() - c0;
+-            if (dt > work_max) work_max = dt;
+-            rd = (rd + n) & C5IQ_MASK;
+-            consumed += n;
++        /* wait for the RF to fill a unit, keeping USB busy */
++        uint32_t w, d;
++        for (;;) {
++            w = c5_index();
++            d = (w - s) & C5_MASK;
++            if (d >= C5_UNIT) break;
++            if (dsp) c5_pump();
+         }
+-        c5iq_pump();
+-        if (c5iq->qt != qt_seen) {
+-            qt_seen = c5iq->qt;
+-            last_read = esp_timer_get_time();
++        if (d >= C5_LIMIT) r->overruns++;
++        /* switch: the RF continues in the other bank; find the exact end of this bank's turn */
++        c5_owner(c5_cfg(cur ^ 1u));
++        const uint32_t w_after = c5_index();
++        const uint32_t late = (w_after - w) & C5_MASK;
++        if (late > r->late_max) r->late_max = late;
++        volatile uint32_t *bank = c5_bank(cur);
++        const uint32_t e = c5_find_end(bank, s, w);
++        const uint32_t scan = (e - w) & C5_MASK;
++        if (scan > r->scan_max) r->scan_max = scan;
++        const uint32_t seg = (e - s) & C5_MASK;
++        if (seg < r->seg_min) r->seg_min = seg;
++        if (seg > r->seg_max) r->seg_max = seg;
++        if (!dsp) { /* every word of the turn must have been written */
++            for (uint32_t i = s; i != e; i = (i + 1u) & C5_MASK)
++                if (bank[i] == C5_SENTINEL) r->holes++;
++        } else {
++            c5_process(cur, s, e, &r->work_max);
+         }
+-        if ((++iter & 255u) == 0) { /* stop conditions, now and then */
+-            const int64_t now = esp_timer_get_time();
+-            if (ms && now - t0 >= (int64_t)ms * 1000) break;
++        r->pairs += seg;
++        r->units++;
++        c5_fill(bank); /* ready for its next turn */
++        cur ^= 1u;
++        s = e;
++        /* stop conditions */
++        const uint32_t now = esp_cpu_get_cycle_count();
++        cycles += now - c_last;
++        c_last = now;
++        if (units && r->units >= units) break;
++        if (ms && cycles >= (uint64_t)ms * 1000u * C5_CYC_PER_US) break;
++        if (dsp) {
++            if (c5s.qt != qt_seen) {
++                qt_seen = c5s.qt;
++                c_read = now;
++            }
+             if (ring_input_available()) {
+                 uint8_t b;
+                 while (ring_read_byte(&b) > 0) {}
+-                stopped_by_host = 1;
++                r->stop = 1;
+                 break;
+             }
+-            if (!ms && now - last_read > 2000000) { /* nobody reads: end an open-ended run */
+-                stopped_by_host = 1;
+-                status = 3;
++            if (!ms && now - c_read > 2000u * 1000u * C5_CYC_PER_US) { /* nobody reads */
++                r->stop = 1;
++                r->status = 3;
+                 break;
+             }
+         }
+     }
+-    REG_WRITE(0x600a9004u, ctrl);
+-    REG_WRITE(SRAM_OWNER_REG, owner);
+-    __asm__ __volatile__("fence rw, rw" ::: "memory");
+-    (void)REG_READ(SRAM_OWNER_REG);
+-    c5iq_flush();
+-    const int64_t t_end = esp_timer_get_time() + 200000;
+-    while (c5iq->qh != c5iq->qt && esp_timer_get_time() < t_end) c5iq_pump();
++    c5_dump_stop();
++    if (dsp) {
++        c5_flush();
++        const uint32_t t0 = esp_cpu_get_cycle_count();
++        while (c5s.qh != c5s.qt && esp_cpu_get_cycle_count() - t0 < 200000u * C5_CYC_PER_US) c5_pump();
++    }
+     portCLEAR_INTERRUPT_MASK_FROM_ISR(irq);
+-    char e[200];
+-    /* same 12 fields as the C6: status detail units pairs us late work_max frames drops abandoned lost stopped */
+-    snprintf(e, sizeof e, "IQSEND %u %u %u %llu %llu %u %u %u %u %u %llu %u\n", (unsigned)status, (unsigned)(((uint32_t)(c5iq->dci >> 4) & 0xffffu) << 16 | ((uint32_t)(c5iq->dcq >> 4) & 0xffffu)), (unsigned)backlog_max,
+-             (unsigned long long)consumed, (unsigned long long)(esp_timer_get_time() - t0), 0u, (unsigned)work_max,
+-             (unsigned)c5iq->frames, (unsigned)c5iq->drops, 0u, (unsigned long long)lost, (unsigned)stopped_by_host);
+-    reply(e);
+-    return true;
++    r->elapsed_us = (uint32_t)((cycles + (esp_cpu_get_cycle_count() - c_last)) / C5_CYC_PER_US);
++}
++
++static void c5_task_main(void *arg) {
++    (void)arg;
++    for (;;) {
++        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
++        c5_ring_result_t r;
++        char t[260];
++        if (c5_job.kind == 1) {
++            /* heap canaries in bank 1 lower / bank 2 upper must survive the RF turns */
++            uint32_t *cv[8] = {0};
++            unsigned in_banks = 0;
++            for (unsigned k = 0; k < 8; k++) {
++                cv[k] = heap_caps_malloc(256, MALLOC_CAP_8BIT);
++                if (!cv[k]) break;
++                const uintptr_t a = (uintptr_t)cv[k];
++                if ((a >= 0x40820000u && a < 0x40830000u) || (a >= 0x40850000u && a < 0x40860000u)) in_banks++;
++                for (unsigned i = 0; i < 64; i++) cv[k][i] = 0x5A5A0000u ^ (k << 8) ^ i;
++            }
++            c5_ring_run(c5_job.div, c5_job.units, 0, false, &r);
++            unsigned bad = 0;
++            for (unsigned k = 0; k < 8; k++) {
++                if (!cv[k]) continue;
++                for (unsigned i = 0; i < 64; i++)
++                    if (cv[k][i] != (0x5A5A0000u ^ (k << 8) ^ i)) bad++;
++                free(cv[k]);
++            }
++            snprintf(t, sizeof t,
++                     "SWAP div %u units %lu pairs %llu us %lu rate %llu seg %lu..%lu holes %lu late_max %lu scan_max %lu overruns %lu "
++                     "canaries %u/8 bad %u heap %u\n",
++                     c5_job.div, (unsigned long)r.units, (unsigned long long)r.pairs, (unsigned long)r.elapsed_us,
++                     (unsigned long long)(r.elapsed_us ? r.pairs * 1000000ull / r.elapsed_us : 0), (unsigned long)r.seg_min,
++                     (unsigned long)r.seg_max, (unsigned long)r.holes, (unsigned long)r.late_max, (unsigned long)r.scan_max,
++                     (unsigned long)r.overruns, in_banks, bad, (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT));
++            reply(t);
++        } else {
++            c5_ring_run(5, 0, c5_job.ms, true, &r);
++            /* status overruns units pairs us late_max work_max frames drops scan_max seg_min stopped */
++            snprintf(t, sizeof t, "IQSEND %u %lu %lu %llu %lu %lu %lu %lu %lu %lu %lu %lu\n", (unsigned)r.status,
++                     (unsigned long)r.overruns, (unsigned long)r.units, (unsigned long long)r.pairs, (unsigned long)r.elapsed_us,
++                     (unsigned long)r.late_max, (unsigned long)r.work_max, (unsigned long)c5s.frames, (unsigned long)c5s.drops,
++                     (unsigned long)r.scan_max, (unsigned long)r.seg_min, (unsigned long)r.stop);
++            reply(t);
++        }
++        xSemaphoreGive(c5_done);
++    }
++}
++
++static bool c5_task_ready(void) {
++    if (c5_task) return true;
++    c5_done = xSemaphoreCreateBinaryStatic(&c5_done_buf);
++    c5_task = xTaskCreateStatic(c5_task_main, "c5ring", sizeof(c5_stack) / sizeof(c5_stack[0]), NULL, configMAX_PRIORITIES - 2,
++                                c5_stack, &c5_tcb);
++    return c5_task != NULL;
++}
++static void c5_run_job(void) {
++    if (!c5_task_ready()) {
++        reply("ERR task\n");
++        return;
++    }
++    /* the same receiver setup as a stock capture (acquire_iq) */
++    prepare_rx();
++    unsigned analog_saved[2];
++    rx_analog_apply(analog_saved);
++    xTaskNotifyGive(c5_task);
++    xSemaphoreTake(c5_done, portMAX_DELAY);
++    rx_analog_restore(analog_saved);
+ }
+ 
+ static bool c5_iqs_command(const char *line) {
+     int nco;
+-    unsigned ms, dec, bits, rate, shift = 0;
++    unsigned div, units, ms, dec, bits, rate, shift = 0;
+     char extra;
++    if (sscanf(line, "SWAP %u %u %c", &div, &units, &extra) == 2) {
++        if (div > 5 || units < 2 || units > 100000) {
++            reply("ERR args\n");
++            return true;
++        }
++        c5_job.kind = 1;
++        c5_job.div = div;
++        c5_job.units = units;
++        c5_run_job();
++        return true;
++    }
+     if (sscanf(line, "IQNCO %d %c", &nco, &extra) == 1) {
+         if (nco < -1000000 || nco > 1000000) {
+             reply("ERR args\n");
+@@ -328,7 +450,7 @@ static bool c5_iqs_command(const char *line) {
+     }
+     if (strncmp(line, "IQS ", 4)) return false;
+     int n = sscanf(line, "IQS %u %u %u %u %u %c", &ms, &dec, &bits, &rate, &shift, &extra);
+-    if (n < 4 || n > 5 || bits != 8 || rate != 5 || ms > 86400000u || shift > 30u) {
++    if (n < 4 || n > 5 || bits != 8 || rate != 5 || ms > 86400000u || shift > 30u || (dec != 16u && dec != 32u && dec != 64u)) {
+         reply("ERR args\n");
+         return true;
+     }
+@@ -336,6 +458,23 @@ static bool c5_iqs_command(const char *line) {
+         reply("ERR transport\n");
+         return true;
+     }
+-    if (!c5iq_run(ms, dec, shift)) reply("ERR args\n");
++    if (!c5_cos_ready) {
++        for (unsigned i = 0; i < 1024; i++) c5_cos[i] = (int16_t)lrintf(16383.0f * cosf(6.28318530718f * i / 1024.0f));
++        c5_cos_ready = true;
++    }
++    memset(&c5s, 0, offsetof(typeof(c5s), out));
++    c5s.dec = dec;
++    const unsigned l = dec == 16u ? 4u : dec == 32u ? 5u : 6u;
++    /* default: noise-scaled (CIC3 noise gain ~0.74 R^2.5); strong carriers clip */
++    c5s.shift = shift ? shift : (5u * l) / 2u + 1u;
++    if (c5s.shift > 3u * l + 2u) c5s.shift = 3u * l + 2u;
++    c5s.step = (uint32_t)(int32_t)((int64_t)c5_iq_nco_hz * 4294967296ll / 4000000ll);
++    char s[80];
++    snprintf(s, sizeof s, "IQS %u %u 8 %u 0 %u\n", 4000000u / dec, dec, (unsigned)c5s.shift, frequency_mhz);
++    reply(s);
++    esp_rom_delay_us(3000); /* let the reply leave: the serial layer owns USB, no driver call here */
++    c5_job.kind = 2;
++    c5_job.ms = ms;
++    c5_run_job();
+     return true;
+ }
+diff --git a/main/families/c5_c6_c61/receiver.c b/main/families/c5_c6_c61/receiver.c
+index a0cfa68..5a2341a 100644
+--- a/main/families/c5_c6_c61/receiver.c
++++ b/main/families/c5_c6_c61/receiver.c
+@@ -412,214 +412,8 @@ static void handle_command(char *line) {
+     unsigned n;
+     unsigned rate __attribute__((unused)); /* only the diagnostic probes use it */
+     char extra;
+-#if CONFIG_IDF_TARGET_ESP32C5 && defined(C5_RING_LAB)
+-    unsigned mn, mdiv, mbit;
+-    if (sscanf(line, "MCAP %u %u %u %c", &mn, &mdiv, &mbit, &extra) == 3 && mn >= 64 && mn <= 16380 && mdiv <= 5 &&
+-        mbit >= 8 && mbit <= 16) {
+-        /* lab: a C61-style manual snapshot with one SRAM ownership bit; which 64 KiB block got written? */
+-        /* only the reserved 128 KiB bank is checked: anything else is live RAM */
+-        volatile uint32_t *const blk[4] = {(uint32_t *)0x40820000, (uint32_t *)0x40830000, (uint32_t *)0x40820000,
+-                                           (uint32_t *)0x40830000};
+-        for (unsigned k = 0; k < 2; k++)
+-            for (unsigned i = 0; i < 16384; i++) blk[k][i] = 0xA5C33C5Au;
+-        const uint32_t owner = REG_READ(SRAM_OWNER_REG);
+-        REG_WRITE(0x600a9004u, 0);
+-        REG_WRITE(0x600a900cu, 0);
+-        REG_WRITE(0x600a9c04u, 0xffffffffu);
+-        REG_SET_BIT(0x600a0800u, 4);
+-        REG_WRITE(0x600a9008u, (REG_READ(0x600a9008u) & ~0x00fe0000u) | (15u << 17) | (mdiv << 21));
+-        REG_WRITE(0x600a9018u, (REG_READ(0x600a9018u) & ~0x01ffffffu) | 24u | (25u << 6) | (26u << 12) | (27u << 18) | (1u << 24));
+-        REG_CLR_BIT(0x600a20b4u, 1);
+-        REG_WRITE(SRAM_OWNER_REG, (owner & ~0x1ff00u) | (1u << mbit));
+-        __asm__ __volatile__("fence rw, rw" ::: "memory");
+-        (void)REG_READ(SRAM_OWNER_REG);
+-        const uint32_t n = mn - 1u;
+-        REG_WRITE(0x600a9004u, n | (1u << 18));
+-        REG_WRITE(0x600a9004u, n);
+-        REG_WRITE(0x600a9004u, n | (1u << 31));
+-        REG_WRITE(0x600a9004u, n | (1u << 31) | (1u << 19));
+-        REG_WRITE(0x600a9004u, n | (1u << 31));
+-        const int64_t t0 = esp_timer_get_time(), deadline = t0 + 20000;
+-        bool done;
+-        do {
+-            done = (REG_READ(0x600a9004u) & (1u << 18)) != 0;
+-        } while (!done && esp_timer_get_time() < deadline);
+-        const unsigned us = (unsigned)(esp_timer_get_time() - t0);
+-        const uint32_t widx = REG_READ(0x600a9008u);
+-        REG_WRITE(0x600a9004u, 0);
+-        REG_WRITE(SRAM_OWNER_REG, owner);
+-        __asm__ __volatile__("fence rw, rw" ::: "memory");
+-        (void)REG_READ(SRAM_OWNER_REG);
+-        unsigned changed[4], first[4];
+-        for (unsigned k = 0; k < 4; k++) {
+-            changed[k] = 0;
+-            first[k] = 0xffffu;
+-            for (unsigned i = 0; i < 16384; i++)
+-                if (blk[k][i] != 0xA5C33C5Au) {
+-                    if (first[k] == 0xffffu) first[k] = i;
+-                    changed[k]++;
+-                }
+-        }
+-        char t[256];
+-        snprintf(t, sizeof t, "MCAP bit %u done %d us %u widx %08lx changed %u %u %u %u first %u %u %u %u heap %u min %u\n", mbit,
+-                 done, us, (unsigned long)widx, changed[0], changed[1], changed[2], changed[3], first[0], first[1], first[2],
+-                 first[3], (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+-                 (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT));
+-        reply(t);
+-        return;
+-    }
+-#endif
+-#if CONFIG_IDF_TARGET_ESP32C5 && defined(C5_RING_LAB)
+-    unsigned rms_, rdiv;
+-    if (sscanf(line, "RCAP %u %u %c", &rms_, &rdiv, &extra) == 2 && rms_ >= 1 && rms_ <= 2000 && rdiv <= 5) {
+-        /* lab: circular dump into the one RF bank (owner bit 9, ring at 0x40820000) while the CPU reads
+-         * behind the write index. Can the CPU read RF-owned memory, and does the index run at the rate? */
+-        volatile uint32_t *const ring = (uint32_t *)0x40820000;
+-        for (unsigned i = 0; i < 16384; i++) ring[i] = 0xA5C33C5Au;
+-        const uint32_t owner = REG_READ(SRAM_OWNER_REG);
+-        const uint32_t ctrl = 0x00024000u;
+-        unsigned irq = portSET_INTERRUPT_MASK_FROM_ISR();
+-        REG_WRITE(0x600a9004u, 0);
+-        REG_WRITE(0x600a9018u, (REG_READ(0x600a9018u) & ~0x01ffffffu) | 24u | (25u << 6) | (26u << 12) | (27u << 18) | (1u << 24));
+-        REG_WRITE(0x600a900cu, 0);
+-        REG_WRITE(0x600a9c04u, 0xffffffffu);
+-        REG_SET_BIT(0x600a0800u, 4);
+-        REG_CLR_BIT(0x600a20b4u, 1);
+-        REG_WRITE(0x600a9008u, (REG_READ(0x600a9008u) & ~0x00fe0000u) | (15u << 17) | (rdiv << 21));
+-        REG_WRITE(0x600a9004u, ctrl | (1u << 18));
+-        REG_WRITE(0x600a9004u, ctrl);
+-        REG_WRITE(SRAM_OWNER_REG, (owner & ~0x1ff00u) | (1u << 9));
+-        __asm__ __volatile__("fence rw, rw" ::: "memory");
+-        (void)REG_READ(SRAM_OWNER_REG);
+-        REG_WRITE(0x600a9004u, ctrl | 0x80000000u);
+-        const uint32_t c0 = esp_cpu_get_cycle_count();
+-        const uint32_t span = (uint32_t)rms_ * 240000u;
+-        uint32_t last = REG_READ(0x600a9008u) & 0x3fffu, w0 = last;
+-        uint64_t pairs = 0;
+-        unsigned reads = 0, live = 0, stale = 0, polls = 0, maxstep = 0;
+-        uint32_t probe_idx = 0, probe_val = 0;
+-        bool have_probe = false;
+-        while (esp_cpu_get_cycle_count() - c0 < span) {
+-            const uint32_t w = REG_READ(0x600a9008u) & 0x3fffu;
+-            const uint32_t step = (w - last) & 0x3fffu;
+-            if (step > maxstep) maxstep = step;
+-            pairs += step;
+-            last = w;
+-            polls++;
+-            const uint32_t i = (w - 1024u) & 0x3fffu; /* written ~1024 pairs ago */
+-            const uint32_t v = ring[i];
+-            reads++;
+-            if (v != 0xA5C33C5Au) live++;
+-            if (!have_probe && pairs > 20000u) {
+-                probe_idx = i;
+-                probe_val = v;
+-                have_probe = true;
+-            } else if (have_probe && v == probe_val && i == probe_idx) {
+-                stale++;
+-            }
+-            const uint32_t t = esp_cpu_get_cycle_count();
+-            while (esp_cpu_get_cycle_count() - t < 2400u) {} /* ~10 us */
+-        }
+-        REG_WRITE(0x600a9004u, ctrl);
+-        REG_WRITE(SRAM_OWNER_REG, owner);
+-        __asm__ __volatile__("fence rw, rw" ::: "memory");
+-        (void)REG_READ(SRAM_OWNER_REG);
+-        portCLEAR_INTERRUPT_MASK_FROM_ISR(irq);
+-        unsigned after = 0;
+-        for (unsigned k = 0; k < 16384; k++)
+-            if (ring[k] != 0xA5C33C5Au) after++;
+-        const uint32_t again = ring[probe_idx];
+-        char t[256];
+-        snprintf(t, sizeof t, "RCAP ms %u div %u w0 %lu pairs %llu rate %lu polls %u maxstep %u reads %u live %u after %u probe %lu %08lx now %08lx\n",
+-                 rms_, rdiv, (unsigned long)w0, (unsigned long long)pairs, (unsigned long)(pairs * 1000u / rms_), polls, maxstep, reads,
+-                 live, after, (unsigned long)probe_idx, (unsigned long)probe_val, (unsigned long)again);
+-        (void)stale;
+-        reply(t);
+-        return;
+-    }
+-#endif
+ #if CONFIG_IDF_TARGET_ESP32C5 && defined(C5_RING_LAB)
+     if (c5_iqs_command(line)) return;
+-    unsigned ldiv, ltoggle = 0;
+-    if ((sscanf(line, "LIVECHK %u %c", &ldiv, &extra) == 1 || (sscanf(line, "LIVECHK2 %u %c", &ldiv, &extra) == 1 && (ltoggle = 1))) &&
+-        ldiv <= 5) {
+-        /* lab: are words read while the RF owns the bank the words it wrote? A finite 16380-pair
+-         * dump; once the write index passes 9000, copy words 0..4095 live; compare after release. */
+-        volatile uint32_t *const ring = (uint32_t *)0x40820000;
+-        uint32_t *copy = heap_caps_malloc(4096 * 4, MALLOC_CAP_8BIT);
+-        if (!copy) {
+-            reply("ERR memory\n");
+-            return;
+-        }
+-        for (unsigned i = 0; i < 16384; i++) ring[i] = 0xA5C33C5Au;
+-        const uint32_t owner = REG_READ(SRAM_OWNER_REG);
+-        unsigned irq = portSET_INTERRUPT_MASK_FROM_ISR();
+-        REG_WRITE(0x600a9004u, 0);
+-        REG_WRITE(0x600a900cu, 0);
+-        REG_WRITE(0x600a9c04u, 0xffffffffu);
+-        REG_SET_BIT(0x600a0800u, 4);
+-        REG_WRITE(0x600a9008u, (REG_READ(0x600a9008u) & ~0x00fe0000u) | (15u << 17) | (ldiv << 21));
+-        REG_WRITE(0x600a9018u, (REG_READ(0x600a9018u) & ~0x01ffffffu) | 24u | (25u << 6) | (26u << 12) | (27u << 18) | (1u << 24));
+-        REG_CLR_BIT(0x600a20b4u, 1);
+-        REG_WRITE(SRAM_OWNER_REG, (owner & ~0x1ff00u) | (1u << 9));
+-        __asm__ __volatile__("fence rw, rw" ::: "memory");
+-        (void)REG_READ(SRAM_OWNER_REG);
+-        const uint32_t n = 16379u;
+-        REG_WRITE(0x600a9004u, n | (1u << 18));
+-        REG_WRITE(0x600a9004u, n);
+-        REG_WRITE(0x600a9004u, n | (1u << 31));
+-        REG_WRITE(0x600a9004u, n | (1u << 31) | (1u << 19));
+-        REG_WRITE(0x600a9004u, n | (1u << 31));
+-        const uint32_t c0 = esp_cpu_get_cycle_count();
+-        uint32_t widx = 0;
+-        while (esp_cpu_get_cycle_count() - c0 < 240000000u) {
+-            widx = REG_READ(0x600a9008u) & 0x3fffu;
+-            if (widx >= 9000u) break;
+-        }
+-        const uint32_t t0 = esp_cpu_get_cycle_count();
+-        if (ltoggle) { /* hand the bank to the CPU for the copy, then back: does the RF lose words meanwhile? */
+-            REG_WRITE(SRAM_OWNER_REG, owner);
+-            __asm__ __volatile__("fence rw, rw" ::: "memory");
+-            (void)REG_READ(SRAM_OWNER_REG);
+-        }
+-        for (unsigned i = 0; i < 4096; i++) copy[i] = ring[i];
+-        if (ltoggle) {
+-            REG_WRITE(SRAM_OWNER_REG, (owner & ~0x1ff00u) | (1u << 9));
+-            __asm__ __volatile__("fence rw, rw" ::: "memory");
+-            (void)REG_READ(SRAM_OWNER_REG);
+-        }
+-        const uint32_t copy_cycles = esp_cpu_get_cycle_count() - t0;
+-        const uint32_t widx_after = REG_READ(0x600a9008u) & 0x3fffu;
+-        bool done = false;
+-        while (esp_cpu_get_cycle_count() - c0 < 240000000u)
+-            if ((done = (REG_READ(0x600a9004u) & (1u << 18)) != 0)) break;
+-        REG_WRITE(0x600a9004u, 0);
+-        REG_WRITE(SRAM_OWNER_REG, owner);
+-        __asm__ __volatile__("fence rw, rw" ::: "memory");
+-        (void)REG_READ(SRAM_OWNER_REG);
+-        portCLEAR_INTERRUPT_MASK_FROM_ISR(irq);
+-        unsigned same = 0, sent = 0, zero = 0, after_sent = 0, holes = 0, first_hole = 0xffffu;
+-        for (unsigned i = 0; i < 16379; i++)
+-            if (ring[i] == 0xA5C33C5Au) {
+-                if (first_hole == 0xffffu) first_hole = i;
+-                holes++;
+-            }
+-        for (unsigned i = 0; i < 4096; i++) {
+-            if (copy[i] == ring[i]) same++;
+-            if (copy[i] == 0xA5C33C5Au) sent++;
+-            if (copy[i] == 0) zero++;
+-            if (ring[i] == 0xA5C33C5Au) after_sent++;
+-        }
+-        char t[200];
+-        snprintf(t, sizeof t, "LIVECHK%s div %u done %d widx %lu..%lu copy_cycles %lu same %u sentinel %u holes %u first %u c0 %08lx r0 %08lx\n",
+-                 ltoggle ? "2" : "", ldiv, done, (unsigned long)widx, (unsigned long)widx_after, (unsigned long)copy_cycles, same, sent, holes, first_hole,
+-                 (unsigned long)copy[100], (unsigned long)ring[100]);
+-        (void)zero;
+-        (void)after_sent;
+-        free(copy);
+-        reply(t);
+-        return;
+-    }
+ #endif
+ #if CONFIG_IDF_TARGET_ESP32C5
+     if (!strcmp(line, "REGS")) { /* lab: the RF dump block as the stock capture left it */
+diff --git a/main/targets/esp32c5/chip.h b/main/targets/esp32c5/chip.h
+index dbbfa4d..a674e0e 100644
+--- a/main/targets/esp32c5/chip.h
++++ b/main/targets/esp32c5/chip.h
+@@ -1,15 +1,17 @@
+ #pragma once
+ #define C5_RING_LAB 1 /* lab build: continuous capture experiments */
+-/* C5_RING_LAB_BANK2: reserving 0x40840000-0x40860000 as well stops the firmware from booting (2026-12-21) */
+ #include "rx_tuning.h"
+ #define SRAM_OWNER_REG 0x60095004u
+ #define IQ_WORDS       16380u
+ #define IQ_BUFFER      ((uint32_t *)0x40830000)
+ #define BURST_ID       "C5SDR"
+-/* C5 ownership bit 1 covers an entire 128 KiB bank. */
+-#ifdef C5_RING_LAB_BANK2
+-/* lab: a second 128 KiB bank for continuous capture (does the firmware still fit?) */
+-SOC_RESERVE_MEMORY_REGION(0x40820000, 0x40860000, c5_rf_dump);
++/* C5 ownership (HP_SYSTEM_SRAM_USAGE_CONF_REG): one bit per 128 KiB bank, and MAC_DUMP_ALLOC
++ * (bit 16) puts the dump in the upper 64 KiB of the bank. The stock capture uses bank 1 upper
++ * (bit 9 + ALLOC, 0x40830000). The lab two-bank ring adds bank 2 lower (bit 10, ALLOC 0,
++ * 0x40840000): the two dump targets are contiguous, so one 128 KiB reservation covers both and
++ * the heap keeps bank 1 lower and bank 2 upper. */
++#ifdef C5_RING_LAB
++SOC_RESERVE_MEMORY_REGION(0x40830000, 0x40850000, c5_rf_dump);
+ #else
+ SOC_RESERVE_MEMORY_REGION(0x40820000, 0x40840000, c5_rf_dump);
+ #endif
+-- 
+2.43.0
+

@@ -285,8 +285,11 @@ pub struct EspProfile {
     pub stream: bool,
     /// in-stream retune `T <MHz> <kHz>` (firmware with IQTUNE)
     pub iq_tune: bool,
-    /// C6 stream: whole-MHz LO plus on-chip NCO (`IQNCO`) instead of the S3's FOFS plan
+    /// C6/C5 stream: whole-MHz LO plus on-chip NCO (`IQNCO`) instead of the S3's FOFS plan
     pub iq_nco: bool,
+    /// input rate of that stream and its `IQS` rate code (C6 16 MS/s code 6, C5 4 MS/s code 5)
+    pub nco_fs: f64,
+    pub nco_code: u32,
     pub min_hz: f64,
     pub max_hz: f64,
     /// snapshot sample rates the firmware offers, Hz (LIMITS?)
@@ -307,6 +310,8 @@ impl EspProfile {
             stream: true,
             iq_tune: false,
             iq_nco: false,
+            nco_fs: 0.0,
+            nco_code: 0,
             min_hz: FMIN,
             max_hz: FMAX,
             burst_rates: vec![80e6, 40e6, 16e6],
@@ -333,13 +338,20 @@ impl EspProfile {
         let fam = it.next()?.strip_suffix("SDR")?.to_string();
         let max_samples = it.nth(2).and_then(|t| t.parse().ok()).unwrap_or(16380);
         let caps = format!(" {} ", caps.trim());
-        let iq_nco = fam == "C6" && caps.contains(" IQS ") && caps.contains(" IQNCO ");
+        let iq_nco = (fam == "C6" || fam == "C5") && caps.contains(" IQS ") && caps.contains(" IQNCO ");
+        let (nco_fs, nco_code) = match (iq_nco, fam.as_str()) {
+            (true, "C6") => (16e6, 6),
+            (true, _) => (4e6, 5),
+            _ => (0.0, 0),
+        };
         let stream = (fam == "S3" && caps.contains(" IQS ")) || iq_nco;
         let mut p = EspProfile {
             chip: fam,
             stream,
             iq_tune: caps.contains(" IQTUNE "),
             iq_nco,
+            nco_fs,
+            nco_code,
             min_hz: 100e6,
             max_hz: 6000e6,
             burst_rates: vec![16e6],
@@ -488,7 +500,11 @@ impl EspSource {
     /// A board that `probe` has identified
     pub fn with_profile(id: UsbId, profile: EspProfile) -> Self {
         let rate = profile.rates()[0];
-        let gain = if profile.iq_nco {
+        // C5 (4 MS/s NCO path): below ~70 the C5's own ADC noise sets the floor (measured
+        // 2026-12-21: C/N0 33/42/44/45 dB-Hz at gain 50/60/70/80 for the same tone)
+        let gain = if profile.iq_nco && profile.nco_fs < 8e6 {
+            72
+        } else if profile.iq_nco {
             50
         } else if profile.stream {
             60
@@ -594,12 +610,17 @@ pub fn leak_offset(nco: i64, rate: f64) -> f64 {
     f - rate * (f / rate).round()
 }
 
-fn start_stream_nco(port: &mut CdcPort, s: &Settings) -> f64 {
+/// on-chip decimation of a C6/C5 narrow stream at `rate`
+pub fn nco_decimation(p: &EspProfile, rate: f64) -> u32 {
+    (p.nco_fs / rate).round() as u32
+}
+
+fn start_stream_nco(port: &mut CdcPort, s: &Settings, p: &EspProfile) -> f64 {
     let (mhz, nco) = nco_plan(s.freq, s.ppm);
     command(port, &format!("FREQ {mhz}"), "OK", Duration::from_millis(1500));
     command(port, &format!("GAIN MANUAL {}", s.gain), "OK", Duration::from_millis(1500));
     command(port, &format!("IQNCO {nco}"), "OK", Duration::from_millis(1500));
-    let _ = port.write(format!("IQS 0 {} 8 6\n", decimation(s.rate)).as_bytes());
+    let _ = port.write(format!("IQS 0 {} 8 {}\n", nco_decimation(p, s.rate), p.nco_code).as_bytes());
     // the stream's centre
     (mhz * 1_000_000 + nco) as f64 / (1.0 - s.ppm * 1e-6)
 }
@@ -698,7 +719,7 @@ fn worker(id: UsbId, sh: Arc<Shared>, sink: Sink) {
                         stop_stream(&mut port);
                     }
                     let resid = if prof.iq_nco {
-                        center = start_stream_nco(&mut port, &want);
+                        center = start_stream_nco(&mut port, &want, &prof);
                         want.freq - center
                     } else {
                         start_stream(&mut port, &want)
@@ -706,6 +727,7 @@ fn worker(id: UsbId, sh: Arc<Shared>, sink: Sink) {
                     iq_w = parser.iq_w();
                     parser = Parser::new(want.rate, resid);
                     if prof.iq_nco {
+                        parser.expect_dec = nco_decimation(&prof, want.rate);
                         let nco = nco_plan(center, want.ppm).1;
                         parser.set_notch(want.rate, leak_offset(nco, want.rate), LEAK_NOTCH_HZ);
                         parser.set_iq_fix(want.rate, -(nco as f64), iq_w);
@@ -759,7 +781,7 @@ fn worker(id: UsbId, sh: Arc<Shared>, sink: Sink) {
                     let resid = if prof.iq_nco {
                         let mut at = c;
                         at.freq = center;
-                        start_stream_nco(&mut port, &at);
+                        start_stream_nco(&mut port, &at, &prof);
                         c.freq - center
                     } else {
                         start_stream(&mut port, &c)
@@ -767,6 +789,7 @@ fn worker(id: UsbId, sh: Arc<Shared>, sink: Sink) {
                     iq_w = parser.iq_w();
                     parser = Parser::new(c.rate, resid);
                     if prof.iq_nco {
+                        parser.expect_dec = nco_decimation(&prof, c.rate);
                         let nco = nco_plan(center, c.ppm).1;
                         parser.set_notch(c.rate, leak_offset(nco, c.rate), LEAK_NOTCH_HZ);
                         parser.set_iq_fix(c.rate, -(nco as f64), iq_w);
@@ -983,10 +1006,20 @@ impl Source for EspSource {
         self.want().rate
     }
 
+    /// The crystal correction reaches the board: FREQ/NCO (stream) and the snapshot LO are planned
+    /// with it. Until 2026-12-21 this fell through to the trait's no-op, so the app's ppm setting
+    /// did nothing on any ESP board.
+    fn set_ppm(&mut self, ppm: f64) -> Result<(), SourceError> {
+        self.set_want(|w| w.ppm = ppm);
+        Ok(())
+    }
+
     fn set_gain(&mut self, db: Option<f32>) -> Result<(), SourceError> {
         let (lo, hi) = (self.profile.gain_min, self.profile.gain_max);
         let stream = self.profile.stream;
-        let auto = if self.profile.iq_nco {
+        let auto = if self.profile.iq_nco && self.profile.nco_fs < 8e6 {
+            72
+        } else if self.profile.iq_nco {
             50
         } else if stream {
             60
@@ -1096,6 +1129,31 @@ mod tests {
         assert_eq!(c5.gain_max, 63);
         assert_eq!(c5.rates()[0], 4e6); // narrowest span first
         assert_eq!(c5.name(), "ESP-SDR (ESP32-C5)");
+        // a real C5 (DevKit, 2026-12-21, firmware 3ab3b65): snapshots, 2.4 and 5 GHz
+        let c5 = EspProfile::from_replies(
+            "C5SDR 6 burst 16380",
+            "CAPS VERSION GPIO SPEC SPECN SPECCAPS SPECSTAT DCT UARTBAUD RXLIMITS GAIN HWAGC IQ8 SERIALLEASE TUNEEXT LPF LPF12 ALPF DUALSERIAL",
+            Some("RANGE 100 6000 1"),
+            Some(r#"LIMITS {"gain":[0,79,1],"bandwidth":[11,48,1,0],"rates":[80000000,40000000,20000000,10000000,8000000,4000000],"bits":[8,10]}"#),
+        )
+        .unwrap();
+        assert!(!c5.stream && !c5.iq_nco);
+        assert_eq!((c5.min_hz, c5.max_hz, c5.gain_max), (2150e6, 6000e6, 79));
+        // with the two-bank firmware (CAPS ... IQS IQNCO): narrow I/Q from 4 MS/s
+        let c5s = EspProfile::from_replies(
+            "C5SDR 6 burst 16380",
+            "CAPS VERSION GPIO SPEC GAIN HWAGC IQ8 LPF LPF12 IQS IQNCO ALPF DUALSERIAL",
+            Some("RANGE 100 6000 1"),
+            Some(r#"LIMITS {"gain":[0,79,1],"bandwidth":[11,48,1,0],"rates":[80000000,40000000,20000000,10000000,8000000,4000000],"bits":[8,10]}"#),
+        )
+        .unwrap();
+        assert!(c5s.stream && c5s.iq_nco);
+        assert_eq!((c5s.nco_fs, c5s.nco_code), (4e6, 5));
+        assert_eq!(c5s.rates(), RATES.to_vec());
+        assert_eq!(nco_decimation(&c5s, 250e3), 16);
+        assert_eq!(nco_decimation(&c5s, 62.5e3), 64);
+        assert_eq!(c5.rates(), vec![4e6, 8e6, 10e6, 20e6, 40e6, 80e6]);
+        assert!(c5.rates().iter().all(|&r| rate_code(r).is_some()));
         let s3 = EspProfile::from_replies("S3SDR 6 burst 16380", "CAPS IQS IQTUNE VERSION", Some("RANGE 100 6000 1"), None).unwrap();
         assert!(s3.stream && s3.iq_tune);
         assert_eq!((s3.min_hz, s3.max_hz), (FMIN, FMAX));
@@ -1108,6 +1166,7 @@ mod tests {
         )
         .unwrap();
         assert!(c6.stream && c6.iq_nco && !c6.iq_tune);
+        assert_eq!(nco_decimation(&c6, 250e3), 64);
         assert_eq!((c6.min_hz, c6.max_hz), (2150e6, 2900e6)); // S band only, not the synthesizer's reach
         assert_eq!(c6.rates(), RATES.to_vec());
         let c6_old = EspProfile::from_replies("C6SDR 6 burst 16380", "CAPS VERSION SPEC GAIN", None, None).unwrap();

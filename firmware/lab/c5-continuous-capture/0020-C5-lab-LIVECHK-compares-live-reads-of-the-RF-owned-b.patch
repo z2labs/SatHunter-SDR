@@ -1,0 +1,84 @@
+From 5e594c672eced3a219823aa3574fede5d7341b18 Mon Sep 17 00:00:00 2001
+From: Zoltan Doczi <zoltan.doczi@gmail.com>
+Date: Mon, 21 Dec 2026 16:10:27 +0100
+Subject: [PATCH 20/21] C5 lab: LIVECHK compares live reads of the RF-owned
+ bank with the final data
+
+---
+ main/families/c5_c6_c61/receiver.c | 60 ++++++++++++++++++++++++++++++
+ 1 file changed, 60 insertions(+)
+
+diff --git a/main/families/c5_c6_c61/receiver.c b/main/families/c5_c6_c61/receiver.c
+index 09abd71..15545b8 100644
+--- a/main/families/c5_c6_c61/receiver.c
++++ b/main/families/c5_c6_c61/receiver.c
+@@ -540,6 +540,66 @@ static void handle_command(char *line) {
+ #endif
+ #if CONFIG_IDF_TARGET_ESP32C5 && defined(C5_RING_LAB)
+     if (c5_iqs_command(line)) return;
++    unsigned ldiv;
++    if (sscanf(line, "LIVECHK %u %c", &ldiv, &extra) == 1 && ldiv <= 5) {
++        /* lab: are words read while the RF owns the bank the words it wrote? A finite 16380-pair
++         * dump; once the write index passes 9000, copy words 0..4095 live; compare after release. */
++        volatile uint32_t *const ring = (uint32_t *)0x40820000;
++        uint32_t *copy = heap_caps_malloc(4096 * 4, MALLOC_CAP_8BIT);
++        if (!copy) {
++            reply("ERR memory\n");
++            return;
++        }
++        for (unsigned i = 0; i < 16384; i++) ring[i] = 0xA5C33C5Au;
++        const uint32_t owner = REG_READ(SRAM_OWNER_REG);
++        unsigned irq = portSET_INTERRUPT_MASK_FROM_ISR();
++        REG_WRITE(0x600a9004u, 0);
++        REG_WRITE(0x600a900cu, 0);
++        REG_WRITE(0x600a9c04u, 0xffffffffu);
++        REG_SET_BIT(0x600a0800u, 4);
++        REG_WRITE(0x600a9008u, (REG_READ(0x600a9008u) & ~0x00fe0000u) | (15u << 17) | (ldiv << 21));
++        REG_WRITE(0x600a9018u, (REG_READ(0x600a9018u) & ~0x01ffffffu) | 24u | (25u << 6) | (26u << 12) | (27u << 18) | (1u << 24));
++        REG_CLR_BIT(0x600a20b4u, 1);
++        REG_WRITE(SRAM_OWNER_REG, (owner & ~0x1ff00u) | (1u << 9));
++        __asm__ __volatile__("fence rw, rw" ::: "memory");
++        (void)REG_READ(SRAM_OWNER_REG);
++        const uint32_t n = 16379u;
++        REG_WRITE(0x600a9004u, n | (1u << 18));
++        REG_WRITE(0x600a9004u, n);
++        REG_WRITE(0x600a9004u, n | (1u << 31));
++        REG_WRITE(0x600a9004u, n | (1u << 31) | (1u << 19));
++        REG_WRITE(0x600a9004u, n | (1u << 31));
++        const uint32_t c0 = esp_cpu_get_cycle_count();
++        uint32_t widx = 0;
++        while (esp_cpu_get_cycle_count() - c0 < 240000000u) {
++            widx = REG_READ(0x600a9008u) & 0x3fffu;
++            if (widx >= 9000u) break;
++        }
++        const uint32_t t0 = esp_cpu_get_cycle_count();
++        for (unsigned i = 0; i < 4096; i++) copy[i] = ring[i];
++        const uint32_t copy_cycles = esp_cpu_get_cycle_count() - t0;
++        bool done = false;
++        while (esp_cpu_get_cycle_count() - c0 < 240000000u)
++            if ((done = (REG_READ(0x600a9004u) & (1u << 18)) != 0)) break;
++        REG_WRITE(0x600a9004u, 0);
++        REG_WRITE(SRAM_OWNER_REG, owner);
++        __asm__ __volatile__("fence rw, rw" ::: "memory");
++        (void)REG_READ(SRAM_OWNER_REG);
++        portCLEAR_INTERRUPT_MASK_FROM_ISR(irq);
++        unsigned same = 0, sent = 0, zero = 0, after_sent = 0;
++        for (unsigned i = 0; i < 4096; i++) {
++            if (copy[i] == ring[i]) same++;
++            if (copy[i] == 0xA5C33C5Au) sent++;
++            if (copy[i] == 0) zero++;
++            if (ring[i] == 0xA5C33C5Au) after_sent++;
++        }
++        char t[200];
++        snprintf(t, sizeof t, "LIVECHK div %u done %d widx %lu copy_cycles %lu same %u sentinel %u zero %u after_sentinel %u c0 %08lx r0 %08lx\n", ldiv, done,
++                 (unsigned long)widx, (unsigned long)copy_cycles, same, sent, zero, after_sent, (unsigned long)copy[100], (unsigned long)ring[100]);
++        free(copy);
++        reply(t);
++        return;
++    }
+ #endif
+ #if CONFIG_IDF_TARGET_ESP32C5
+     if (!strcmp(line, "REGS")) { /* lab: the RF dump block as the stock capture left it */
+-- 
+2.43.0
+

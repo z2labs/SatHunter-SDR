@@ -5,6 +5,10 @@ import numpy as np
 
 port = sys.argv[1] if len(sys.argv) > 1 else "COM9"
 vga = int(sys.argv[2]) if len(sys.argv) > 2 else 0
+# C6: 16 MS/s (rate code 6, dec 64); C5: 4 MS/s (rate code 5, dec 16)
+RATE_CODE = int(sys.argv[3]) if len(sys.argv) > 3 else 6
+FS_IN = {6: 16e6, 5: 4e6}[RATE_CODE]
+DEC = int(sys.argv[4]) if len(sys.argv) > 4 else (64 if RATE_CODE == 6 else 16)
 LO = 2440  # C6 LO, MHz
 HLO = 2439.3e6  # HackRF LO (its own DC stays away from the test band)
 
@@ -25,8 +29,10 @@ def cmd(c, w=2):
     return o.decode(errors="replace").strip()
 print(cmd("SYNC 5"), cmd(f"FREQ {LO}"), cmd("GAIN MANUAL 40"))
 
-def capture(nco, dec=64, ms=1500):
-    cmd(f"IQNCO {nco}"); p.write(f"IQS {ms} {dec} 8 6\n".encode()); buf = b""; end = time.time() + ms / 1000 + 3
+stats = []
+def capture(nco, dec=None, ms=1500):
+    dec = dec or DEC
+    cmd(f"IQNCO {nco}"); p.write(f"IQS {ms} {dec} 8 {RATE_CODE}\n".encode()); buf = b""; end = time.time() + ms / 1000 + 3
     while time.time() < end:
         buf += p.read(65536)
         e = buf.find(b"IQSEND")
@@ -40,8 +46,11 @@ def capture(nco, dec=64, ms=1500):
         if zlib.crc32(buf[k:e_]) == struct.unpack_from("<I", buf, e_)[0]:
             a = np.frombuffer(buf[k + 24:e_], np.int8).astype(float); xs.append(a[0::2] - 1j * a[1::2])  # conjugate: RF orientation
         pos = e_ + 4
+    e = buf.find(b"IQSEND"); stats.append(buf[e:buf.find(b"\n", e)].decode(errors="replace") if e >= 0 else "no IQSEND")
+    if not xs:
+        return np.zeros(4096), np.zeros(4096), 0.0
     x = np.concatenate(xs); clip = float(np.mean(np.abs(np.r_[x.real, x.imag]) >= 127))
-    x -= x.mean(); n = 4096; m = len(x) // n; fs = 16e6 / dec
+    x -= x.mean(); n = 4096; m = len(x) // n; fs = FS_IN / dec
     S = np.mean([np.abs(np.fft.fftshift(np.fft.fft(x[j*n:(j+1)*n] * np.hanning(n)))) ** 2 for j in range(m)], axis=0)
     f = (np.arange(n) - n // 2) / n * fs; db = 10 * np.log10(S + 1e-9)
     return f, db, clip
@@ -70,3 +79,4 @@ for target, off in ((37_000, 0), (37_000, 20_000), (37_000, -20_000), (223_500, 
     print(f"  tone at centre{off/1e3:+.0f}k (nco {target/1e3:+.1f}k): seen at {main[0]/1e3:+.2f} kHz, {main[1]:.1f} dB over floor,"
           f" clip {c*100:.2f} %; others (kHz, dBc): {others}")
 gen(cmd="silence")
+print("stream reports:", *stats[:3], sep="\n  ")

@@ -1,0 +1,111 @@
+From 162c1cc177934a3a8be3160deb916748a4d4454c Mon Sep 17 00:00:00 2001
+From: Zoltan Doczi <zoltan.doczi@gmail.com>
+Date: Mon, 21 Dec 2026 15:01:42 +0100
+Subject: [PATCH 13/21] C5 lab: second 128 KiB bank reserved, MCAP
+ ownership-bit probe
+
+---
+ main/families/c5_c6_c61/receiver.c | 57 ++++++++++++++++++++++++++++++
+ main/targets/esp32c5/chip.h        |  6 ++++
+ 2 files changed, 63 insertions(+)
+
+diff --git a/main/families/c5_c6_c61/receiver.c b/main/families/c5_c6_c61/receiver.c
+index 3b11b3f..dbb5a4f 100644
+--- a/main/families/c5_c6_c61/receiver.c
++++ b/main/families/c5_c6_c61/receiver.c
+@@ -18,6 +18,7 @@
+ #include "nvs_flash.h"
+ #include "soc/soc.h"
+ #include "riscv/rv_utils.h"
++#include "esp_heap_caps.h"
+ #include "hal/usb_serial_jtag_ll.h"
+ 
+ #ifndef CONFIG_IDF_TARGET_ESP32C6
+@@ -408,6 +409,62 @@ static void handle_command(char *line) {
+     unsigned n;
+     unsigned rate __attribute__((unused)); /* only the diagnostic probes use it */
+     char extra;
++#if CONFIG_IDF_TARGET_ESP32C5 && defined(C5_RING_LAB)
++    unsigned mn, mdiv, mbit;
++    if (sscanf(line, "MCAP %u %u %u %c", &mn, &mdiv, &mbit, &extra) == 3 && mn >= 64 && mn <= 16380 && mdiv <= 5 &&
++        mbit >= 8 && mbit <= 16) {
++        /* lab: a C61-style manual snapshot with one SRAM ownership bit; which 64 KiB block got written? */
++        volatile uint32_t *const blk[4] = {(uint32_t *)0x40820000, (uint32_t *)0x40830000, (uint32_t *)0x40840000,
++                                           (uint32_t *)0x40850000};
++        for (unsigned k = 0; k < 4; k++)
++            for (unsigned i = 0; i < 16384; i++) blk[k][i] = 0xA5C33C5Au;
++        const uint32_t owner = REG_READ(SRAM_OWNER_REG);
++        REG_WRITE(0x600a9004u, 0);
++        REG_WRITE(0x600a900cu, 0);
++        REG_WRITE(0x600a9c04u, 0xffffffffu);
++        REG_SET_BIT(0x600a0800u, 4);
++        REG_WRITE(0x600a9008u, (REG_READ(0x600a9008u) & ~0x00fe0000u) | (15u << 17) | (mdiv << 21));
++        REG_WRITE(0x600a9018u, (REG_READ(0x600a9018u) & ~0x01ffffffu) | 24u | (25u << 6) | (26u << 12) | (27u << 18) | (1u << 24));
++        REG_CLR_BIT(0x600a20b4u, 1);
++        REG_WRITE(SRAM_OWNER_REG, (owner & ~0x1ff00u) | (1u << mbit));
++        __asm__ __volatile__("fence rw, rw" ::: "memory");
++        (void)REG_READ(SRAM_OWNER_REG);
++        const uint32_t n = mn - 1u;
++        REG_WRITE(0x600a9004u, n | (1u << 18));
++        REG_WRITE(0x600a9004u, n);
++        REG_WRITE(0x600a9004u, n | (1u << 31));
++        REG_WRITE(0x600a9004u, n | (1u << 31) | (1u << 19));
++        REG_WRITE(0x600a9004u, n | (1u << 31));
++        const int64_t t0 = esp_timer_get_time(), deadline = t0 + 20000;
++        bool done;
++        do {
++            done = (REG_READ(0x600a9004u) & (1u << 18)) != 0;
++        } while (!done && esp_timer_get_time() < deadline);
++        const unsigned us = (unsigned)(esp_timer_get_time() - t0);
++        const uint32_t widx = REG_READ(0x600a9008u);
++        REG_WRITE(0x600a9004u, 0);
++        REG_WRITE(SRAM_OWNER_REG, owner);
++        __asm__ __volatile__("fence rw, rw" ::: "memory");
++        (void)REG_READ(SRAM_OWNER_REG);
++        unsigned changed[4], first[4];
++        for (unsigned k = 0; k < 4; k++) {
++            changed[k] = 0;
++            first[k] = 0xffffu;
++            for (unsigned i = 0; i < 16384; i++)
++                if (blk[k][i] != 0xA5C33C5Au) {
++                    if (first[k] == 0xffffu) first[k] = i;
++                    changed[k]++;
++                }
++        }
++        char t[256];
++        snprintf(t, sizeof t, "MCAP bit %u done %d us %u widx %08lx changed %u %u %u %u first %u %u %u %u heap %u min %u\n", mbit,
++                 done, us, (unsigned long)widx, changed[0], changed[1], changed[2], changed[3], first[0], first[1], first[2],
++                 first[3], (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
++                 (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT));
++        reply(t);
++        return;
++    }
++#endif
+ #if CONFIG_IDF_TARGET_ESP32C5
+     if (!strcmp(line, "REGS")) { /* lab: the RF dump block as the stock capture left it */
+         static const uint32_t a[] = {0x60095004u, 0x600a0800u, 0x600a20b4u, 0x600a9c04u};
+diff --git a/main/targets/esp32c5/chip.h b/main/targets/esp32c5/chip.h
+index a2cb900..b1ab381 100644
+--- a/main/targets/esp32c5/chip.h
++++ b/main/targets/esp32c5/chip.h
+@@ -1,11 +1,17 @@
+ #pragma once
++#define C5_RING_LAB 1 /* lab build: continuous capture experiments */
+ #include "rx_tuning.h"
+ #define SRAM_OWNER_REG 0x60095004u
+ #define IQ_WORDS       16380u
+ #define IQ_BUFFER      ((uint32_t *)0x40830000)
+ #define BURST_ID       "C5SDR"
+ /* C5 ownership bit 1 covers an entire 128 KiB bank. */
++#ifdef C5_RING_LAB
++/* lab: a second 128 KiB bank for continuous capture (does the firmware still fit?) */
++SOC_RESERVE_MEMORY_REGION(0x40820000, 0x40860000, c5_rf_dump);
++#else
+ SOC_RESERVE_MEMORY_REGION(0x40820000, 0x40840000, c5_rf_dump);
++#endif
+ extern void adctrig(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+ static bool stock_capture(unsigned n, unsigned divider) {
+     adctrig(n - 1, 0, 0, divider * 2, 0, 0, 0, 0, 0);
+-- 
+2.43.0
+

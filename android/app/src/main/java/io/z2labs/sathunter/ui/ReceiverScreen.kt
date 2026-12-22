@@ -510,7 +510,11 @@ private fun TopBar(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(start = 4.dp)) {
                 LevelLine(st)
-                val base = if (st.sourceStatus.isNotEmpty()) "${st.sourceName} · ${st.sourceStatus}" else st.sourceName
+                val base = when {
+                    !st.running && st.devices.isEmpty() && st.source != "demo" -> "No SDR connected: plug one in, or pick Demo in Settings"
+                    st.sourceStatus.isNotEmpty() -> "${st.sourceName} · ${st.sourceStatus}"
+                    else -> st.sourceName
+                }
                 // Blocks lost because the DSP fell behind: the spectrum and audio are then not
                 // what is on the air; show it instead of hiding it
                 val src = if (st.dropped > 0) "$base · ${st.dropped} blocks dropped (CPU)" else base

@@ -1,0 +1,93 @@
+From f2029dd8121f77fdd6f8478366ccfb22e33ed5cf Mon Sep 17 00:00:00 2001
+From: Zoltan Doczi <zoltan.doczi@gmail.com>
+Date: Mon, 21 Dec 2026 15:30:10 +0100
+Subject: [PATCH 15/21] C5 lab: RCAP circular dump into one bank while the CPU
+ reads behind the write index
+
+---
+ main/families/c5_c6_c61/receiver.c | 69 ++++++++++++++++++++++++++++++
+ 1 file changed, 69 insertions(+)
+
+diff --git a/main/families/c5_c6_c61/receiver.c b/main/families/c5_c6_c61/receiver.c
+index e94a8fc..b75c9b1 100644
+--- a/main/families/c5_c6_c61/receiver.c
++++ b/main/families/c5_c6_c61/receiver.c
+@@ -466,6 +466,75 @@ static void handle_command(char *line) {
+         return;
+     }
+ #endif
++#if CONFIG_IDF_TARGET_ESP32C5 && defined(C5_RING_LAB)
++    unsigned rms_, rdiv;
++    if (sscanf(line, "RCAP %u %u %c", &rms_, &rdiv, &extra) == 2 && rms_ >= 1 && rms_ <= 2000 && rdiv <= 5) {
++        /* lab: circular dump into the one RF bank (owner bit 9, ring at 0x40820000) while the CPU reads
++         * behind the write index. Can the CPU read RF-owned memory, and does the index run at the rate? */
++        volatile uint32_t *const ring = (uint32_t *)0x40820000;
++        for (unsigned i = 0; i < 16384; i++) ring[i] = 0xA5C33C5Au;
++        const uint32_t owner = REG_READ(SRAM_OWNER_REG);
++        const uint32_t ctrl = 0x00024000u;
++        unsigned irq = portSET_INTERRUPT_MASK_FROM_ISR();
++        REG_WRITE(0x600a9004u, 0);
++        REG_WRITE(0x600a9018u, (REG_READ(0x600a9018u) & ~0x01ffffffu) | 24u | (25u << 6) | (26u << 12) | (27u << 18) | (1u << 24));
++        REG_WRITE(0x600a900cu, 0);
++        REG_WRITE(0x600a9c04u, 0xffffffffu);
++        REG_SET_BIT(0x600a0800u, 4);
++        REG_CLR_BIT(0x600a20b4u, 1);
++        REG_WRITE(0x600a9008u, (REG_READ(0x600a9008u) & ~0x00fe0000u) | (15u << 17) | (rdiv << 21));
++        REG_WRITE(0x600a9004u, ctrl | (1u << 18));
++        REG_WRITE(0x600a9004u, ctrl);
++        REG_WRITE(SRAM_OWNER_REG, (owner & ~0x1ff00u) | (1u << 9));
++        __asm__ __volatile__("fence rw, rw" ::: "memory");
++        (void)REG_READ(SRAM_OWNER_REG);
++        REG_WRITE(0x600a9004u, ctrl | 0x80000000u);
++        const uint32_t c0 = esp_cpu_get_cycle_count();
++        const uint32_t span = (uint32_t)rms_ * 240000u;
++        uint32_t last = REG_READ(0x600a9008u) & 0x3fffu, w0 = last;
++        uint64_t pairs = 0;
++        unsigned reads = 0, live = 0, stale = 0, polls = 0, maxstep = 0;
++        uint32_t probe_idx = 0, probe_val = 0;
++        bool have_probe = false;
++        while (esp_cpu_get_cycle_count() - c0 < span) {
++            const uint32_t w = REG_READ(0x600a9008u) & 0x3fffu;
++            const uint32_t step = (w - last) & 0x3fffu;
++            if (step > maxstep) maxstep = step;
++            pairs += step;
++            last = w;
++            polls++;
++            const uint32_t i = (w - 1024u) & 0x3fffu; /* written ~1024 pairs ago */
++            const uint32_t v = ring[i];
++            reads++;
++            if (v != 0xA5C33C5Au) live++;
++            if (!have_probe && pairs > 20000u) {
++                probe_idx = i;
++                probe_val = v;
++                have_probe = true;
++            } else if (have_probe && v == probe_val && i == probe_idx) {
++                stale++;
++            }
++            const uint32_t t = esp_cpu_get_cycle_count();
++            while (esp_cpu_get_cycle_count() - t < 2400u) {} /* ~10 us */
++        }
++        REG_WRITE(0x600a9004u, ctrl);
++        REG_WRITE(SRAM_OWNER_REG, owner);
++        __asm__ __volatile__("fence rw, rw" ::: "memory");
++        (void)REG_READ(SRAM_OWNER_REG);
++        portCLEAR_INTERRUPT_MASK_FROM_ISR(irq);
++        unsigned after = 0;
++        for (unsigned k = 0; k < 16384; k++)
++            if (ring[k] != 0xA5C33C5Au) after++;
++        const uint32_t again = ring[probe_idx];
++        char t[256];
++        snprintf(t, sizeof t, "RCAP ms %u div %u w0 %lu pairs %llu rate %lu polls %u maxstep %u reads %u live %u after %u probe %lu %08lx now %08lx\n",
++                 rms_, rdiv, (unsigned long)w0, (unsigned long long)pairs, (unsigned long)(pairs * 1000u / rms_), polls, maxstep, reads,
++                 live, after, (unsigned long)probe_idx, (unsigned long)probe_val, (unsigned long)again);
++        (void)stale;
++        reply(t);
++        return;
++    }
++#endif
+ #if CONFIG_IDF_TARGET_ESP32C5
+     if (!strcmp(line, "REGS")) { /* lab: the RF dump block as the stock capture left it */
+         static const uint32_t a[] = {0x60095004u, 0x600a0800u, 0x600a20b4u, 0x600a9c04u};
+-- 
+2.43.0
+

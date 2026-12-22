@@ -1,0 +1,137 @@
+{
+ "freq": 2440300000.0,
+ "gain": 75.0,
+ "note": "over the air, HackRF nominal levels (relative)",
+ "rows": [
+  {
+   "level_dbm": -25.0,
+   "peak_snr_db": 54.174825653082976,
+   "cn0_dbhz": 75.04092621676543,
+   "offset_hz": 6.4264235496521,
+   "peak_dbfs": 11.095168463696993,
+   "cw_text": "T AVV DE HG0LAB TEST VVV DE HG0LAB TEST VH",
+   "cw_ok": true,
+   "g3ruh_frames": 77,
+   "g3ruh_success": 0.9870878407907214
+  },
+  {
+   "level_dbm": -30.0,
+   "peak_snr_db": 49.30135200867024,
+   "cn0_dbhz": 70.16745257235269,
+   "offset_hz": 132.35852909088135,
+   "peak_dbfs": 6.108770790905471,
+   "cw_text": "UVV DE HG0LAB TEST VVV DE HG0LAB TEST VH",
+   "cw_ok": true,
+   "g3ruh_frames": 71,
+   "g3ruh_success": 0.9095328616910405
+  },
+  {
+   "level_dbm": -35.0,
+   "peak_snr_db": 43.52884315215077,
+   "cn0_dbhz": 64.39494371583322,
+   "offset_hz": 108.31548547744751,
+   "peak_dbfs": 0.18791518407286628,
+   "cw_text": "AVV DE HG0LAB TEST VVV DE HG0LAB TEST VH",
+   "cw_ok": true,
+   "g3ruh_frames": 47,
+   "g3ruh_success": 0.6043394774217874
+  },
+  {
+   "level_dbm": -40.0,
+   "peak_snr_db": 37.75354207306005,
+   "cn0_dbhz": 58.6196426367425,
+   "offset_hz": 84.75813245773315,
+   "peak_dbfs": -4.944338269189066,
+   "cw_text": "UVV DE HG0LAB TEST VVV DE HG0LAB TEST VS",
+   "cw_ok": true,
+   "g3ruh_frames": 24,
+   "g3ruh_success": 0.3084590481465912
+  },
+  {
+   "level_dbm": -45.0,
+   "peak_snr_db": 33.04232568687078,
+   "cn0_dbhz": 53.90842625055323,
+   "offset_hz": 153.42618370056152,
+   "peak_dbfs": -9.387532897983078,
+   "cw_text": "AVV DE HG0LAB TEST VVV DE HG0LAB TEST VVV",
+   "cw_ok": true,
+   "g3ruh_frames": 67,
+   "g3ruh_success": 0.8635882944177564
+  },
+  {
+   "level_dbm": -50.0,
+   "peak_snr_db": 31.85309954979916,
+   "cn0_dbhz": 52.719200113481605,
+   "offset_hz": 107.72458839416504,
+   "peak_dbfs": -13.995892056656897,
+   "cw_text": "UVV DE HG0LAB TEST VVV DE HG0LAB TEST VH",
+   "cw_ok": true,
+   "g3ruh_frames": 16,
+   "g3ruh_success": 0.20583611552143538
+  },
+  {
+   "level_dbm": -55.0,
+   "peak_snr_db": 27.075665938445525,
+   "cn0_dbhz": 47.94176650212797,
+   "offset_hz": 134.2938461303711,
+   "peak_dbfs": -19.397053011500752,
+   "cw_text": "UVV DE HG0LAB TEST VVV DE HG0LAB TEST VH",
+   "cw_ok": true,
+   "g3ruh_frames": 0,
+   "g3ruh_success": 0.0
+  },
+  {
+   "level_dbm": -60.0,
+   "peak_snr_db": 22.543903393290737,
+   "cn0_dbhz": 43.410003956973185,
+   "offset_hz": 60.57134532928467,
+   "peak_dbfs": -23.949588311876575,
+   "cw_text": "UVV DE HG0LAB TEST VVV DE HG0LAB TEST VI",
+   "cw_ok": true,
+   "g3ruh_frames": 0,
+   "g3ruh_success": 0.0
+  },
+  {
+   "level_dbm": -65.0,
+   "peak_snr_db": 17.1975957905257,
+   "cn0_dbhz": 38.06369635420815,
+   "offset_hz": 39.66910266876221,
+   "peak_dbfs": -28.750134059107715,
+   "cw_text": "UVV DE HG0LAB TEST UVV DE HG0LAB TEST VH",
+   "cw_ok": false,
+   "g3ruh_frames": 0,
+   "g3ruh_success": 0.0
+  },
+  {
+   "level_dbm": -70.0,
+   "peak_snr_db": 12.890944601468135,
+   "cn0_dbhz": 33.75704516515058,
+   "offset_hz": 43.321701526641846,
+   "peak_dbfs": -33.617190813377064,
+   "cw_text": "UVV DE HG0LAB TE S ET VVV DE HG0LAB TESN V",
+   "cw_ok": false,
+   "g3ruh_frames": 0,
+   "g3ruh_success": 0.0
+  }
+ ],
+ "c6_offset_hz": 26232.616130828857,
+ "floor": {
+  "bin_hz": 61.03515625,
+  "bw": 2000.0,
+  "center_hz": 2440250000.0,
+  "channel_snr_db": -271.18230703542577,
+  "cn0_dbhz": 20.70954112916236,
+  "hz": 2440300000.0,
+  "noise_dbfs_per_bin": -44.00283236335308,
+  "offset_hz": 902.0790839195251,
+  "offset_ppm": 0.3696590927015224,
+  "ok": true,
+  "peak_dbfs": -44.159391797873155,
+  "peak_hz": 2440300902.079084,
+  "peak_snr_db": -0.15655943452008242,
+  "rate": 250000.0,
+  "rows": 92,
+  "secs": 3.018875259
+ },
+ "finished": "20:51:15"
+}

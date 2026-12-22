@@ -1,0 +1,35 @@
+From 599e95b44721c71b353732ec1f033964cc1fc603 Mon Sep 17 00:00:00 2001
+From: Zoltan Doczi <zoltan.doczi@gmail.com>
+Date: Mon, 21 Dec 2026 15:56:11 +0100
+Subject: [PATCH 18/21] C5 lab: no USB driver call before the stream (the
+ serial layer owns the port)
+
+---
+ main/families/c5_c6_c61/c5_iq.h | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/main/families/c5_c6_c61/c5_iq.h b/main/families/c5_c6_c61/c5_iq.h
+index 4746732..977b02f 100644
+--- a/main/families/c5_c6_c61/c5_iq.h
++++ b/main/families/c5_c6_c61/c5_iq.h
+@@ -13,6 +13,8 @@
+ #include <string.h>
+ #include "esp_cpu.h"
+ #include "esp_rom_crc.h"
++#include "rom/ets_sys.h"
++#include "esp_rom_sys.h"
+ #include "esp_timer.h"
+ #include "esp_heap_caps.h"
+ #include "freertos/FreeRTOS.h"
+@@ -201,7 +203,7 @@ static bool c5iq_run(unsigned ms, unsigned dec, unsigned shift_req) {
+     char s[96];
+     snprintf(s, sizeof s, "IQS %u %u 8 %u 0 %u\n", 4000000u / dec, dec, (unsigned)c5iq->shift, frequency_mhz);
+     reply(s);
+-    (void)usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(50));
++    esp_rom_delay_us(3000); /* let the reply leave (no USB driver here: the serial layer owns the port) */
+ 
+     for (unsigned i = 0; i < C5IQ_PAIRS; i++) C5IQ_RING[i] = C5IQ_SENTINEL;
+     const uint32_t owner = REG_READ(SRAM_OWNER_REG);
+-- 
+2.43.0
+

@@ -5,8 +5,9 @@ name: ESP-SDR firmware (experiments)
 # artifacts (not bundled in the app).
 
 on:
+  workflow_dispatch:
   push:
-    paths: [firmware/patches-dev/**]
+    paths: [firmware/patches-dev/**, .github/workflows/esp-firmware-dev.yml]
 
 permissions:
   contents: write
@@ -22,7 +23,8 @@ jobs:
       - id: pin
         run: |
           echo "commit=$(jq -r .commit app/firmware/esp-sdr.json)" >> "$GITHUB_OUTPUT"
-          echo "targets=$(tr '\n' ' ' < app/firmware/patches-dev/targets)" >> "$GITHUB_OUTPUT"
+          # targets: bundled into the app; lab-targets: built for lab tests only
+          echo "targets=$(cat app/firmware/patches-dev/targets app/firmware/patches-dev/lab-targets 2>/dev/null | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           repository: ESPARGOS/esp-sdr
@@ -62,6 +64,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           (cd artifacts && zip -qr ../esp-fw-dev.zip .)
+          # ELF and map files of the lab targets, for decoding crash dumps
+          mkdir -p elf
+          for t in $(cat app/firmware/patches-dev/lab-targets 2>/dev/null); do
+            find fw -path "*build-$t*" \( -name "esp_sdr.elf" -o -name "esp_sdr.map" \) -exec cp {} elf/ \; -exec sh -c 'mv "elf/$(basename "$1")" "elf/'"$t"'-$(basename "$1")"' _ {} \;
+          done
+          (cd elf && zip -q ../esp-fw-dev-elf.zip * 2>/dev/null) || true
           gh release delete esp-fw-dev -y --cleanup-tag -R "$GITHUB_REPOSITORY" 2>/dev/null || true
-          gh release create esp-fw-dev esp-fw-dev.zip -R "$GITHUB_REPOSITORY" --prerelease --title "ESP-SDR firmware experiment" \
+          gh release create esp-fw-dev esp-fw-dev.zip $( [ -f esp-fw-dev-elf.zip ] && echo esp-fw-dev-elf.zip ) -R "$GITHUB_REPOSITORY" --prerelease --title "ESP-SDR firmware experiment" \
             --notes "Upstream ESP-SDR ${{ steps.pin.outputs.commit }} with firmware/patches-dev from ${{ github.sha }}. For lab tests only."
