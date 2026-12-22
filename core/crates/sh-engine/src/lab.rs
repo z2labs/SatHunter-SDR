@@ -56,8 +56,11 @@ pub(crate) struct Lab {
 const TAP_ROWS: usize = 30 * 60; // ~60 s of rows at 30 fps
 const TAP_AUDIO: usize = 48_000 * 125; // /audio?secs= up to 120 s (a whole SSTV picture)
 
+/// The phone's offset from UTC, seconds (set by the app: `utc_offset`); the lab log shows local time
+pub(crate) static UTC_OFFSET_S: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
 fn clock() -> String {
-    let t = now_unix() as i64;
+    let t = now_unix() as i64 + UTC_OFFSET_S.load(Ordering::Relaxed);
     format!("{:02}:{:02}:{:02}", t.rem_euclid(86_400) / 3600, t.rem_euclid(3600) / 60, t.rem_euclid(60))
 }
 

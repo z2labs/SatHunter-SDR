@@ -252,6 +252,7 @@ class Engine(dataDir: String) {
 
     init {
         Native.init(dataDir)
+        utcOffset()
         scope.launch {
             centerReq.collect { hz ->
                 if (hz != null) {
@@ -355,8 +356,11 @@ class Engine(dataDir: String) {
     fun centerTuning(on: Boolean) = async("center_tuning", JSONObject().put("on", on))
     fun biasTee(on: Boolean) = async("bias_tee", JSONObject().put("on", on))
     fun ppm(ppm: Double) = async("ppm", JSONObject().put("ppm", ppm))
-    fun debugMode(on: Boolean) = async("debug_mode", JSONObject().put("on", on))
+    fun debugMode(on: Boolean) { if (on) utcOffset(); async("debug_mode", JSONObject().put("on", on)) }
     fun labPin(pin: String) = async("lab_pin", JSONObject().put("pin", pin))
+    /** Local time in the lab log: the zone's offset now (sent again when the lab link is switched on). */
+    fun utcOffset() = async("utc_offset", JSONObject().put("minutes",
+        java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000))
     fun aprs(on: Boolean) = async("aprs", JSONObject().put("on", on))
     fun aprsClear() = async("aprs_clear")
     fun plugins(on: Boolean) = async("plugins", JSONObject().put("on", on))
