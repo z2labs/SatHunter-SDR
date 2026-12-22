@@ -101,6 +101,11 @@ struct Inner {
     esp_unknown: AtomicBool,
     /// counts ESP32 plug-in events (the flasher waits for the board to come back)
     esp_gen: AtomicU64,
+    /// Recent ESP plug-in times: a board that keeps reconnecting (power) is left alone
+    esp_attaches: Mutex<VecDeque<Instant>>,
+    esp_unstable: AtomicBool,
+    /// A probe thread has the board open (a firmware install waits for it)
+    esp_probing: AtomicBool,
     dir: PathBuf,
     cfg: Mutex<Config>,
     source: Mutex<Option<Box<dyn Source>>>,
@@ -310,6 +315,9 @@ impl Engine {
             flashing: AtomicBool::new(false),
             esp_unknown: AtomicBool::new(false),
             esp_gen: AtomicU64::new(0),
+            esp_attaches: Mutex::new(VecDeque::new()),
+            esp_unstable: AtomicBool::new(false),
+            esp_probing: AtomicBool::new(false),
             cfg: Mutex::new(cfg),
         });
         {
@@ -723,8 +731,20 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
                 d.push(UsbDev { kind, vid, pid, fd, blog_v4 });
             }
             i.note(format!("USB: {kind} {vid:04x}:{pid:04x} {} plugged in", product.unwrap_or_default()));
+            let mut gen = 0;
+            let mut unstable = false;
             if kind == "esp" {
-                i.esp_gen.fetch_add(1, Ordering::SeqCst);
+                gen = i.esp_gen.fetch_add(1, Ordering::SeqCst) + 1;
+                let mut a = lock(&i.esp_attaches);
+                let now = Instant::now();
+                a.push_back(now);
+                while a.front().is_some_and(|t| now.duration_since(*t) > Duration::from_secs(60)) {
+                    a.pop_front();
+                }
+                unstable = a.len() >= 4;
+                if unstable && !i.esp_unstable.swap(true, Ordering::SeqCst) {
+                    i.note(format!("ESP-SDR: the board reconnected {} times within a minute; check its power (hub, cable, phone OTG). Waiting until it stays.", a.len()));
+                }
             }
             if kind == "esp" && i.flashing.load(Ordering::SeqCst) {
                 // the board coming back during a firmware install: the installer takes it
@@ -736,8 +756,31 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
                 }
                 let i2 = i.clone();
                 std::thread::spawn(move || {
+                    // Let the board settle; a newer plug-in event takes over from this one.
+                    // A board that keeps reconnecting gets 15 s of quiet first.
+                    let settle = Duration::from_millis(if unstable { 15_000 } else { 1_500 });
+                    let t0 = Instant::now();
+                    while t0.elapsed() < settle {
+                        std::thread::sleep(Duration::from_millis(100));
+                        if i2.esp_gen.load(Ordering::SeqCst) != gen {
+                            return;
+                        }
+                    }
+                    i2.esp_unstable.store(false, Ordering::SeqCst);
                     let id = usb_id(&i2, "esp");
-                    match sh_sources::esp::probe(&id) {
+                    i2.esp_probing.store(true, Ordering::SeqCst);
+                    let mut r = sh_sources::esp::probe(&id);
+                    if r.is_err() && i2.esp_gen.load(Ordering::SeqCst) == gen {
+                        // still booting: one more try
+                        std::thread::sleep(Duration::from_millis(1_500));
+                        r = sh_sources::esp::probe(&id);
+                    }
+                    i2.esp_probing.store(false, Ordering::SeqCst);
+                    if i2.esp_gen.load(Ordering::SeqCst) != gen {
+                        return;
+                    }
+                    let found = r.is_ok();
+                    match r {
                         Ok(p) => {
                             i2.note(format!(
                                 "ESP-SDR: ESP32-{} {}{}",
@@ -753,7 +796,9 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
                             i2.esp_unknown.store(true, Ordering::SeqCst);
                         }
                     }
-                    if lock(&i2.cfg).usb_autostart || lock(&i2.cfg).source == "esp" {
+                    // Start only a board that answered: guessing its profile (S3) on a board that
+                    // is still booting or has no ESP-SDR sent it the wrong commands (2026-12-22)
+                    if found && (lock(&i2.cfg).usb_autostart || lock(&i2.cfg).source == "esp") {
                         if let Err(e) = switch_source(&i2, "esp") {
                             i2.note(format!("ESP-SDR: {e}"));
                         }
@@ -1133,8 +1178,9 @@ fn esp_status(i: &Inner) -> Value {
     let Some(p) = prof else {
         // A board without ESP-SDR: any bundled firmware may fit, the ROM tells which
         let have = i.dir.join("espfw").is_dir();
-        let unknown = i.esp_unknown.load(Ordering::SeqCst) && have;
-        return json!({ "flash": flash, "unknown": unknown, "offer": if unknown { Value::from("install") } else { Value::Null } });
+        let unstable = i.esp_unstable.load(Ordering::SeqCst);
+        let unknown = i.esp_unknown.load(Ordering::SeqCst) && have && !unstable;
+        return json!({ "flash": flash, "unknown": unknown, "unstable": unstable, "offer": if unknown { Value::from("install") } else { Value::Null } });
     };
     let target = esp_target(&p.chip);
     let bundled = esp_bundle(i, &target).ok().map(|(_, _, rev, date)| {
@@ -1158,6 +1204,7 @@ fn esp_status(i: &Inner) -> Value {
         "stream": p.stream,
         "bundled": bundled,
         "flash": flash,
+        "unstable": i.esp_unstable.load(Ordering::SeqCst),
         "offer": offer,
     })
 }
@@ -1180,6 +1227,11 @@ fn esp_flash(i: &Arc<Inner>) -> Result<Value, String> {
     i.flashing.store(true, Ordering::SeqCst);
     if lock(&i.cfg).source == "esp" {
         stop(i);
+    }
+    // a probe still holding the board: wait for it (else "interface is busy")
+    let t0 = Instant::now();
+    while i.esp_probing.load(Ordering::SeqCst) && t0.elapsed() < Duration::from_secs(8) {
+        std::thread::sleep(Duration::from_millis(100));
     }
     *lock(&i.esp_flash) = Some(FlashState { stage: "Starting".into(), progress: 0.0, error: None, done: false });
     i.note(format!("ESP-SDR: installing firmware {} on the ESP32-{chip}", rev.chars().take(7).collect::<String>()));

@@ -68,6 +68,8 @@ data class EspState(
     val flashing: Boolean = false,
     /** "install" (no ESP-SDR on the board), "update" (the app has a newer one) or "" */
     val offer: String = "",
+    /** The board keeps reconnecting (power): the app waits until it stays */
+    val unstable: Boolean = false,
 )
 
 data class Status(
@@ -448,6 +450,7 @@ class Engine(dataDir: String) {
                     flashError = f?.optString("error")?.takeIf { it.isNotEmpty() && it != "null" } ?: "",
                     flashDone = f?.optBoolean("done") ?: true, flashing = f != null && !f.optBoolean("done"),
                     offer = e.optString("offer").takeIf { it.isNotEmpty() && it != "null" } ?: "",
+                    unstable = e.optBoolean("unstable"),
                 )
             } ?: EspState(),
             aprs = j.optJSONObject("aprs")?.let { a ->
