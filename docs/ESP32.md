@@ -170,3 +170,96 @@ error (+26 kHz, +10.7 ppm on this board).
   - 2440, 2462 and 2500 MHz: clean.
   - No steady carrier of the board's own in any passband, so the Wi-Fi comes in from outside:
     the home Wi-Fi and the phone's own link.
+
+### C5 conducted, overnight (2026-12-21/22)
+
+Setup and level reference:
+- Chain: HackRF One (home unit) -> 2 x 30 dB -> C5 u.FL. The C5 is on the phone with the app and the lab link.
+- Levels are at the C5 input, from the HackRF's nominal output (P0 -48 dBm). At 2.4 GHz this is about right (+-3 dB). At 5 GHz the HackRF puts out less, so 5 GHz results look worse than the C5 is.
+- Raw data on the ProBook in `measurements/2026-12-21_2108_c5-night` (range, spurs, Wi-Fi) and `2026-12-21_2311_c5-night` (the rest). Script: `tools/lab/c5_night.py`.
+
+**Crystal:**
+- The C5 reads +10.6 to +11.6 ppm high against the HackRF (whose own error is -0.8 ppm against the BB60C).
+- The same figure holds at 2.4 and 5.8 GHz.
+- Over 7 h it stayed within 10.65-11.05 ppm, about +-0.2 ppm, with no trend after warm-up.
+- The app's ppm setting never reached ESP boards (fixed in this branch). For this board, set -11.
+
+**Gain** (gain index; 2440 MHz, -90 dBm tone):
+- About 3.5-4 dB per 4 steps up to 64. SNR plateaus at 45-49 dB from 68 upwards.
+- At 72 a -90 dBm tone is already about -1.5 dBFS.
+- At 5800 MHz the indices 0-48 barely change anything; the gain acts only from 52 up.
+
+**Linearity and sensitivity** (2440 MHz):
+- Gain 72:
+  - Linear from -130 to about -80 dBm. Saturated at -75/-70 dBm and collapsing at -65 dBm.
+  - C/N0 is 28.5 dB-Hz at -130 dBm. That puts N0 at about -158.5 dBm/Hz, so the noise figure is about 15-16 dB (nominal levels).
+- Gain 40: linear up to the HackRF's limit (-65 dBm), about 18 dB less sensitive (10 dB bin SNR at about -110 dBm).
+- So 72 suits weak signals, and about 40 suits strong ones (-80 dBm and up).
+
+**Decoding** (gain 72):
+
+| Level | 2440 C/N0 | CW 15 wpm | 9600 G3RUH | 2405 C/N0 | CW | 9k6 |
+|---|---|---|---|---|---|---|
+| -90 dBm | 71.0 | ok | 99 % | | | |
+| -94 dBm | 64.7 | ok | 89 % | 61.9 | ok | 86 % |
+| -98 dBm | 62.1 | ok | 75 % | | | |
+| -100 dBm | | | | 56.7 | bad | 50 % |
+| -102 dBm | 58.1 | ok | 63 % | | | |
+| -106 dBm | 54.9 | ok | 6 % | 51.4 | ok | 0 |
+| -110 dBm | 50.7 | ok | 0 | | | |
+| -114 dBm | 46.4 | bad | 0 | | | |
+| -118 dBm | 42.4 | ok | 0 | 38.9 | ok | 0 |
+| -122 dBm | 38.5 | bad | 0 | | | |
+
+- The CW limit is about -118 dBm (40-41 dB-Hz): at -118 dBm it decoded 10 of 13 times over the night.
+- 9k6 reaches 50 % at about -103 dBm (57 dB-Hz), the same C/N0 as the C6.
+- The over-the-air run that looked 5 dB worse was Wi-Fi interference.
+- 5800 MHz: -90 dBm gave 48 dB-Hz, but the run stopped there; the HackRF's 5.8 GHz level needs checking first.
+
+**Tuning range:** the firmware accepts 2150-5975 MHz. SNR of a -100 dBm tone (20 kHz window):
+
+| Range | SNR |
+|---|---|
+| 2150 MHz | 19 dB |
+| 2200-2700 MHz | 37-47 dB (2410-2430: 33-36 dB, the band's own Wi-Fi) |
+| 2750-4800 MHz | nothing (2-5 dB) |
+| 4825-4875 MHz | 12-19 dB |
+| 4900-5150 MHz | 21-32 dB |
+| 5175-5975 MHz | 20-29 dB (HackRF level falls) |
+
+**Passband** (tone -90 dBm, dB over the floor):
+
+| Rate | Flat within 1-2 dB | Edge loss | Image |
+|---|---|---|---|
+| 250 kS/s | +-60 kHz | -4/-5 dB at +-100 kHz, -10 dB at +-120 kHz | under the floor (> 45 dB down) |
+| 125 kS/s | +-30 kHz | -7/-10 dB at +-55/60 kHz | under the floor |
+
+- DC leftover: +12-14 dB over the floor.
+- Aliasing, the weak point of the CIC3: a tone just outside the band folds back with little rejection. At 250 kS/s:
+
+| Tone | Folds to | Rejection |
+|---|---|---|
+| -150 kHz | +100 kHz | 18 dB |
+| -185 kHz | +65 kHz | 30 dB |
+
+  With strong neighbours, trust only the inner +-60 kHz.
+- 62.5 kS/s has a frequency-axis error: every tone sits +260 Hz off, plus 0.65 % of its offset. It is not used until this is fixed.
+
+**Spurs:** only weak ones, 10-12 dB over the median, near +50 kHz at 2500, 5500 and 5800 MHz.
+
+**Wi-Fi without an antenna** (u.FL to the attenuators):
+
+| Frequency | Bursts | Over the floor |
+|---|---|---|
+| 2412 MHz | 13 per s | 15 dB |
+| 2437 MHz | 14 per s | 14 dB |
+| 2462 MHz | 6 per s | 10 dB |
+| 2484 MHz | 11 per s | 12 dB |
+| 2440.3 MHz | clean | |
+
+  The board and its cables pick up the house Wi-Fi themselves.
+
+**Soak, 7 h (23:48-06:57):**
+- No dropped samples, no stream restarts.
+- Floor -49.5 +- 0.7 dBFS/bin. SNR of a -110 dBm tone 27.5 +- 0.8 dB.
+- Before the run, at 23:02, the HackRF stopped transmitting while a USB hub was being replugged, and the phone's spectrum froze once (the ESP was reset by hand). Nothing like that happened overnight.
