@@ -59,6 +59,7 @@ class Tx:
         self.zero = np.zeros(2 * 65536, dtype=np.int8)
         self.written = 0
         self.errors = 0
+        self.recoveries = 0
         self.desc = "silence"
         self.quit = False
         self.scale = 1.0
@@ -85,14 +86,41 @@ class Tx:
                 chunk = np.clip(np.round(chunk.astype(np.float32) * self.scale), -127, 127).astype(np.int8)
             chunk = np.ascontiguousarray(chunk, dtype=np.int8)
             off = 0
+            failed = 0
             while off < n and not self.quit:
                 sr = self.dev.writeStream(self.stream, [chunk[2 * off:]], n - off, timeoutUs=1_000_000)
                 if sr.ret > 0:
                     off += sr.ret
                     self.written += sr.ret
+                    failed = 0
                 else:
                     self.errors += 1
+                    failed += 1
                     time.sleep(0.01)
+                    # The TX stream can stop taking samples for good (2026-12-21 23:02, 2026-12-22
+                    # 22:31: written_s frozen, underruns rising). After about 2 s of that, rebuild it.
+                    if failed >= 150:
+                        self.recover(sr.ret)
+                        failed = 0
+
+    def recover(self, code):
+        self.recoveries += 1
+        print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} TX stream stuck (writeStream {code}), rebuilding it (#{self.recoveries})", flush=True)
+        try:
+            self.dev.deactivateStream(self.stream)
+            self.dev.closeStream(self.stream)
+        except Exception as e:
+            print(f"  close: {e!r}", flush=True)
+        try:
+            self.stream = self.dev.setupStream(self.TX, "CS8")
+            self.dev.activateStream(self.stream)
+            self.dev.setFrequency(self.TX, 0, self.lo)
+            self.dev.setGain(self.TX, 0, "VGA", self.vga)
+            self.dev.setGain(self.TX, 0, "AMP", 14 if self.amp else 0)
+            print("  stream rebuilt", flush=True)
+        except Exception as e:
+            print(f"  rebuild failed: {e!r}; the server exits so the scheduled task can be run again", flush=True)
+            os._exit(3)
 
     def set_buf(self, buf, desc):
         with self.lock:
@@ -136,7 +164,8 @@ class Tx:
         elif c != "status":
             return {"ok": False, "error": "unknown cmd %r" % c}
         return {"ok": True, "lo": self.lo, "vga": self.vga, "amp": self.amp, "playing": self.desc,
-                "written_s": round(self.written / RATE, 1), "underruns": self.errors}
+                "written_s": round(self.written / RATE, 1), "underruns": self.errors,
+                    "recoveries": self.recoveries}
 
 
 TX = None
