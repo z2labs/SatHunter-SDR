@@ -26,13 +26,35 @@ the Android UI, and the lab instruments that replace the sky for repeatable test
 - **Decoders**: CW, APRS / AX.25 (AFSK1200, three merged detectors) with a frame list, 9600 bd G3RUH FSK telemetry (AX.25 and other HDLC frames), SSTV (Robot 36, PD120), Luau decoder plugins; checked in CI on real SatNOGS recordings.
 - **World map** (offline): your station, the satellite's footprint and ground track, the APRS stations heard, with distances.
 - **Terrestrial APRS mode** (Settings): the local APRS network on 144.800 MHz (or 144.390 / 145.175 ...), tracking off, every station on the map; for testing the decoder and the map on the ground.
-- **SDRs**: RTL-SDR (bias tee, ppm correction); ESP32-S3 (ESP-SDR firmware, 2204–2804 MHz) and ESP32-S31 (stream firmware, high-speed USB, 4–20 MS/s) as full receivers; ESP32-C5 (also 5 GHz), C6 and the other ESP32s as spectrum viewers. Plug and play over USB OTG; see [docs/ESP32.md](docs/ESP32.md).
+- **SDRs**: RTL-SDR (bias tee, ppm correction).
+  - Full receivers: ESP32-S3 (ESP-SDR firmware, 2204–2804 MHz) and ESP32-S31 (stream firmware, high-speed USB, 4–20 MS/s).
+  - Gap-free narrow I/Q (experimental): ESP32-C6, and ESP32-C5 on 2.4 and 5 GHz.
+  - Spectrum viewers: the other ESP32s.
+  - Plug and play over USB OTG. The app installs the ESP firmware itself.
+  - Details: [docs/ESP32.md](docs/ESP32.md); where each chip receives: [docs/ESP32-BANDS.md](docs/ESP32-BANDS.md). What has been measured is in the table below.
 - **IQ recorder**: SDR++ compatible WAV with the receiver settings and the satellite inside.
 - **Updates**: the app finds new GitHub releases and installs them.
 - **Demo source**: FM broadcast, airband, APRS, a CW beacon, ISM bursts and the selected satellite at its real Doppler frequency, with "Simulate this pass now".
 - **Lab link**: a LAN API that turns the phone into a measuring receiver for scripts ([docs/LAB.md](docs/LAB.md)).
 
-Coming next: GMSK with sync words / RS and satellite-specific telemetry plugins, the ESP-SDR wideband spectrum mode and firmware updater, rtl_tcp, more sources.
+Coming next: GMSK with sync words / RS and satellite-specific telemetry plugins, the ESP-SDR wideband spectrum mode, HackRF One as a receiver, rtl_tcp, more sources.
+
+## Tested SDRs
+
+✅ measured with SatHunterSDR on a phone, with a report in [measurements/](measurements/README.md) or [docs/](docs/). 🔴 still to do. "Conducted" means a generator through attenuators into the antenna port, at known levels.
+
+| SDR | In the app | Conducted sensitivity | CW / 9k6 / APRS / SSTV decode | Overnight soak | Frequency range | Satellites in the field |
+|---|---|---|---|---|---|---|
+| RTL-SDR Blog V3 + Spacewalker LNA 434 | full receiver | ✅ NF 2.0 dB, MDS -154.4 dBm | ✅ all four ([results](#results-at-a-glance)) | ✅ drift, three nights | ✅ 70 cm and 2 m | ✅ ITUPSAT 1, CUBEBUG-2, SatNOGS replays |
+| ESP32-C5 (two-bank narrow I/Q) | narrow I/Q, 2.4 + 5 GHz | ✅ NF about 15-16 dB at 2.44 GHz | ✅ CW, 9k6 | ✅ two nights, 0 dropped samples | ✅ 2150-2700 and 4825-5975 MHz | 🔴 |
+| ESP32-C6 (narrow I/Q) | narrow I/Q, 2.4 GHz | 🔴 (over the air only, relative levels) | ✅ CW, 9k6 over the air | 🔴 | 🔴 (upstream table only) | 🔴 |
+| ESP32-S3 | full receiver | 🔴 | 🔴 | 🔴 | 🔴 (upstream table only) | 🔴 |
+| ESP32-S31 | full receiver, 4-20 MS/s | 🔴 (USB transport tested, RF not yet) | 🔴 | 🔴 | 🔴 | 🔴 |
+| ESP32-C61, C3 | spectrum viewer | 🔴 | – | 🔴 | 🔴 | – |
+| ESP32 (classic), S2, C2, H2 | 🔴 not in the app yet | 🔴 | 🔴 | 🔴 | 🔴 | 🔴 |
+| HackRF One as a receiver | 🔴 planned (today the lab's signal generator) | 🔴 | 🔴 | 🔴 | 🔴 | 🔴 |
+
+Lab instruments: Signal Hound VSG60A and BB60C (office). Two HackRF Ones calibrated against the BB60C (home).
 
 ## Results at a glance
 
@@ -54,7 +76,20 @@ plots and raw data in [measurements/](measurements/README.md); field notes are i
 | Lab | Frequency error (after warm-up) | +0.09 ppm, the same at every sample rate |
 | Lab | Decimation alias rejection | > 48-58 dB in the central 84 % of the span |
 | Lab | In-band two-tone | no IM3 before ADC clipping (-85 dBm per tone at gain 12.5 dB), ~66 dB spur-free range |
+| Lab (home, HackRF) | ESP32-C5 at 2440 MHz, conducted, gain 72 | CW down to -118 / -122 dBm (40 / 36 dB-Hz); 9600 bd G3RUH 50 % at about -103 / -101 dBm (57 / 56.5 dB-Hz), the same C/N0 as the C6; noise figure about 15-16 dB ([night 1](measurements/2026-12-22_c5-conducted-overnight/report.md), [night 2](measurements/2026-12-23_c5-overnight-beta17/report.md)) |
+| Lab (home, HackRF) | ESP32-C5 stability | 7 h and 6.6 h soaks with 0 dropped samples; crystal +10.3...+11.6 ppm, ±0.2 ppm per night |
+| Lab (home, HackRF) | ESP32-C5 tuning and passband | 2150-2700 and 4825-5975 MHz; flat ±60 kHz of 250 kS/s, image > 45 dB down, CIC aliases only 18-30 dB down |
 | Lab | Spacewalker LNA 434 MHz alone | 45-51 dB gain in 425-444 MHz, NF 2-4 dB, > 72 dB out-of-band rejection, OP1dB +16...+21 dBm, IIP3 about -18 dBm, S12 -74...-79 dB, 131 mA at 5 V |
+
+### ESP32-C5 on the phone, conducted overnight
+
+The C5's Wi-Fi radio as a receiver: its RF dump alternates between two half banks, so the I/Q stream has no gaps ([docs/ESP32.md](docs/ESP32.md)). A HackRF drives it through 2 x 30 dB. Levels are nominal, about ±3 dB at 2.4 GHz ([report](measurements/2026-12-22_c5-conducted-overnight/report.md)).
+
+![C5: 9k6 and CW decode vs C/N0](measurements/2026-12-22_c5-conducted-overnight/decode_vs_cn0.png)
+
+![C5: tuning range](measurements/2026-12-22_c5-conducted-overnight/tuning_range.png)
+
+![C5: passband and aliasing](measurements/2026-12-22_c5-conducted-overnight/passband.png)
 
 ### A satellite pass, replayed in the lab
 

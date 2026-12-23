@@ -63,3 +63,5 @@ lab link (see [docs/LAB.md](../docs/LAB.md)).
 - BB60C check of the VSG60 absolute level (the last dB of the NF).
 - Spacewalker LNA: Y-factor NF with a calibrated noise source; the source of the rare dropouts (LNA, supply, bias tee); S11/S22 need a VNA or coupler.
 - Simulated satellite pass with Doppler.
+| 2026-12-22 | [ESP32-C5 conducted overnight](2026-12-22_c5-conducted-overnight/report.md) | HackRF -> 2 x 30 dB -> ESP32-C5 u.FL -> Mi phone (two-bank narrow I/Q) | CW to -118 dBm, 9k6 50 % at about -103 dBm (57 dB-Hz), NF about 15-16 dB; 2150-2700 / 4825-5975 MHz; 7 h soak, 0 dropped samples |
+| 2026-12-23 | [ESP32-C5 second night (beta17 code)](2026-12-23_c5-overnight-beta17/report.md) | as above, app with R8 and the ppm fix | CW to -122 dBm, 9k6 50 % at about -101 dBm; 6.6 h soak, 0 dropped samples, no USB reconnects; the HackRF froze once (lab tools now recover) |
