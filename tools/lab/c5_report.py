@@ -17,11 +17,21 @@ import matplotlib.pyplot as plt
 ap = argparse.ArgumentParser()
 ap.add_argument("out"); ap.add_argument("--run1", required=True); ap.add_argument("--run2", required=True)
 ap.add_argument("--ota"); ap.add_argument("--logs", nargs="*", default=[])
+ap.add_argument("--run2b", help="a later run whose passband, sens, soak and locks replace run2's")
+ap.add_argument("--title", default="ESP32-C5 conducted characterization, overnight 2026-12-21/22")
+ap.add_argument("--runs-md", help="markdown file that replaces the default description of the runs")
+ap.add_argument("--summary-md", help="markdown file that replaces the default summary (its figures are from the first night)")
 a = ap.parse_args()
 os.makedirs(a.out, exist_ok=True)
 R1 = json.load(open(os.path.join(a.run1, "results.json")))
 R2 = json.load(open(os.path.join(a.run2, "results.json")))
 OTA = json.load(open(os.path.join(a.ota, "results.json"))) if a.ota else None
+if a.run2b:
+    R2b = json.load(open(os.path.join(a.run2b, "results.json")))
+    for k in ("passband", "sens", "soak", "locks"):
+        if k in R2b:
+            R2[k] = R2b[k]
+    shutil.copy(os.path.join(a.run2b, "results.json"), os.path.join(a.out, "results_run2b.json"))
 for src, name in ((a.run1, "run1"), (a.run2, "run2"), (a.ota, "ota")):
     if src:
         shutil.copy(os.path.join(src, "results.json"), os.path.join(a.out, f"results_{name}.json"))
@@ -150,7 +160,7 @@ for hz, rows in R2["sens"].items():
 soak_dec = [r["decode_-118"] for r in soak if r.get("decode_-118")]
 cw_ok = sum(1 for d in soak_dec if d.get("cw_ok"))
 ppms = [y for x, y in lk if x > 0.5]
-md = f"""# ESP32-C5 conducted characterization, overnight 2026-12-21/22
+md = f"""# {a.title}
 
 Board: ESP32-C5 DevKit (u.FL), firmware 2026-12-21 3ab3b65+ (two-bank narrow I/Q, lab build).
 It ran on a Xiaomi phone with SatHunterSDR (beta15-c5a), controlled over the lab link.
@@ -223,5 +233,10 @@ The decode sweep at 5800 MHz stopped after -90 dBm (48 dB-Hz). The HackRF's 5.8 
 
 ![soak](soak.png)
 """
+import re
+if a.runs_md:
+    md = re.sub(r"(?s)(Runs:\n).*?(\n## Summary)", lambda m: m.group(1) + open(a.runs_md, encoding="utf-8").read().strip() + "\n" + m.group(2), md)
+if a.summary_md:
+    md = re.sub(r"(?s)(## Summary\n\n).*?(\n## Sensitivity)", lambda m: m.group(1) + open(a.summary_md, encoding="utf-8").read().strip() + "\n" + m.group(2), md)
 open(os.path.join(a.out, "report.md"), "w", encoding="utf-8").write(md)
 print("written", a.out, sorted(os.listdir(a.out)))
