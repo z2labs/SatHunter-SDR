@@ -1,0 +1,341 @@
+   HackRF: calibration C:\Users\User\measurements\2026-12-22_2354_c5-night\hackrf_cal_nominal.json (nominal P0 -48 dBm (no calibration at 2.4/5.8 GHz))
+   HackRF server: {'ok': True, 'lo': 436350000.0, 'vga': 0, 'amp': False, 'playing': 'silence', 'written_s': 13.4, 'underruns': 0}
+23:54:51 results: C:\Users\User\measurements\2026-12-22_2354_c5-night; status {'dropped': 0, 'rate': 250000.0, 'gain': 72.0, 'ppm': 0.0, 'center_hz': 2440250000.0, 'running': True, 'source_status': 'ESP32-C5, 2026-12-22 3ab3b65+, narrow I/Q (experimental)'}
+23:54:51 == passband
+23:55:05 lock 2440.3 MHz: C5 error +9.977 ppm
+23:55:10 rate 250.0k off -185.00 kHz: tone None, image None, strongest {'hz_off': 65063, 'over_floor': np.float64(17.7)}
+23:55:13 rate 250.0k off -180.00 kHz: tone None, image None, strongest {'hz_off': 70068, 'over_floor': np.float64(21.7)}
+23:55:15 rate 250.0k off -175.00 kHz: tone None, image None, strongest {'hz_off': 75134, 'over_floor': np.float64(22.8)}
+23:55:18 rate 250.0k off -170.00 kHz: tone None, image None, strongest {'hz_off': 80139, 'over_floor': np.float64(24.4)}
+23:55:21 rate 250.0k off -165.00 kHz: tone None, image None, strongest {'hz_off': 85144, 'over_floor': np.float64(26.4)}
+23:55:23 rate 250.0k off -160.00 kHz: tone None, image None, strongest {'hz_off': 90088, 'over_floor': np.float64(27.4)}
+23:55:26 rate 250.0k off -155.00 kHz: tone None, image None, strongest {'hz_off': 95093, 'over_floor': np.float64(29.2)}
+23:55:28 rate 250.0k off -150.00 kHz: tone None, image None, strongest {'hz_off': 100098, 'over_floor': np.float64(30.5)}
+23:55:31 rate 250.0k off -145.00 kHz: tone None, image None, strongest {'hz_off': 105103, 'over_floor': np.float64(32.0)}
+23:55:34 rate 250.0k off -140.00 kHz: tone None, image None, strongest {'hz_off': 110107, 'over_floor': np.float64(32.4)}
+23:55:36 rate 250.0k off -135.00 kHz: tone None, image None, strongest {'hz_off': 115051, 'over_floor': np.float64(33.1)}
+23:55:39 rate 250.0k off -130.00 kHz: tone None, image None, strongest {'hz_off': 120056, 'over_floor': np.float64(34.5)}
+23:55:42 rate 250.0k off -125.00 kHz: tone None, image None, strongest {'hz_off': -124939, 'over_floor': np.float64(35.7)}
+23:55:44 rate 250.0k off -120.00 kHz: tone 37.6, image -4.1, strongest {'hz_off': -119934, 'over_floor': np.float64(37.6)}
+23:55:47 rate 250.0k off -115.00 kHz: tone 38.6, image -4.1, strongest {'hz_off': -114868, 'over_floor': np.float64(38.6)}
+23:55:49 rate 250.0k off -110.00 kHz: tone 39.4, image -3.8, strongest {'hz_off': -109863, 'over_floor': np.float64(39.4)}
+23:55:52 rate 250.0k off -105.00 kHz: tone 40.3, image -3.8, strongest {'hz_off': -104919, 'over_floor': np.float64(40.3)}
+23:55:55 rate 250.0k off -100.00 kHz: tone 40.6, image -2.5, strongest {'hz_off': -99854, 'over_floor': np.float64(40.6)}
+23:55:58 rate 250.0k off  -95.00 kHz: tone 35.1, image -3.0, strongest {'hz_off': -94788, 'over_floor': np.float64(41.4)}
+23:56:00 rate 250.0k off  -90.00 kHz: tone -0.2, image -2.0, strongest {'hz_off': -89661, 'over_floor': np.float64(41.9)}
+23:56:03 rate 250.0k off  -85.00 kHz: tone 2.2, image -2.0, strongest {'hz_off': -84717, 'over_floor': np.float64(43.1)}
+23:56:06 rate 250.0k off  -80.00 kHz: tone 24.1, image -1.0, strongest {'hz_off': -79773, 'over_floor': np.float64(43.7)}
+23:56:08 rate 250.0k off  -75.00 kHz: tone 35.2, image -0.2, strongest {'hz_off': -74768, 'over_floor': np.float64(44.0)}
+23:56:11 rate 250.0k off  -70.00 kHz: tone 41.3, image -0.5, strongest {'hz_off': -69824, 'over_floor': np.float64(43.7)}
+23:56:13 rate 250.0k off  -65.00 kHz: tone 36.7, image -0.8, strongest {'hz_off': -64758, 'over_floor': np.float64(45.2)}
+23:56:16 rate 250.0k off  -60.00 kHz: tone 27.5, image 0.1, strongest {'hz_off': -59753, 'over_floor': np.float64(46.1)}
+23:56:19 rate 250.0k off  -55.00 kHz: tone 19.6, image 0.5, strongest {'hz_off': -54688, 'over_floor': np.float64(47.0)}
+23:56:22 rate 250.0k off  -50.00 kHz: tone 8.9, image 2.5, strongest {'hz_off': -49683, 'over_floor': np.float64(46.8)}
+23:56:24 rate 250.0k off  -45.00 kHz: tone 6.6, image 2.6, strongest {'hz_off': -44678, 'over_floor': np.float64(46.9)}
+23:56:27 rate 250.0k off  -40.00 kHz: tone 6.6, image 2.1, strongest {'hz_off': -39612, 'over_floor': np.float64(46.7)}
+23:56:30 rate 250.0k off  -35.00 kHz: tone 9.7, image 2.0, strongest {'hz_off': -34668, 'over_floor': np.float64(46.8)}
+23:56:32 rate 250.0k off  -30.00 kHz: tone 3.0, image 2.9, strongest {'hz_off': -29663, 'over_floor': np.float64(47.8)}
+23:56:35 rate 250.0k off  -25.00 kHz: tone 10.6, image 3.3, strongest {'hz_off': -24719, 'over_floor': np.float64(47.8)}
+23:56:38 rate 250.0k off  -20.00 kHz: tone 9.7, image 2.9, strongest {'hz_off': -19714, 'over_floor': np.float64(48.2)}
+23:56:41 rate 250.0k off  -15.00 kHz: tone 4.2, image 3.5, strongest {'hz_off': -14648, 'over_floor': np.float64(47.9)}
+23:56:43 rate 250.0k off  -10.00 kHz: tone 3.4, image 2.5, strongest {'hz_off': -9644, 'over_floor': np.float64(48.0)}
+23:56:46 rate 250.0k off   -5.00 kHz: tone 5.4, image 2.7, strongest {'hz_off': -4639, 'over_floor': np.float64(47.5)}
+23:56:49 rate 250.0k off   +0.00 kHz: tone -11.2, image -11.2, strongest {'hz_off': 366, 'over_floor': np.float64(39.9)}
+23:56:51 rate 250.0k off   +5.00 kHz: tone 17.7, image 2.5, strongest {'hz_off': 5310, 'over_floor': np.float64(48.3)}
+23:56:54 rate 250.0k off  +10.00 kHz: tone 13.2, image 3.1, strongest {'hz_off': 10315, 'over_floor': np.float64(48.5)}
+23:56:57 rate 250.0k off  +15.00 kHz: tone 22.0, image 2.4, strongest {'hz_off': 15320, 'over_floor': np.float64(47.5)}
+23:56:59 rate 250.0k off  +20.00 kHz: tone 9.8, image 2.4, strongest {'hz_off': 20325, 'over_floor': np.float64(47.3)}
+23:57:02 rate 250.0k off  +25.00 kHz: tone 17.3, image 3.3, strongest {'hz_off': 25330, 'over_floor': np.float64(48.3)}
+23:57:05 rate 250.0k off  +30.00 kHz: tone 10.6, image 3.1, strongest {'hz_off': 30334, 'over_floor': np.float64(46.7)}
+23:57:07 rate 250.0k off  +35.00 kHz: tone 3.1, image 3.5, strongest {'hz_off': 35339, 'over_floor': np.float64(45.2)}
+23:57:10 rate 250.0k off  +40.00 kHz: tone 2.1, image 2.1, strongest {'hz_off': 40405, 'over_floor': np.float64(46.4)}
+23:57:13 rate 250.0k off  +45.00 kHz: tone 3.0, image 2.2, strongest {'hz_off': 45471, 'over_floor': np.float64(45.3)}
+23:57:15 rate 250.0k off  +50.00 kHz: tone 1.2, image 2.5, strongest {'hz_off': 50476, 'over_floor': np.float64(44.8)}
+23:57:18 rate 250.0k off  +55.00 kHz: tone 1.4, image 1.7, strongest {'hz_off': 55542, 'over_floor': np.float64(44.2)}
+23:57:20 rate 250.0k off  +60.00 kHz: tone 0.7, image 2.0, strongest {'hz_off': 60608, 'over_floor': np.float64(44.1)}
+23:57:23 rate 250.0k off  +65.00 kHz: tone 0.8, image 0.2, strongest {'hz_off': 65674, 'over_floor': np.float64(42.2)}
+23:57:26 rate 250.0k off  +70.00 kHz: tone -0.2, image 1.1, strongest {'hz_off': 70679, 'over_floor': np.float64(43.1)}
+23:57:28 rate 250.0k off  +75.00 kHz: tone -0.6, image 0.5, strongest {'hz_off': 75684, 'over_floor': np.float64(43.0)}
+23:57:31 rate 250.0k off  +80.00 kHz: tone -0.8, image -1.0, strongest {'hz_off': 80688, 'over_floor': np.float64(42.8)}
+23:57:34 rate 250.0k off  +85.00 kHz: tone -1.5, image 1.4, strongest {'hz_off': 85754, 'over_floor': np.float64(41.0)}
+23:57:36 rate 250.0k off  +90.00 kHz: tone -2.2, image -1.0, strongest {'hz_off': 90759, 'over_floor': np.float64(41.4)}
+23:57:39 rate 250.0k off  +95.00 kHz: tone -2.2, image -1.5, strongest {'hz_off': 95764, 'over_floor': np.float64(41.2)}
+23:57:42 rate 250.0k off +100.00 kHz: tone -4.0, image -3.3, strongest {'hz_off': 100769, 'over_floor': np.float64(40.6)}
+23:57:44 rate 250.0k off +105.00 kHz: tone -3.6, image -3.8, strongest {'hz_off': 105774, 'over_floor': np.float64(38.7)}
+23:57:47 rate 250.0k off +110.00 kHz: tone -4.6, image -4.5, strongest {'hz_off': 110840, 'over_floor': np.float64(38.1)}
+23:57:50 rate 250.0k off +115.00 kHz: tone -4.2, image -4.4, strongest {'hz_off': 115845, 'over_floor': np.float64(37.6)}
+23:57:52 rate 250.0k off +120.00 kHz: tone -4.4, image -5.0, strongest {'hz_off': 120850, 'over_floor': np.float64(37.1)}
+23:57:55 rate 250.0k off +125.00 kHz: tone None, image None, strongest {'hz_off': -124146, 'over_floor': np.float64(35.7)}
+23:57:58 rate 250.0k off +130.00 kHz: tone None, image None, strongest {'hz_off': -119080, 'over_floor': np.float64(34.3)}
+23:58:00 rate 250.0k off +135.00 kHz: tone None, image None, strongest {'hz_off': -114075, 'over_floor': np.float64(32.2)}
+23:58:03 rate 250.0k off +140.00 kHz: tone None, image None, strongest {'hz_off': -109070, 'over_floor': np.float64(31.9)}
+23:58:06 rate 250.0k off +145.00 kHz: tone None, image None, strongest {'hz_off': -104065, 'over_floor': np.float64(30.4)}
+23:58:08 rate 250.0k off +150.00 kHz: tone None, image None, strongest {'hz_off': -99121, 'over_floor': np.float64(28.9)}
+23:58:11 rate 250.0k off +155.00 kHz: tone None, image None, strongest {'hz_off': -94055, 'over_floor': np.float64(27.2)}
+23:58:14 rate 250.0k off +160.00 kHz: tone None, image None, strongest {'hz_off': -89050, 'over_floor': np.float64(25.3)}
+23:58:16 rate 250.0k off +165.00 kHz: tone None, image None, strongest {'hz_off': -84106, 'over_floor': np.float64(25.3)}
+23:58:19 rate 250.0k off +170.00 kHz: tone None, image None, strongest {'hz_off': -79102, 'over_floor': np.float64(24.0)}
+23:58:22 rate 250.0k off +175.00 kHz: tone None, image None, strongest {'hz_off': -74097, 'over_floor': np.float64(21.7)}
+23:58:24 rate 250.0k off +180.00 kHz: tone None, image None, strongest {'hz_off': -69092, 'over_floor': np.float64(19.8)}
+23:58:27 rate 250.0k off +185.00 kHz: tone None, image None, strongest {'hz_off': -64148, 'over_floor': np.float64(17.0)}
+23:58:41 lock 2440.3 MHz: C5 error +10.289 ppm
+23:58:45 rate 125.0k off  -92.50 kHz: tone None, image None, strongest {'hz_off': 32471, 'over_floor': np.float64(21.6)}
+23:58:48 rate 125.0k off  -90.00 kHz: tone None, image None, strongest {'hz_off': 34943, 'over_floor': np.float64(23.5)}
+23:58:51 rate 125.0k off  -87.50 kHz: tone None, image None, strongest {'hz_off': 37415, 'over_floor': np.float64(24.9)}
+23:58:53 rate 125.0k off  -85.00 kHz: tone None, image None, strongest {'hz_off': 39917, 'over_floor': np.float64(27.5)}
+23:58:56 rate 125.0k off  -82.50 kHz: tone None, image None, strongest {'hz_off': 42389, 'over_floor': np.float64(29.7)}
+23:58:59 rate 125.0k off  -80.00 kHz: tone None, image None, strongest {'hz_off': 44891, 'over_floor': np.float64(31.6)}
+23:59:01 rate 125.0k off  -77.50 kHz: tone None, image None, strongest {'hz_off': 47424, 'over_floor': np.float64(32.8)}
+23:59:04 rate 125.0k off  -75.00 kHz: tone None, image None, strongest {'hz_off': 49927, 'over_floor': np.float64(34.4)}
+23:59:07 rate 125.0k off  -72.50 kHz: tone None, image None, strongest {'hz_off': 52429, 'over_floor': np.float64(35.5)}
+23:59:10 rate 125.0k off  -70.00 kHz: tone None, image None, strongest {'hz_off': 54962, 'over_floor': np.float64(37.1)}
+23:59:13 rate 125.0k off  -67.50 kHz: tone None, image None, strongest {'hz_off': 57434, 'over_floor': np.float64(38.1)}
+23:59:15 rate 125.0k off  -65.00 kHz: tone None, image None, strongest {'hz_off': 59937, 'over_floor': np.float64(39.0)}
+23:59:18 rate 125.0k off  -62.50 kHz: tone None, image None, strongest {'hz_off': 62408, 'over_floor': np.float64(40.3)}
+23:59:21 rate 125.0k off  -60.00 kHz: tone 31.4, image -4.8, strongest {'hz_off': -60120, 'over_floor': np.float64(41.2)}
+23:59:23 rate 125.0k off  -57.50 kHz: tone 35.2, image -4.8, strongest {'hz_off': -57617, 'over_floor': np.float64(42.0)}
+23:59:26 rate 125.0k off  -55.00 kHz: tone 43.6, image -3.2, strongest {'hz_off': -55054, 'over_floor': np.float64(43.6)}
+23:59:29 rate 125.0k off  -52.50 kHz: tone 44.3, image -3.7, strongest {'hz_off': -52551, 'over_floor': np.float64(44.3)}
+23:59:31 rate 125.0k off  -50.00 kHz: tone 44.3, image -2.4, strongest {'hz_off': -49988, 'over_floor': np.float64(44.3)}
+23:59:34 rate 125.0k off  -47.50 kHz: tone 46.2, image -2.7, strongest {'hz_off': -47485, 'over_floor': np.float64(46.2)}
+23:59:37 rate 125.0k off  -45.00 kHz: tone 46.7, image -1.2, strongest {'hz_off': -44983, 'over_floor': np.float64(46.7)}
+23:59:39 rate 125.0k off  -42.50 kHz: tone 46.7, image -1.4, strongest {'hz_off': -42480, 'over_floor': np.float64(46.7)}
+23:59:42 rate 125.0k off  -40.00 kHz: tone 48.2, image -1.1, strongest {'hz_off': -39948, 'over_floor': np.float64(48.2)}
+23:59:45 rate 125.0k off  -37.50 kHz: tone 35.8, image -1.1, strongest {'hz_off': -37384, 'over_floor': np.float64(48.7)}
+23:59:47 rate 125.0k off  -35.00 kHz: tone 19.9, image 0.2, strongest {'hz_off': -34851, 'over_floor': np.float64(48.9)}
+23:59:50 rate 125.0k off  -32.50 kHz: tone 4.6, image 1.1, strongest {'hz_off': -32318, 'over_floor': np.float64(48.9)}
+23:59:52 rate 125.0k off  -30.00 kHz: tone 6.6, image 1.0, strongest {'hz_off': -29816, 'over_floor': np.float64(49.6)}
+23:59:55 rate 125.0k off  -27.50 kHz: tone 4.1, image 1.5, strongest {'hz_off': -27252, 'over_floor': np.float64(50.5)}
+23:59:58 rate 125.0k off  -25.00 kHz: tone 4.8, image 2.2, strongest {'hz_off': -24750, 'over_floor': np.float64(49.8)}
+00:00:01 rate 125.0k off  -22.50 kHz: tone 4.1, image 2.9, strongest {'hz_off': -22278, 'over_floor': np.float64(51.2)}
+00:00:03 rate 125.0k off  -20.00 kHz: tone 10.7, image 2.7, strongest {'hz_off': -19806, 'over_floor': np.float64(50.5)}
+00:00:06 rate 125.0k off  -17.50 kHz: tone 7.2, image 3.8, strongest {'hz_off': -17303, 'over_floor': np.float64(51.6)}
+00:00:08 rate 125.0k off  -15.00 kHz: tone 11.4, image 3.7, strongest {'hz_off': -14862, 'over_floor': np.float64(51.4)}
+00:00:11 rate 125.0k off  -12.50 kHz: tone 17.0, image 2.6, strongest {'hz_off': -12360, 'over_floor': np.float64(52.2)}
+00:00:14 rate 125.0k off  -10.00 kHz: tone 9.3, image 2.6, strongest {'hz_off': -9827, 'over_floor': np.float64(51.6)}
+00:00:16 rate 125.0k off   -7.50 kHz: tone 16.3, image 3.8, strongest {'hz_off': -7355, 'over_floor': np.float64(51.8)}
+00:00:19 rate 125.0k off   -5.00 kHz: tone 5.8, image 2.6, strongest {'hz_off': -4822, 'over_floor': np.float64(52.3)}
+00:00:22 rate 125.0k off   -2.50 kHz: tone 5.8, image 3.1, strongest {'hz_off': -2289, 'over_floor': np.float64(51.6)}
+00:00:24 rate 125.0k off   +0.00 kHz: tone -16.5, image -16.5, strongest {'hz_off': 214, 'over_floor': np.float64(41.3)}
+00:00:27 rate 125.0k off   +2.50 kHz: tone 5.8, image 3.4, strongest {'hz_off': 2747, 'over_floor': np.float64(52.0)}
+00:00:30 rate 125.0k off   +5.00 kHz: tone 5.7, image 3.1, strongest {'hz_off': 5249, 'over_floor': np.float64(52.2)}
+00:00:32 rate 125.0k off   +7.50 kHz: tone 6.2, image 3.9, strongest {'hz_off': 7751, 'over_floor': np.float64(52.1)}
+00:00:35 rate 125.0k off  +10.00 kHz: tone 5.0, image 2.6, strongest {'hz_off': 10254, 'over_floor': np.float64(51.7)}
+00:00:38 rate 125.0k off  +12.50 kHz: tone 4.9, image 2.8, strongest {'hz_off': 12817, 'over_floor': np.float64(52.0)}
+00:00:40 rate 125.0k off  +15.00 kHz: tone 6.0, image 4.5, strongest {'hz_off': 15320, 'over_floor': np.float64(51.2)}
+00:00:43 rate 125.0k off  +17.50 kHz: tone 3.4, image 3.2, strongest {'hz_off': 17853, 'over_floor': np.float64(50.9)}
+00:00:46 rate 125.0k off  +20.00 kHz: tone 3.5, image 2.4, strongest {'hz_off': 20325, 'over_floor': np.float64(51.0)}
+00:00:48 rate 125.0k off  +22.50 kHz: tone 3.8, image 2.0, strongest {'hz_off': 22827, 'over_floor': np.float64(51.0)}
+00:00:51 rate 125.0k off  +25.00 kHz: tone 2.8, image 2.4, strongest {'hz_off': 25330, 'over_floor': np.float64(50.7)}
+00:00:54 rate 125.0k off  +27.50 kHz: tone 5.2, image 2.6, strongest {'hz_off': 27832, 'over_floor': np.float64(49.8)}
+00:00:56 rate 125.0k off  +30.00 kHz: tone 2.5, image 0.8, strongest {'hz_off': 30334, 'over_floor': np.float64(50.0)}
+00:00:59 rate 125.0k off  +32.50 kHz: tone 3.5, image 1.5, strongest {'hz_off': 32806, 'over_floor': np.float64(49.4)}
+00:01:02 rate 125.0k off  +35.00 kHz: tone 2.9, image 1.6, strongest {'hz_off': 35278, 'over_floor': np.float64(48.7)}
+00:01:04 rate 125.0k off  +37.50 kHz: tone 1.1, image -0.5, strongest {'hz_off': 37750, 'over_floor': np.float64(48.5)}
+00:01:07 rate 125.0k off  +40.00 kHz: tone 1.5, image -1.4, strongest {'hz_off': 40222, 'over_floor': np.float64(47.3)}
+00:01:10 rate 125.0k off  +42.50 kHz: tone 1.2, image -0.8, strongest {'hz_off': 42725, 'over_floor': np.float64(46.7)}
+00:01:12 rate 125.0k off  +45.00 kHz: tone -0.9, image -2.0, strongest {'hz_off': 45258, 'over_floor': np.float64(46.6)}
+00:01:15 rate 125.0k off  +47.50 kHz: tone -0.3, image -2.2, strongest {'hz_off': 47791, 'over_floor': np.float64(45.8)}
+00:01:17 rate 125.0k off  +50.00 kHz: tone -2.8, image -2.0, strongest {'hz_off': 50293, 'over_floor': np.float64(44.9)}
+00:01:20 rate 125.0k off  +52.50 kHz: tone -1.9, image -2.7, strongest {'hz_off': 52765, 'over_floor': np.float64(44.2)}
+00:01:23 rate 125.0k off  +55.00 kHz: tone -0.4, image -3.8, strongest {'hz_off': 55206, 'over_floor': np.float64(42.9)}
+00:01:25 rate 125.0k off  +57.50 kHz: tone -2.6, image -5.0, strongest {'hz_off': 57678, 'over_floor': np.float64(42.1)}
+00:01:28 rate 125.0k off  +60.00 kHz: tone 1.5, image -4.8, strongest {'hz_off': 60150, 'over_floor': np.float64(40.7)}
+00:01:31 rate 125.0k off  +62.50 kHz: tone None, image None, strongest {'hz_off': -62347, 'over_floor': np.float64(40.6)}
+00:01:33 rate 125.0k off  +65.00 kHz: tone None, image None, strongest {'hz_off': -59845, 'over_floor': np.float64(39.8)}
+00:01:36 rate 125.0k off  +67.50 kHz: tone None, image None, strongest {'hz_off': -57343, 'over_floor': np.float64(38.4)}
+00:01:39 rate 125.0k off  +70.00 kHz: tone None, image None, strongest {'hz_off': -54810, 'over_floor': np.float64(36.7)}
+00:01:41 rate 125.0k off  +72.50 kHz: tone None, image None, strongest {'hz_off': -52246, 'over_floor': np.float64(35.7)}
+00:01:44 rate 125.0k off  +75.00 kHz: tone None, image None, strongest {'hz_off': -49713, 'over_floor': np.float64(33.6)}
+00:01:47 rate 125.0k off  +77.50 kHz: tone None, image None, strongest {'hz_off': -47180, 'over_floor': np.float64(32.5)}
+00:01:49 rate 125.0k off  +80.00 kHz: tone None, image None, strongest {'hz_off': -44647, 'over_floor': np.float64(31.2)}
+00:01:52 rate 125.0k off  +82.50 kHz: tone None, image None, strongest {'hz_off': -42175, 'over_floor': np.float64(29.5)}
+00:01:55 rate 125.0k off  +85.00 kHz: tone None, image None, strongest {'hz_off': -39673, 'over_floor': np.float64(28.2)}
+00:01:57 rate 125.0k off  +87.50 kHz: tone None, image None, strongest {'hz_off': -37140, 'over_floor': np.float64(25.6)}
+00:02:00 rate 125.0k off  +90.00 kHz: tone None, image None, strongest {'hz_off': -34637, 'over_floor': np.float64(23.8)}
+00:02:03 rate 125.0k off  +92.50 kHz: tone None, image None, strongest {'hz_off': -32135, 'over_floor': np.float64(21.2)}
+00:02:16 lock 2440.3 MHz: C5 error +10.409 ppm
+00:02:21 rate  62.5k off  -46.25 kHz: tone None, image None, strongest {'hz_off': 16266, 'over_floor': np.float64(24.7)}
+00:02:24 rate  62.5k off  -45.00 kHz: tone None, image None, strongest {'hz_off': 17502, 'over_floor': np.float64(26.3)}
+00:02:27 rate  62.5k off  -43.75 kHz: tone None, image None, strongest {'hz_off': 18784, 'over_floor': np.float64(29.0)}
+00:02:29 rate  62.5k off  -42.50 kHz: tone None, image None, strongest {'hz_off': 20020, 'over_floor': np.float64(29.8)}
+00:02:32 rate  62.5k off  -41.25 kHz: tone None, image None, strongest {'hz_off': 21271, 'over_floor': np.float64(32.2)}
+00:02:35 rate  62.5k off  -40.00 kHz: tone None, image None, strongest {'hz_off': 22507, 'over_floor': np.float64(33.1)}
+00:02:37 rate  62.5k off  -38.75 kHz: tone None, image None, strongest {'hz_off': 23758, 'over_floor': np.float64(34.4)}
+00:02:40 rate  62.5k off  -37.50 kHz: tone None, image None, strongest {'hz_off': 25040, 'over_floor': np.float64(8.5)}
+00:02:42 rate  62.5k off  -36.25 kHz: tone None, image None, strongest {'hz_off': 26291, 'over_floor': np.float64(37.1)}
+00:02:45 rate  62.5k off  -35.00 kHz: tone None, image None, strongest {'hz_off': 27496, 'over_floor': np.float64(39.2)}
+00:02:48 rate  62.5k off  -33.75 kHz: tone None, image None, strongest {'hz_off': 28732, 'over_floor': np.float64(41.1)}
+00:02:50 rate  62.5k off  -32.50 kHz: tone None, image None, strongest {'hz_off': 29999, 'over_floor': np.float64(42.6)}
+00:02:53 rate  62.5k off  -31.25 kHz: tone None, image None, strongest {'hz_off': -31250, 'over_floor': np.float64(42.8)}
+00:02:56 rate  62.5k off  -30.00 kHz: tone 44.9, image -2.9, strongest {'hz_off': -29968, 'over_floor': np.float64(44.8)}
+00:02:58 rate  62.5k off  -28.75 kHz: tone 45.1, image -3.3, strongest {'hz_off': -28732, 'over_floor': np.float64(45.1)}
+00:03:01 rate  62.5k off  -27.50 kHz: tone 45.7, image -3.3, strongest {'hz_off': -27481, 'over_floor': np.float64(45.7)}
+00:03:04 rate  62.5k off  -26.25 kHz: tone 46.6, image -6.7, strongest {'hz_off': -26215, 'over_floor': np.float64(46.6)}
+00:03:06 rate  62.5k off  -25.00 kHz: tone 47.5, image -29.4, strongest {'hz_off': -24979, 'over_floor': np.float64(47.5)}
+00:03:09 rate  62.5k off  -23.75 kHz: tone 48.4, image -2.9, strongest {'hz_off': -23743, 'over_floor': np.float64(48.4)}
+00:03:12 rate  62.5k off  -22.50 kHz: tone 48.4, image -1.6, strongest {'hz_off': -22491, 'over_floor': np.float64(48.4)}
+00:03:14 rate  62.5k off  -21.25 kHz: tone 49.7, image -0.5, strongest {'hz_off': -21240, 'over_floor': np.float64(49.7)}
+00:03:17 rate  62.5k off  -20.00 kHz: tone 44.3, image 0.1, strongest {'hz_off': -19958, 'over_floor': np.float64(47.2)}
+00:03:20 rate  62.5k off  -18.75 kHz: tone 4.7, image -1.3, strongest {'hz_off': -18646, 'over_floor': np.float64(51.0)}
+00:03:22 rate  62.5k off  -17.50 kHz: tone 3.7, image 0.0, strongest {'hz_off': -17395, 'over_floor': np.float64(48.5)}
+00:03:25 rate  62.5k off  -16.25 kHz: tone 10.5, image 1.2, strongest {'hz_off': -16144, 'over_floor': np.float64(51.9)}
+00:03:28 rate  62.5k off  -15.00 kHz: tone 12.3, image 0.9, strongest {'hz_off': -14908, 'over_floor': np.float64(52.5)}
+00:03:30 rate  62.5k off  -13.75 kHz: tone 5.0, image 1.0, strongest {'hz_off': -13626, 'over_floor': np.float64(51.2)}
+00:03:33 rate  62.5k off  -12.50 kHz: tone 9.0, image 2.2, strongest {'hz_off': -12375, 'over_floor': np.float64(53.6)}
+00:03:36 rate  62.5k off  -11.25 kHz: tone 8.8, image 2.1, strongest {'hz_off': -11139, 'over_floor': np.float64(53.8)}
+00:03:38 rate  62.5k off  -10.00 kHz: tone 50.8, image 3.4, strongest {'hz_off': -9949, 'over_floor': np.float64(51.9)}
+00:03:41 rate  62.5k off   -8.75 kHz: tone 53.4, image 4.7, strongest {'hz_off': -8759, 'over_floor': np.float64(53.4)}
+00:03:44 rate  62.5k off   -7.50 kHz: tone 53.6, image 1.6, strongest {'hz_off': -7523, 'over_floor': np.float64(53.6)}
+00:03:46 rate  62.5k off   -6.25 kHz: tone 54.5, image 4.1, strongest {'hz_off': -6226, 'over_floor': np.float64(54.5)}
+00:03:49 rate  62.5k off   -5.00 kHz: tone 53.9, image 3.4, strongest {'hz_off': -5005, 'over_floor': np.float64(53.9)}
+00:03:52 rate  62.5k off   -3.75 kHz: tone 54.4, image 3.6, strongest {'hz_off': -3754, 'over_floor': np.float64(54.4)}
+00:03:54 rate  62.5k off   -2.50 kHz: tone 54.4, image 3.2, strongest {'hz_off': -2502, 'over_floor': np.float64(54.4)}
+00:03:57 rate  62.5k off   -1.25 kHz: tone 54.9, image 3.8, strongest {'hz_off': -1266, 'over_floor': np.float64(54.9)}
+00:04:00 rate  62.5k off   +0.00 kHz: tone 51.1, image 51.1, strongest {'hz_off': -46, 'over_floor': np.float64(55.4)}
+00:04:02 rate  62.5k off   +1.25 kHz: tone 54.9, image 4.7, strongest {'hz_off': 1221, 'over_floor': np.float64(54.9)}
+00:04:05 rate  62.5k off   +2.50 kHz: tone 48.2, image 4.4, strongest {'hz_off': 2441, 'over_floor': np.float64(54.4)}
+00:04:08 rate  62.5k off   +3.75 kHz: tone 54.7, image 2.8, strongest {'hz_off': 3723, 'over_floor': np.float64(54.7)}
+00:04:10 rate  62.5k off   +5.00 kHz: tone 53.8, image 2.9, strongest {'hz_off': 4974, 'over_floor': np.float64(53.8)}
+00:04:13 rate  62.5k off   +6.25 kHz: tone 54.4, image 2.3, strongest {'hz_off': 6241, 'over_floor': np.float64(54.4)}
+00:04:16 rate  62.5k off   +7.50 kHz: tone 54.2, image 3.5, strongest {'hz_off': 7523, 'over_floor': np.float64(54.2)}
+00:04:18 rate  62.5k off   +8.75 kHz: tone 36.3, image 3.5, strongest {'hz_off': 8820, 'over_floor': np.float64(53.1)}
+00:04:21 rate  62.5k off  +10.00 kHz: tone 34.3, image 4.8, strongest {'hz_off': 10071, 'over_floor': np.float64(53.4)}
+00:04:23 rate  62.5k off  +11.25 kHz: tone 30.4, image 3.7, strongest {'hz_off': 11322, 'over_floor': np.float64(53.1)}
+00:04:26 rate  62.5k off  +12.50 kHz: tone 52.3, image 0.5, strongest {'hz_off': 12527, 'over_floor': np.float64(52.3)}
+00:04:29 rate  62.5k off  +13.75 kHz: tone 35.9, image 3.0, strongest {'hz_off': 13824, 'over_floor': np.float64(50.6)}
+00:04:31 rate  62.5k off  +15.00 kHz: tone 8.1, image 1.4, strongest {'hz_off': 15106, 'over_floor': np.float64(52.6)}
+00:04:34 rate  62.5k off  +16.25 kHz: tone 4.8, image 1.3, strongest {'hz_off': 16373, 'over_floor': np.float64(51.2)}
+00:04:37 rate  62.5k off  +17.50 kHz: tone 3.1, image 1.2, strongest {'hz_off': 17639, 'over_floor': np.float64(50.7)}
+00:04:39 rate  62.5k off  +18.75 kHz: tone 3.4, image -0.7, strongest {'hz_off': 18906, 'over_floor': np.float64(50.4)}
+00:04:42 rate  62.5k off  +20.00 kHz: tone 9.4, image -0.3, strongest {'hz_off': 20096, 'over_floor': np.float64(50.4)}
+00:04:45 rate  62.5k off  +21.25 kHz: tone 36.2, image -1.5, strongest {'hz_off': 21317, 'over_floor': np.float64(49.8)}
+00:04:47 rate  62.5k off  +22.50 kHz: tone 48.0, image -2.4, strongest {'hz_off': 22491, 'over_floor': np.float64(48.0)}
+00:04:50 rate  62.5k off  +23.75 kHz: tone 36.9, image -2.4, strongest {'hz_off': 23804, 'over_floor': np.float64(46.9)}
+00:04:53 rate  62.5k off  +25.00 kHz: tone 4.7, image -2.1, strongest {'hz_off': 25070, 'over_floor': np.float64(25.5)}
+00:04:55 rate  62.5k off  +26.25 kHz: tone 31.4, image -2.3, strongest {'hz_off': 26306, 'over_floor': np.float64(44.8)}
+00:04:58 rate  62.5k off  +27.50 kHz: tone 44.0, image -4.0, strongest {'hz_off': 27542, 'over_floor': np.float64(44.4)}
+00:05:01 rate  62.5k off  +28.75 kHz: tone 44.9, image -4.8, strongest {'hz_off': 28778, 'over_floor': np.float64(44.9)}
+00:05:03 rate  62.5k off  +30.00 kHz: tone 43.0, image -4.4, strongest {'hz_off': 30045, 'over_floor': np.float64(43.9)}
+00:05:06 rate  62.5k off  +31.25 kHz: tone None, image None, strongest {'hz_off': -31204, 'over_floor': np.float64(42.5)}
+00:05:09 rate  62.5k off  +32.50 kHz: tone None, image None, strongest {'hz_off': -29938, 'over_floor': np.float64(42.5)}
+00:05:11 rate  62.5k off  +33.75 kHz: tone None, image None, strongest {'hz_off': -28687, 'over_floor': np.float64(40.7)}
+00:05:14 rate  62.5k off  +35.00 kHz: tone None, image None, strongest {'hz_off': -27481, 'over_floor': np.float64(39.0)}
+00:05:17 rate  62.5k off  +36.25 kHz: tone None, image None, strongest {'hz_off': -26199, 'over_floor': np.float64(37.9)}
+00:05:19 rate  62.5k off  +37.50 kHz: tone None, image None, strongest {'hz_off': -24948, 'over_floor': np.float64(36.7)}
+00:05:22 rate  62.5k off  +38.75 kHz: tone None, image None, strongest {'hz_off': -23712, 'over_floor': np.float64(35.8)}
+00:05:25 rate  62.5k off  +40.00 kHz: tone None, image None, strongest {'hz_off': -22446, 'over_floor': np.float64(34.0)}
+00:05:27 rate  62.5k off  +41.25 kHz: tone None, image None, strongest {'hz_off': -21179, 'over_floor': np.float64(32.1)}
+00:05:30 rate  62.5k off  +42.50 kHz: tone None, image None, strongest {'hz_off': -19943, 'over_floor': np.float64(30.4)}
+00:05:33 rate  62.5k off  +43.75 kHz: tone None, image None, strongest {'hz_off': -18677, 'over_floor': np.float64(28.2)}
+00:05:35 rate  62.5k off  +45.00 kHz: tone None, image None, strongest {'hz_off': -17441, 'over_floor': np.float64(26.8)}
+00:05:38 rate  62.5k off  +46.25 kHz: tone None, image None, strongest {'hz_off': -16205, 'over_floor': np.float64(25.2)}
+00:05:41 == sens
+00:05:54 lock 2440.3 MHz: C5 error +10.404 ppm
+00:06:47 2440.3   -90 dBm: SNR 47.9, C/N0 68.77, CW OK , 9k6 0.989
+00:07:35 2440.3   -94 dBm: SNR 41.67, C/N0 62.53, CW OK , 9k6 1.0
+00:08:23 2440.3   -98 dBm: SNR 38.46, C/N0 59.33, CW OK , 9k6 0.952
+00:09:12 2440.3  -102 dBm: SNR 34.75, C/N0 55.62, CW OK , 9k6 0.424
+00:09:23 lock 2440.3 MHz: C5 error +10.420 ppm
+00:10:15 2440.3  -106 dBm: SNR 31.15, C/N0 52.01, CW OK , 9k6 0.0
+00:11:03 2440.3  -110 dBm: SNR 26.97, C/N0 47.84, CW OK , 9k6 0.0
+00:11:52 2440.3  -114 dBm: SNR 23.18, C/N0 44.04, CW OK , 9k6 0.0
+00:12:40 2440.3  -118 dBm: SNR 19.38, C/N0 40.25, CW OK , 9k6 0.0
+00:12:51 lock 2440.3 MHz: C5 error +10.380 ppm
+00:13:43 2440.3  -122 dBm: SNR 15.31, C/N0 36.18, CW OK , 9k6 0.0
+00:14:32 2440.3  -126 dBm: SNR 10.66, C/N0 31.53, CW BAD, 9k6 0.0
+00:15:20 2440.3  -130 dBm: SNR 7.97, C/N0 28.84, CW BAD, 9k6 0.0
+00:15:34 lock 2405.3 MHz: C5 error +10.378 ppm
+00:16:26 2405.3   -94 dBm: SNR 38.23, C/N0 59.1, CW OK , 9k6 0.836
+00:17:15 2405.3  -100 dBm: SNR 33.05, C/N0 53.92, CW OK , 9k6 0.129
+00:18:04 2405.3  -106 dBm: SNR 27.47, C/N0 48.34, CW OK , 9k6 0.0
+00:18:52 2405.3  -112 dBm: SNR 21.34, C/N0 42.21, CW OK , 9k6 0.0
+00:19:03 lock 2405.3 MHz: C5 error +10.375 ppm
+00:19:56 2405.3  -118 dBm: SNR 15.85, C/N0 36.72, CW BAD, 9k6 0.0
+00:20:44 2405.3  -124 dBm: SNR 10.22, C/N0 31.09, CW BAD, 9k6 0.0
+00:21:33 2405.3  -130 dBm: SNR 4.25, C/N0 25.12, CW BAD, 9k6 0.0
+00:21:46 lock 5800.3 MHz: C5 error +10.663 ppm
+00:22:39 5800.3   -90 dBm: SNR 12.99, C/N0 33.86, CW BAD, 9k6 0.0
+00:23:27 5800.3   -96 dBm: SNR 1.11, C/N0 21.97, CW BAD, 9k6 0.0
+00:23:30 == soak
+00:23:44 lock 2440.3 MHz: C5 error +11.234 ppm
+00:24:53 soak 0: floor -48.8, tone -276.98 Hz SNR 24.56, dropped 0, decode {'cn0_dbhz': 37.34, 'cw_ok': False, 'g3ruh_success': 0.0}, err None
+00:33:44 lock 2440.3 MHz: C5 error +10.515 ppm
+00:33:52 soak 1: floor -48.94, tone 7.7 Hz SNR 25.07, dropped 0, decode None, err None
+00:43:45 lock 2440.3 MHz: C5 error +10.366 ppm
+00:43:52 soak 2: floor -48.75, tone 24.21 Hz SNR 24.19, dropped 0, decode None, err None
+00:53:45 lock 2440.3 MHz: C5 error +10.477 ppm
+00:54:43 soak 3: floor -48.88, tone 47.24 Hz SNR 24.69, dropped 0, decode {'cn0_dbhz': 36.91, 'cw_ok': True, 'g3ruh_success': 0.0}, err None
+01:03:44 lock 2440.3 MHz: C5 error +10.459 ppm
+01:03:52 soak 4: floor -48.62, tone -7.74 Hz SNR 24.73, dropped 0, decode None, err None
+01:13:44 lock 2440.3 MHz: C5 error +10.499 ppm
+01:13:52 soak 5: floor -49.06, tone -56.13 Hz SNR 25.0, dropped 0, decode None, err None
+01:23:44 lock 2440.3 MHz: C5 error +10.428 ppm
+01:24:54 soak 6: floor -49.22, tone 105.24 Hz SNR 25.28, dropped 0, decode {'cn0_dbhz': 37.79, 'cw_ok': False, 'g3ruh_success': 0.0}, err None
+01:33:44 lock 2440.3 MHz: C5 error +10.438 ppm
+01:33:52 soak 7: floor -49.07, tone -16.64 Hz SNR 25.39, dropped 0, decode None, err None
+01:43:44 lock 2440.3 MHz: C5 error +10.370 ppm
+01:43:52 soak 8: floor -49.19, tone 52.43 Hz SNR 25.59, dropped 0, decode None, err None
+01:53:44 lock 2440.3 MHz: C5 error +10.294 ppm
+01:54:42 soak 9: floor -48.54, tone 76.27 Hz SNR 23.73, dropped 0, decode {'cn0_dbhz': 36.76, 'cw_ok': True, 'g3ruh_success': 0.0}, err None
+02:03:44 lock 2440.3 MHz: C5 error +10.248 ppm
+02:03:52 soak 10: floor -48.09, tone -38.15 Hz SNR 24.6, dropped 0, decode None, err None
+02:13:44 lock 2440.3 MHz: C5 error +10.369 ppm
+02:13:52 soak 11: floor -48.98, tone 66.08 Hz SNR 25.01, dropped 0, decode None, err None
+02:23:45 lock 2440.3 MHz: C5 error +10.379 ppm
+02:24:54 soak 12: floor -49.09, tone 71.52 Hz SNR 24.82, dropped 0, decode {'cn0_dbhz': 37.9, 'cw_ok': False, 'g3ruh_success': 0.0}, err None
+02:33:44 lock 2440.3 MHz: C5 error +10.354 ppm
+02:33:52 soak 13: floor -49.08, tone -25.53 Hz SNR 25.34, dropped 0, decode None, err None
+02:43:45 lock 2440.3 MHz: C5 error +10.498 ppm
+02:43:52 soak 14: floor -49.37, tone -85.92 Hz SNR 25.37, dropped 0, decode None, err None
+02:53:45 lock 2440.3 MHz: C5 error +10.492 ppm
+02:54:42 soak 15: floor -49.01, tone -13.16 Hz SNR 25.4, dropped 0, decode {'cn0_dbhz': 38.15, 'cw_ok': True, 'g3ruh_success': 0.0}, err None
+03:03:45 lock 2440.3 MHz: C5 error +10.492 ppm
+03:03:52 soak 16: floor -49.12, tone -10.63 Hz SNR 25.49, dropped 0, decode None, err None
+03:13:44 lock 2440.3 MHz: C5 error +10.423 ppm
+03:13:52 soak 17: floor -49.13, tone -20.18 Hz SNR 25.21, dropped 0, decode None, err None
+03:23:44 lock 2440.3 MHz: C5 error +10.316 ppm
+03:24:54 soak 18: floor -49.21, tone -15.75 Hz SNR 25.39, dropped 0, decode {'cn0_dbhz': 37.99, 'cw_ok': False, 'g3ruh_success': 0.0}, err None
+03:33:45 lock 2440.3 MHz: C5 error +10.313 ppm
+03:33:52 soak 19: floor -48.45, tone 11.93 Hz SNR 25.06, dropped 0, decode None, err None
+03:43:45 lock 2440.3 MHz: C5 error +10.440 ppm
+03:43:52 soak 20: floor -48.47, tone 60.44 Hz SNR 25.43, dropped 0, decode None, err None
+03:53:44 lock 2440.3 MHz: C5 error +10.365 ppm
+03:54:42 soak 21: floor -48.56, tone 18.35 Hz SNR 24.67, dropped 0, decode {'cn0_dbhz': 38.27, 'cw_ok': True, 'g3ruh_success': 0.0}, err None
+04:03:45 lock 2440.3 MHz: C5 error +10.498 ppm
+04:03:52 soak 22: floor -47.9, tone 49.73 Hz SNR 25.26, dropped 0, decode None, err None
+04:13:45 lock 2440.3 MHz: C5 error +10.430 ppm
+04:13:52 soak 23: floor -48.14, tone 35.26 Hz SNR 24.77, dropped 0, decode None, err None
+04:23:45 lock 2440.3 MHz: C5 error +10.530 ppm
+04:24:54 soak 24: floor -48.53, tone 16.08 Hz SNR 24.85, dropped 0, decode {'cn0_dbhz': 38.21, 'cw_ok': True, 'g3ruh_success': 0.0}, err None
+04:33:45 lock 2440.3 MHz: C5 error +10.466 ppm
+04:33:52 soak 25: floor -48.69, tone 9.24 Hz SNR 25.09, dropped 0, decode None, err None
+04:43:45 lock 2440.3 MHz: C5 error +10.464 ppm
+04:43:52 soak 26: floor -48.77, tone 51.8 Hz SNR 25.51, dropped 0, decode None, err None
+04:53:45 lock 2440.3 MHz: C5 error +10.421 ppm
+04:54:42 soak 27: floor -48.68, tone 14.18 Hz SNR 24.96, dropped 0, decode {'cn0_dbhz': 38.11, 'cw_ok': False, 'g3ruh_success': 0.0}, err None
+05:03:45 lock 2440.3 MHz: C5 error +10.420 ppm
+05:03:52 soak 28: floor -48.58, tone 10.35 Hz SNR 25.04, dropped 0, decode None, err None
+05:13:45 lock 2440.3 MHz: C5 error +10.542 ppm
+05:13:52 soak 29: floor -48.59, tone 43.61 Hz SNR 25.4, dropped 0, decode None, err None
+05:23:45 lock 2440.3 MHz: C5 error +10.633 ppm
+05:24:54 soak 30: floor -48.66, tone -46.0 Hz SNR 24.73, dropped 0, decode {'cn0_dbhz': 37.71, 'cw_ok': True, 'g3ruh_success': 0.0}, err None
+05:33:45 lock 2440.3 MHz: C5 error +10.315 ppm
+05:33:52 soak 31: floor -48.48, tone -67.51 Hz SNR 25.46, dropped 0, decode None, err None
+05:43:45 lock 2440.3 MHz: C5 error +10.604 ppm
+05:43:52 soak 32: floor -43.82, tone -31.05 Hz SNR 25.2, dropped 0, decode None, err None
+05:53:45 lock 2440.3 MHz: C5 error +10.464 ppm
+05:54:43 soak 33: floor -48.73, tone -149.85 Hz SNR 25.19, dropped 0, decode {'cn0_dbhz': 38.31, 'cw_ok': False, 'g3ruh_success': 0.0}, err None
+06:03:45 lock 2440.3 MHz: C5 error +10.638 ppm
+06:03:52 soak 34: floor -43.28, tone -79.2 Hz SNR 25.33, dropped 0, decode None, err None
+06:13:45 lock 2440.3 MHz: C5 error +10.527 ppm
+06:13:52 soak 35: floor -48.85, tone -64.21 Hz SNR 25.27, dropped 0, decode None, err None
+06:23:45 lock 2440.3 MHz: C5 error +10.538 ppm
+06:24:55 soak 36: floor -48.72, tone -6.84 Hz SNR 25.24, dropped 0, decode {'cn0_dbhz': 38.55, 'cw_ok': False, 'g3ruh_success': 0.0}, err None
+06:33:45 lock 2440.3 MHz: C5 error +10.534 ppm
+06:33:52 soak 37: floor -49.01, tone 24.84 Hz SNR 24.81, dropped 0, decode None, err None
+06:43:45 lock 2440.3 MHz: C5 error +10.548 ppm
+06:43:52 soak 38: floor -49.1, tone -59.5 Hz SNR 20.53, dropped 0, decode None, err None
+06:53:45 lock 2440.3 MHz: C5 error +10.601 ppm
+06:54:43 soak 39: floor -48.89, tone 37.89 Hz SNR 25.29, dropped 0, decode {'cn0_dbhz': 37.9, 'cw_ok': True, 'g3ruh_success': 0.0}, err None
+07:03:31 done
