@@ -34,6 +34,9 @@ ap.add_argument("--parts", default="ppm,gain,linearity,range,passband,spurs,wifi
 ap.add_argument("--gain", type=float, default=72)
 ap.add_argument("--ppm0", type=float, default=11.2, help="starting guess of the board's crystal error")
 ap.add_argument("--board", default="c5", choices=["c5", "hackrf"], help="frequency plan: ESP32-C5 or HackRF One receiver")
+ap.add_argument("--f0", type=float, help="main test frequency (Hz), overrides the board plan")
+ap.add_argument("--soak-tone", type=float, help="soak tone level (dBm)")
+ap.add_argument("--soak-decode", type=float, help="soak CW/9k6 decode level (dBm)")
 ap.add_argument("--cal", help="HackRF generator calibration JSON (P0 per frequency); default nominal -48 dBm")
 a = ap.parse_args()
 
@@ -69,7 +72,7 @@ ph = Phone(a.phone, a.pin); a_atten = a.atten; gen = HackRfGen(a.atten, cal=cal)
 R = {"atten": a.atten, "gain": a.gain, "started": time.strftime("%Y-%m-%d %H:%M:%S"),
      "note": "conducted, HackRF nominal levels at the C5 input (2.4 GHz about right, 5 GHz reads high)"}
 LOG = open(os.path.join(out, "night.log"), "a", buffering=1)
-F0 = PLAN["f0"]
+F0 = a.f0 or PLAN["f0"]
 EPPM = a.ppm0  # the C5's crystal error against the HackRF; the generator is offset by it (app ppm stays 0)
 
 
@@ -387,11 +390,11 @@ def p_soak():
         try:
             setup(); lock(F0); gen.off(); time.sleep(1.4)
             row["floor"] = meas(F0)["noise_dbfs_per_bin"]
-            tone(F0, -120 if HR else -110); row["tone"] = meas(F0, bw=4000)
+            tone(F0, a.soak_tone if a.soak_tone is not None else (-120 if HR else -110)); row["tone"] = meas(F0, bw=4000)
             row["status"] = status()
             if k % 3 == 0:
-                d = decode_row(F0, -124 if HR else -118, g3_secs=10)
-                row["decode_-118"] = {x: d.get(x) for x in ("cn0_dbhz", "cw_ok", "g3ruh_success")}
+                d = decode_row(F0, a.soak_decode if a.soak_decode is not None else (-124 if HR else -118), g3_secs=10)
+                row["decode"] = {x: d.get(x) for x in ("cn0_dbhz", "cw_ok", "g3ruh_success")}
             if k % 6 == 0 and PLAN["wifi"]:
                 gen.off(); row["wifi"] = [bursts(h) for h in (2412e6, 2440.3e6)]
         except BaseException as e:
@@ -400,7 +403,7 @@ def p_soak():
             row["error"] = repr(e)
         gen.off(); rows.append(row); save()
         log(f"soak {k}: floor {row.get('floor')}, tone {row.get('tone', {}).get('offset_hz')} Hz SNR {row.get('tone', {}).get('peak_snr_db')}, "
-            f"dropped {row.get('status', {}).get('dropped')}, decode {row.get('decode_-118')}, err {row.get('error')}")
+            f"dropped {row.get('status', {}).get('dropped')}, decode {row.get('decode')}, err {row.get('error')}")
         k += 1
         time.sleep(max(5, 600 - (time.time() - t0)))
 
