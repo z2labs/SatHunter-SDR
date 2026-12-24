@@ -13,7 +13,7 @@ Start-Sleep 8
 while ((Get-Date) -lt $end) {
     $t0 = Get-Date
     foreach ($hz in "2440.3e6", "436.1e6") {
-        & $py -u tools\lab\mod_check.py --phone $Phone --pin $Pin --parts rf --hz $hz --levels "-90,-105" --ppm-ref $PpmRef 2>&1 | Out-File -Append $log
+        & $py -u tools\lab\mod_check.py --phone $Phone --pin $Pin --parts rf --hz $hz "--levels=-90,-105" --ppm-ref $PpmRef 2>&1 | Out-File -Append $log
     }
     if ($srv.HasExited) {
         "$(Get-Date -Format s) generator server gone, restarting" | Out-File -Append $log
