@@ -164,6 +164,12 @@ class MainActivity : ComponentActivity() {
         var updDismissed by remember { mutableStateOf(false) }
         // The Play build never updates itself (Play policy): Play does it
         LaunchedEffect(Unit) { if (BuildConfig.SELF_UPDATE) updater.check() }
+        // The lab link's /screenshot: grab this window (PixelCopy sees what is on screen,
+        // the spectrum's surfaces included) and hand the JPEG to the engine
+        LaunchedEffect(st.screenshotReq) {
+            val n = st.screenshotReq
+            if (n > 0) grabScreen(java.io.File(filesDir, "lab_screen.jpg")) { engine.screenshotDone(n) }
+        }
         LaunchedEffect(st.updateReq) {
             if (BuildConfig.SELF_UPDATE && st.updateReq > 0) { updDismissed = false; updater.check(st.updatePrerelease, thenInstall = true) }
         }
@@ -243,6 +249,7 @@ class MainActivity : ComponentActivity() {
                         onCenter = { engine.centerSmooth(it) },
                         onMode = { engine.mode(it) },
                         onDecimation = { engine.decimation(it) },
+                        onRate = { engine.decimation(1); engine.rate(it) },
                         onRecord = { recorder.toggle(st.recording != null) },
                         onCompass = { setCompass(!compassOn) },
                         onDecoderOff = { k ->
@@ -280,6 +287,32 @@ class MainActivity : ComponentActivity() {
                 confirmButton = { TextButton(onClick = { engine.clearError() }) { Text("OK") } },
                 text = { Text(e) },
             )
+        }
+    }
+
+    /** Copy the window to a JPEG for the lab link (API 26+ PixelCopy), then call [done] */
+    private fun grabScreen(out: java.io.File, done: () -> Unit) {
+        val v = window.decorView
+        if (v.width <= 0 || v.height <= 0) { done(); return }
+        val bmp = android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888)
+        try {
+            android.view.PixelCopy.request(window, bmp, { res ->
+                Thread {
+                    try {
+                        if (res == android.view.PixelCopy.SUCCESS) {
+                            val tmp = java.io.File(out.parentFile, out.name + ".tmp")
+                            tmp.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, it) }
+                            tmp.renameTo(out)
+                        }
+                    } catch (_: Exception) {
+                    } finally {
+                        bmp.recycle()
+                        done()
+                    }
+                }.start()
+            }, android.os.Handler(android.os.Looper.getMainLooper()))
+        } catch (_: Exception) {
+            done()
         }
     }
 }

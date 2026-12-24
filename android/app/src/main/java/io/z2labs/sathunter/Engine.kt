@@ -109,6 +109,8 @@ data class Status(
     val labPin: String = "",
     /** Update requests from the lab link (counter) and their channel */
     val updateReq: Long = 0,
+    /** The lab link asks for a screenshot (counter) */
+    val screenshotReq: Long = 0,
     val updatePrerelease: Boolean = true,
     /** The ESP32 on the Serial/JTAG port: chip, firmware, the bundled firmware, an install's progress */
     val esp: EspState = EspState(),
@@ -390,6 +392,7 @@ class Engine(dataDir: String) {
         _sstvPic.value = android.graphics.Bitmap.createBitmap(px, w, h, android.graphics.Bitmap.Config.ARGB_8888)
     }
     fun decimation(factor: Int) = async("decimation", JSONObject().put("factor", factor))
+    fun screenshotDone(n: Long) = async("screenshot_done", JSONObject().put("n", n))
     fun filter(f: FilterState) = async("filter", JSONObject().put("filter", f.toJson())) { refreshList() }
     fun favourite(norad: Long, on: Boolean) = async("favourite", JSONObject().put("norad", norad).put("on", on)) { refreshList() }
     fun satUpdate() = async("sat_update")
@@ -437,6 +440,7 @@ class Engine(dataDir: String) {
             debugMode = j.optBoolean("debug_mode"),
             labPin = j.optString("lab_pin"),
             updateReq = j.optLong("update_req", 0),
+            screenshotReq = j.optLong("screenshot_req", 0),
             updatePrerelease = j.optBoolean("update_prerelease", true),
             spectrumOnly = j.optBoolean("spectrum_only"),
             esp = j.optJSONObject("esp")?.let { e ->

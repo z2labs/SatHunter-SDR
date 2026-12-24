@@ -123,6 +123,10 @@ struct Inner {
     decim: std::sync::atomic::AtomicUsize,
     /// Update requests (lab link / UI): the app reacts when the counter changes
     update_req: Mutex<(u64, bool)>,
+    /// Lab link screenshots: the app grabs its window when `screenshot_req` grows and writes it
+    /// to `<dir>/lab_screen.jpg`, then reports `screenshot_done`
+    pub(crate) screenshot_req: AtomicU64,
+    pub(crate) screenshot_done: AtomicU64,
     /// APRS: the decoder (when on) and the frames decoded so far (total count, last ones)
     aprs: Mutex<Option<sh_dsp::afsk::AfskDecoder>>,
     aprs_frames: Mutex<(u64, VecDeque<Value>)>,
@@ -242,6 +246,8 @@ enum Cmd {
     LabPin { pin: String },
     /// The device's offset from UTC in minutes (local time in the lab log)
     UtcOffset { minutes: i32 },
+    /// The app has written `<dir>/lab_screen.jpg` for screenshot request `n`
+    ScreenshotDone { n: u64 },
     LabStop,
     /// APRS / AX.25 decoder (AFSK 1200 on the FM audio) on / off (remembered)
     Aprs { on: bool },
@@ -295,6 +301,8 @@ impl Engine {
             running: AtomicBool::new(false),
             decim: std::sync::atomic::AtomicUsize::new(1),
             update_req: Mutex::new((0, true)),
+            screenshot_req: AtomicU64::new(0),
+            screenshot_done: AtomicU64::new(0),
             aprs: Mutex::new(None),
             aprs_frames: Mutex::new((0, VecDeque::new())),
             plugins: Mutex::new(None),
@@ -636,6 +644,10 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
             }
         }
         Cmd::LabStart { port } => lab::start(i, port),
+        Cmd::ScreenshotDone { n } => {
+            i.screenshot_done.fetch_max(n, Ordering::SeqCst);
+            Ok(json!({}))
+        }
         Cmd::UtcOffset { minutes } => {
             lab::UTC_OFFSET_S.store(minutes.clamp(-14 * 60, 14 * 60) as i64 * 60, std::sync::atomic::Ordering::Relaxed);
             Ok(json!({}))
@@ -907,11 +919,16 @@ fn switch_source(i: &Arc<Inner>, id: &str) -> Result<(), String> {
         let mut c = lock(&i.cfg);
         let old = c.source.clone();
         let v = c.vfo_hz;
-        c.freqs.insert(old, v);
+        c.freqs.insert(old.clone(), v);
         let def = if id == "esp" || id == "s31" { 2_450_000_000.0 } else { 100_000_000.0 };
         let mut f = c.freqs.get(id).copied().unwrap_or(def);
         if !(info.min_hz..=info.max_hz).contains(&f) {
             f = def;
+        }
+        if old != id {
+            // Antenna power never carries over to another receiver: the RTL's LNA setting
+            // powered a HackRF's port on 2026-12-24 (into a generator chain)
+            c.bias_tee = false;
         }
         c.source = id.to_string();
         c.vfo_hz = f;
@@ -1778,7 +1795,7 @@ fn status(i: &Inner) -> Value {
         "bias_tee": c.bias_tee,
         "ppm": c.ppm,
         "decimation": c.decimation,
-        "has_bias_tee": c.source == "rtl",
+        "has_bias_tee": c.source == "rtl" || c.source == "hackrf",
         "rate": c.rate,
         "mode": c.mode,
         "bw": c.bw,
@@ -1805,6 +1822,7 @@ fn status(i: &Inner) -> Value {
         "debug_mode": c.debug_mode,
         "lab_pin": c.lab_pin,
         "update_req": lock(&i.update_req).0,
+        "screenshot_req": i.screenshot_req.load(Ordering::SeqCst),
         "aprs": aprs_status(i, c.aprs, 20),
         "ground_aprs": json!({ "on": c.ground_aprs, "hz": c.ground_aprs_hz }),
         "plugins": plugin_status(i, c.plugins, 20),

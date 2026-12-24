@@ -109,6 +109,7 @@ fun ReceiverScreen(
     onCenter: (Double) -> Unit,
     onMode: (String) -> Unit,
     onDecimation: (Int) -> Unit,
+    onRate: (Double) -> Unit = {},
     onRecord: () -> Unit,
     onCompass: () -> Unit,
     onDecoderOff: (String) -> Unit = {},
@@ -371,12 +372,12 @@ fun ReceiverScreen(
                             Modifier.fillMaxWidth(0.96f).padding(bottom = 6.dp).background(GlassLight, RoundedCornerShape(14.dp)),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            DecimationRow(st, onDecimation, Modifier.weight(0.45f))
+                            DecimationRow(st, onDecimation, onRate, Modifier.weight(0.45f))
                             ModeRow(st, onMode, Modifier.weight(0.55f))
                         }
                     } else {
                         Column(Modifier.padding(bottom = 8.dp).background(GlassLight, RoundedCornerShape(14.dp))) {
-                            DecimationRow(st, onDecimation, Modifier)
+                            DecimationRow(st, onDecimation, onRate, Modifier)
                             ModeRow(st, onMode, Modifier)
                         }
                     }
@@ -428,7 +429,7 @@ fun ReceiverScreen(
         }
 
         if (!overlay) {
-            DecimationRow(st, onDecimation, Modifier.fillMaxWidth().background(Panel))
+            DecimationRow(st, onDecimation, onRate, Modifier.fillMaxWidth().background(Panel))
             ModeRow(st, onMode, Modifier.fillMaxWidth().background(Panel))
         }
     }
@@ -548,16 +549,25 @@ private fun Volume(muted: Boolean, onMute: () -> Unit, volume: Float, onVolume: 
     }
 }
 
-/** Decimation 1/2/4/8 with the span it gives (the hardware rate stays). */
+/** The span: wider hardware rates of the source first (HackRF 20/16/10/8/4 MHz, RTL 2.4 MHz ...),
+ *  then decimation 1/2/4/8 of the current rate (the hardware rate stays). */
 @Composable
-private fun DecimationRow(st: Status, onDecimation: (Int) -> Unit, modifier: Modifier) {
+private fun DecimationRow(st: Status, onDecimation: (Int) -> Unit, onRate: (Double) -> Unit, modifier: Modifier) {
     if (st.source == "esp") return
     Row(
         modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
         Text("Span", color = Dim, fontSize = 12.sp)
-        for (d in listOf(1, 2, 4, 8)) {
+        val rates = st.rates.ifEmpty { listOf(st.rate) }.sortedDescending()
+        for (r in rates) {
+            FilterChip(
+                selected = st.rate == r && st.decimation == 1, onClick = { if (st.rate == r) onDecimation(1) else onRate(r) },
+                label = { Text(if (r >= 1e6) "%.1f MHz".format(r / 1e6) else "%.0f kHz".format(r / 1e3), fontSize = 12.sp) },
+                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Accent.copy(alpha = 0.35f)),
+            )
+        }
+        for (d in listOf(2, 4, 8)) {
             val span = st.rate / d
             val label = if (span >= 1e6) "%.1f MHz".format(span / 1e6) else "%.0f kHz".format(span / 1e3)
             FilterChip(
