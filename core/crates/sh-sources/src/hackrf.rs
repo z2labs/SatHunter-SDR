@@ -14,6 +14,12 @@
 //! One gain figure (0-116 dB) is split into amp + LNA + VGA, the LNA first so the noise figure
 //! stays low. The HackRF's DC spike is removed with a slow running mean; the engine's decimation
 //! (1/2/4/8) filters after that.
+//!
+//! Tuning: the firmware (`tuning.c` set_freq, HackRF One / r9, firmware 2025.x-2026.x) does not land
+//! exactly on the requested frequency. [`tuned_hz`] reproduces its arithmetic (RFFC5072 LO on a
+//! 625 kHz grid, MAX2837/MAX2839 fractional-N in 30 MHz / 2^20 = 28.6 Hz steps), and the worker
+//! rotates the residual (at most about +-15 Hz, plus the request's rounding to 1 Hz) out of the
+//! samples, so a block's `center_hz` is the frequency that was asked for.
 
 use crate::usb::{open, UsbId};
 use crate::{Block, Complex32, Sink, Source, SourceError, SourceInfo};
@@ -56,6 +62,165 @@ pub fn split_gain(db: f32) -> (bool, u32, u32) {
     let lna = ((((r as f32) * 0.45 / 8.0).round() as u32) * 8).min(40);
     let vga = ((r - lna).min(62) / 2) * 2;
     (amp, lna, vga)
+}
+
+const MHZ: u64 = 1_000_000;
+
+/// Which path the firmware's set_freq picks (HackRF One, not the HackRF Pro)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Path {
+    /// below 2170 MHz: low-pass filter, RFFC5072 LO above the signal, MAX2837 IF 2340-2650 MHz
+    LowPass,
+    /// 2170-2740 MHz: straight into the MAX2837
+    Bypass,
+    /// 2740-7250 MHz: high-pass filter, RFFC5072 LO below the signal, IF 2170-2740 MHz
+    HighPass,
+}
+
+/// The synthesizer settings the firmware ends up with for one SET_FREQ
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tuning {
+    pub path: Path,
+    /// RFFC5072 LO, Hz (0 in bypass)
+    pub lo_hz: u64,
+    /// What the firmware asks of the MAX2837, Hz
+    pub if_hz: u32,
+    /// Where the MAX2837 really is, Hz
+    pub if_actual_hz: f64,
+    /// The RF frequency that lands on DC, Hz
+    pub actual_hz: f64,
+}
+
+/// RFFC5071/5072 synthesizer (`rffc5071_config_synth`): N with a 24-bit fraction, rounded to a
+/// 40 MHz / 2^6 = 625 kHz step (dithering off, P2NLSB = 0). Returns the exact LO, Hz.
+pub fn rffc5072_lo(lo: u64) -> u64 {
+    const REF: u64 = 40 * MHZ;
+    const LO_MAX: u64 = 5400 * MHZ;
+    let mut n_lo = 0u32;
+    let mut x = LO_MAX >> 1;
+    while x >= lo && n_lo < 5 {
+        n_lo += 1;
+        x >>= 1;
+    }
+    let fvco = lo << n_lo;
+    let fbkdivlog: u32 = if fvco > 3200 * MHZ { 2 } else { 1 };
+    let mut n = (fvco << (24 - fbkdivlog)) / REF;
+    let d = 24 - fbkdivlog + n_lo - 6;
+    n = ((n + (1 << (d - 1))) >> d) << d;
+    (n * REF) >> (24 - fbkdivlog + n_lo)
+}
+
+/// MAX2837 / MAX2839 synthesizer (`max2837_set_frequency`): LO = 30 MHz x (INT + FRAC / 2^20),
+/// the request rounded by adding 14 Hz and truncating. Returns the LO, Hz.
+pub fn max283x_lo(freq: u32) -> f64 {
+    const STEP: u32 = 30_000_000;
+    let f = freq.wrapping_add(STEP >> 21);
+    let int = f / STEP;
+    let mut rem = f % STEP;
+    let mut frac: u32 = 0;
+    for _ in 0..20 {
+        frac <<= 1;
+        rem <<= 1;
+        if rem >= STEP {
+            frac |= 1;
+            rem -= STEP;
+        }
+    }
+    (int as f64 + frac as f64 / (1u64 << 20) as f64) * STEP as f64
+}
+
+/// The firmware's set_freq for `freq` Hz (as sent with SET_FREQ), step by step: the IF plan per
+/// band, the RFFC5072 LO actually set, then the MAX2837 asked for what is left. Integer widths
+/// follow the C source (the RFFC5072 driver returns its LO as u32, the MAX2837 takes a u32: both
+/// wrap above 4.29 GHz, harmlessly, because the IF itself fits). None above 7250 MHz.
+pub fn tuning(freq: u64) -> Option<Tuning> {
+    let mhz = freq / MHZ;
+    if mhz < 2170 {
+        // IF graduated from 2650 MHz down to 2340 MHz
+        let nominal = (2650 * MHZ - freq / 7) as u32 as u64;
+        let lo = rffc5072_lo(nominal + freq);
+        let if_hz = ((lo as u32 as u64).wrapping_sub(freq)) as u32;
+        let if_actual_hz = max283x_lo(if_hz);
+        // the LO is above the signal (the CPLD inverts the spectrum back): RF = LO - IF
+        Some(Tuning { path: Path::LowPass, lo_hz: lo, if_hz, if_actual_hz, actual_hz: lo as f64 - if_actual_hz })
+    } else if mhz < 2740 {
+        let if_hz = freq as u32;
+        let if_actual_hz = max283x_lo(if_hz);
+        Some(Tuning { path: Path::Bypass, lo_hz: 0, if_hz, if_actual_hz, actual_hz: if_actual_hz })
+    } else if mhz <= 7250 {
+        let nominal = if mhz < 3600 {
+            2170 * MHZ + ((freq - 2740 * MHZ) * 57) / 86
+        } else if mhz < 5100 {
+            2350 * MHZ + (freq - 3600 * MHZ) / 5
+        } else {
+            2500 * MHZ + (freq - 5100 * MHZ) / 9
+        } as u32 as u64;
+        let lo = rffc5072_lo(freq - nominal);
+        let if_hz = freq.wrapping_sub(lo as u32 as u64) as u32;
+        let if_actual_hz = max283x_lo(if_hz);
+        // LO below the signal: RF = LO + IF
+        Some(Tuning { path: Path::HighPass, lo_hz: lo, if_hz, if_actual_hz, actual_hz: lo as f64 + if_actual_hz })
+    } else {
+        None
+    }
+}
+
+/// The RF frequency the HackRF really tunes to for a SET_FREQ of `freq` Hz (on its own clock)
+pub fn tuned_hz(freq: u64) -> f64 {
+    tuning(freq).map(|t| t.actual_hz).unwrap_or(freq as f64)
+}
+
+/// What goes into SET_FREQ for `hz` with the reference `ppm` off (the same convention as the
+/// RTL-SDR: the board's clock runs at (1 + ppm) x nominal), and where the band centre then really
+/// is minus `hz` (the residual the worker shifts out), Hz.
+pub fn hw_request(hz: f64, ppm: f64) -> (u64, f64) {
+    let k = 1.0 + ppm * 1e-6;
+    let req = (hz / k).round().max(0.0) as u64;
+    (req, tuned_hz(req) * k - hz)
+}
+
+/// Complex frequency shift with a precomputed phasor step (one f32 complex multiply per sample;
+/// the phase restarts from an f64 accumulator every 1024 samples so the rounding does not build up)
+#[derive(Debug, Clone, Default)]
+pub struct Rotator {
+    hz: f64,
+    rate: f64,
+    /// phase at the next sample, cycles (0..1)
+    phase: f64,
+}
+
+impl Rotator {
+    pub fn set(&mut self, hz: f64, rate: f64) {
+        if hz != self.hz || rate != self.rate {
+            self.hz = hz;
+            self.rate = rate;
+            self.phase = 0.0;
+        }
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.hz.abs() < 1e-3 || self.rate <= 0.0
+    }
+
+    /// Multiply `x` by exp(j 2 pi hz t) in place
+    pub fn process(&mut self, x: &mut [Complex32]) {
+        if self.is_idle() || x.is_empty() {
+            return;
+        }
+        let cyc = self.hz / self.rate;
+        let w = std::f64::consts::TAU * cyc;
+        let step = Complex32::new(w.cos() as f32, w.sin() as f32);
+        // a fresh f64 start every 1024 samples keeps the f32 recursion's error below 1e-4
+        for chunk in x.chunks_mut(1024) {
+            let (s0, c0) = (std::f64::consts::TAU * self.phase).sin_cos();
+            let mut p = Complex32::new(c0 as f32, s0 as f32);
+            for v in chunk.iter_mut() {
+                *v *= p;
+                p *= step;
+            }
+            self.phase = (self.phase + cyc * chunk.len() as f64).rem_euclid(1.0);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -142,10 +307,9 @@ impl Board {
         self.out(7, (bw & 0xffff) as u16, (bw >> 16) as u16, &[])
     }
 
-    fn freq(&self, hz: f64) -> Result<(), String> {
-        let hz = hz.round().max(0.0) as u64;
-        let mut d = ((hz / 1_000_000) as u32).to_le_bytes().to_vec();
-        d.extend(((hz % 1_000_000) as u32).to_le_bytes());
+    fn freq(&self, hz: u64) -> Result<(), String> {
+        let mut d = ((hz / MHZ) as u32).to_le_bytes().to_vec();
+        d.extend(((hz % MHZ) as u32).to_le_bytes());
         self.out(16, 0, 0, &d)
     }
 
@@ -234,6 +398,11 @@ fn worker(id: UsbId, sh: Arc<Shared>, sink: Sink) {
     let mut out = Vec::with_capacity(XFER / 2);
     let mut streaming = false;
     let mut gains = (false, 0, 0);
+    // the tuning residual, shifted out after the decimation
+    let mut residual = 0.0f64;
+    let mut rot = Rotator::default();
+    // transfers queued before a retune still carry the old frequency
+    let mut stale = 0usize;
     while sh.run.load(Ordering::SeqCst) {
         if sh.dirty.swap(false, Ordering::SeqCst) {
             let w = *sh.want.lock().unwrap_or_else(|e| e.into_inner());
@@ -243,7 +412,12 @@ fn worker(id: UsbId, sh: Arc<Shared>, sink: Sink) {
                     dec = Decimator::new(sh.decimation.load(Ordering::SeqCst) as usize, w.rate);
                 }
                 if cur.map(|c| (c.freq, c.ppm)) != Some((w.freq, w.ppm)) {
-                    board.freq(w.freq * (1.0 - w.ppm * 1e-6))?;
+                    let (req, r) = hw_request(w.freq, w.ppm);
+                    board.freq(req)?;
+                    residual = r;
+                    if streaming {
+                        stale = QUEUED;
+                    }
                 }
                 if cur.map(|c| c.gain) != Some(w.gain) {
                     gains = board.gain(w.gain)?;
@@ -291,10 +465,18 @@ fn worker(id: UsbId, sh: Arc<Shared>, sink: Sink) {
             break;
         }
         let Some(w) = cur else { continue };
+        if stale > 0 {
+            stale -= 1;
+            continue;
+        }
         if raw.is_empty() {
             continue;
         }
         dec.process(&raw, &mut out);
+        // the hardware sits `residual` above the asked centre: a tone at f shows at
+        // f - centre - residual, so turn it up by the residual
+        rot.set(residual, w.rate / dec.factor() as f64);
+        rot.process(&mut out);
         let block = Block { center_hz: w.freq, rate: w.rate / dec.factor() as f64, samples: std::mem::take(&mut out), gapped: false };
         if !sink.push(block) {
             break;
@@ -429,6 +611,100 @@ mod tests {
         assert_eq!(split_gain(0.0), (false, 0, 0));
         assert_eq!(split_gain(40.0), (false, 16, 24));
         assert_eq!(split_gain(116.0), (true, 40, 62));
+    }
+
+    /// Firmware arithmetic, worked by hand from tuning.c / rffc5071.c / max2837.c (2026.01.3)
+    #[test]
+    fn tuning_follows_the_firmware() {
+        let t = |mhz: f64| tuning((mhz * 1e6).round() as u64).unwrap();
+        // 145.9 MHz: IF plan 2650 - 145.9/7 = 2629.157 MHz, LO 2775.057 -> 2775.000 (625 kHz grid),
+        // the MAX2837 asked for 2629.100 MHz lands at INT 87 + 664405/2^20 -> +11.06 Hz
+        let a = t(145.9);
+        assert_eq!((a.path, a.lo_hz, a.if_hz), (Path::LowPass, 2_775_000_000, 2_629_100_000));
+        assert!((a.actual_hz - 145.9e6 - 11.06).abs() < 0.01, "{a:?}");
+        // 436.1 MHz: LO 3023.75 MHz, IF 2587.65 MHz, -3.43 Hz
+        let b = t(436.1);
+        assert_eq!((b.path, b.lo_hz, b.if_hz), (Path::LowPass, 3_023_750_000, 2_587_650_000));
+        assert!((b.actual_hz - 436.1e6 + 3.43).abs() < 0.01, "{b:?}");
+        // the default centre for a 436.1 MHz VFO at 2 MS/s (0.2 x rate below)
+        assert!((t(435.7).actual_hz - 435.7e6 + 3.05).abs() < 0.01);
+        // 1950 MHz: LO 4321.25 MHz is above 2^32 Hz; the firmware's u32 wrap cancels out
+        let c = t(1950.0);
+        assert_eq!((c.lo_hz, c.if_hz), (4_321_250_000, 2_371_250_000));
+        assert!((c.actual_hz - 1950e6 + 9.54).abs() < 0.01);
+        // bypass: only the MAX2837
+        for (f, e) in [(2439.9, -2.29), (2440.2, 4.58), (2440.3, -2.67), (2440.0, -9.54)] {
+            let x = t(f);
+            assert_eq!((x.path, x.lo_hz), (Path::Bypass, 0));
+            assert!((x.actual_hz - f * 1e6 - e).abs() < 0.01, "{f}: {x:?}");
+        }
+        // high-pass: LO below the signal
+        let d = t(5800.0);
+        assert_eq!((d.path, d.lo_hz, d.if_hz), (Path::HighPass, 3_222_500_000, 2_577_500_000));
+        assert!((d.actual_hz - 5800e6 - 9.54).abs() < 0.01);
+        let e = t(2800.0);
+        assert_eq!((e.path, e.lo_hz, e.if_hz), (Path::HighPass, 590_000_000, 2_210_000_000));
+        assert!(tuning(7_251_000_000).is_none());
+    }
+
+    #[test]
+    fn rffc5072_lands_on_625_khz() {
+        for lo in [85e6, 600e6, 1351e6, 2700e6, 2775.057e6, 3200e6, 3333.3e6, 4321.3e6, 5399e6] {
+            let x = rffc5072_lo(lo as u64);
+            assert_eq!(x % 625_000, 0, "{lo}");
+            assert!((x as f64 - lo).abs() <= 312_500.0, "{lo} -> {x}");
+        }
+    }
+
+    #[test]
+    fn residual_is_small_everywhere_and_follows_ppm() {
+        // every band: within half a MAX2837 step (14.3 Hz) plus the 1 Hz request rounding
+        let mut f = 1e6;
+        while f <= FMAX {
+            let (req, r) = hw_request(f + 0.37, 0.0);
+            assert!(r.abs() <= 15.0, "{f}: {r}");
+            assert_eq!(req, (f + 0.37).round() as u64);
+            f += 7_919_311.0;
+        }
+        // ppm: the request is scaled down, the residual is still only the synthesizer's
+        let (req, r) = hw_request(436.1e6, 10.0);
+        assert_eq!(req, (436.1e6 / 1.00001f64).round() as u64);
+        assert!(r.abs() <= 15.0);
+        assert!((tuned_hz(req) * 1.00001 - 436.1e6 - r).abs() < 1e-3);
+    }
+
+    #[test]
+    fn rotator_moves_a_tone_by_the_residual() {
+        // the hardware sits 11.06 Hz high: a tone exactly at the asked centre shows at -11.06 Hz;
+        // after the rotator it must be at DC (constant phase) across block boundaries
+        let fs = 250e3;
+        let r = 11.06;
+        let mut rot = Rotator::default();
+        rot.set(r, fs);
+        let mut n0 = 0usize;
+        let mut last = None;
+        for len in [1000usize, 65536, 4097, 30000] {
+            let mut x: Vec<Complex32> = (0..len)
+                .map(|k| {
+                    let t = (n0 + k) as f64 / fs;
+                    let p = -std::f64::consts::TAU * r * t + 0.3;
+                    Complex32::new(p.cos() as f32, p.sin() as f32)
+                })
+                .collect();
+            rot.process(&mut x);
+            for v in &x {
+                assert!((v.arg() - 0.3).abs() < 1e-3, "phase {}", v.arg());
+                assert!((v.norm() - 1.0).abs() < 1e-3);
+            }
+            last = x.last().copied();
+            n0 += len;
+        }
+        assert!(last.is_some());
+        let mut idle = Rotator::default();
+        idle.set(0.0, fs);
+        let mut y = vec![Complex32::new(0.5, -0.25); 8];
+        idle.process(&mut y);
+        assert_eq!(y[7], Complex32::new(0.5, -0.25));
     }
 
     #[test]
