@@ -61,6 +61,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var gps: Gps
     private lateinit var usb: UsbSdrs
     private lateinit var recorder: IqRecorder
+    private lateinit var field: FieldTest
     private lateinit var updater: Updater
     private val prefs by lazy { getSharedPreferences("ui", MODE_PRIVATE) }
 
@@ -78,6 +79,7 @@ class MainActivity : ComponentActivity() {
             compass.setPosition(l.latitude, l.longitude, l.altitude)
         }
         recorder = IqRecorder(this, engine)
+        field = FieldTest(this, engine) { f, done -> runOnUiThread { grabScreen(f, done) } }
         updater = Updater(applicationContext).also { Updater.instance = it }
         usb = UsbSdrs(this, engine)
         usb.register()
@@ -199,6 +201,20 @@ class MainActivity : ComponentActivity() {
                 recorder.clearSaved()
             }
         }
+        val fieldSaved by field.saved.collectAsState()
+        LaunchedEffect(fieldSaved) {
+            fieldSaved?.let {
+                android.widget.Toast.makeText(this@MainActivity, it, android.widget.Toast.LENGTH_LONG).show()
+                field.clearSaved()
+            }
+        }
+        val fieldShare by field.share.collectAsState()
+        LaunchedEffect(fieldShare) {
+            fieldShare?.let { u ->
+                field.clearShare()
+                try { startActivity(field.shareIntent(u)) } catch (_: Exception) {}
+            }
+        }
         LaunchedEffect(tab) { engine.wantList = tab == 1; if (tab == 1) engine.refreshList() }
         LaunchedEffect(muted) { audio.muted = muted }
         LaunchedEffect(volume) { audio.volume = volume }
@@ -251,6 +267,7 @@ class MainActivity : ComponentActivity() {
                         onDecimation = { engine.decimation(it) },
                         onRate = { engine.decimation(1); engine.rate(it) },
                         onRecord = { recorder.toggle(st.recording != null) },
+                        onField = { field.toggle(st.field != null) },
                         onCompass = { setCompass(!compassOn) },
                         onDecoderOff = { k ->
                             when (k) {

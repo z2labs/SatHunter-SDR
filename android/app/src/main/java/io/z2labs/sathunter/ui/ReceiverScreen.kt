@@ -111,6 +111,7 @@ fun ReceiverScreen(
     onDecimation: (Int) -> Unit,
     onRate: (Double) -> Unit = {},
     onRecord: () -> Unit,
+    onField: () -> Unit = {},
     onCompass: () -> Unit,
     onDecoderOff: (String) -> Unit = {},
 ) {
@@ -166,7 +167,7 @@ fun ReceiverScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        if (!overlay) TopBar(st, shownVfo, muted, onMute, volume, onVolume, onPlay, onRecord, tuneTo) { onFullscreen(true) }
+        if (!overlay) TopBar(st, shownVfo, muted, onMute, volume, onVolume, onPlay, onRecord, onField, tuneTo) { onFullscreen(true) }
 
         Box(
             Modifier.weight(1f).fillMaxWidth().onSizeChanged { areaH = it.height.coerceAtLeast(1) }.pointerInput(Unit) {
@@ -482,6 +483,27 @@ private fun RecordButton(st: Status, onRecord: () -> Unit, modifier: Modifier = 
     }
 }
 
+/** Field test of a live pass: log + channel IQ + screenshots, zipped at the end for analysis */
+@Composable
+private fun FieldButton(st: Status, onField: () -> Unit) {
+    val on = st.field != null
+    androidx.compose.material3.TextButton(
+        onClick = onField, enabled = st.running || on,
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp),
+    ) {
+        Text(if (on) "END TEST" else "FIELD TEST", color = if (on) Color(0xFFFFC857) else if (st.running) Accent else Dim, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun FieldLine(f: io.z2labs.sathunter.FieldRun) {
+    val s = f.secs.toInt()
+    Text(
+        "◉ FIELD TEST %d:%02d · %.0f MB IQ · %d frames · max el %.0f°".format(s / 60, s % 60, f.iqBytes / 1_000_000.0, f.frames, f.maxEl.coerceAtLeast(0.0)),
+        color = Color(0xFFFFC857), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+    )
+}
+
 @Composable
 private fun RecLine(r: io.z2labs.sathunter.Rec) {
     val s = r.secs.toInt()
@@ -503,7 +525,7 @@ private fun PlayButton(st: Status, onPlay: () -> Unit, modifier: Modifier = Modi
 @Composable
 private fun TopBar(
     st: Status, vfo: Double, muted: Boolean, onMute: () -> Unit, volume: Float, onVolume: (Float) -> Unit,
-    onPlay: () -> Unit, onRecord: () -> Unit, onTune: (Double) -> Unit, onFullscreen: () -> Unit,
+    onPlay: () -> Unit, onRecord: () -> Unit, onField: () -> Unit, onTune: (Double) -> Unit, onFullscreen: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().background(Panel).padding(start = 8.dp, end = 4.dp, top = 8.dp, bottom = 4.dp)) {
         // Nixie tubes over the full width
@@ -520,11 +542,12 @@ private fun TopBar(
                 // Blocks lost because the DSP fell behind: the spectrum and audio are then not
                 // what is on the air; show it instead of hiding it
                 val src = if (st.dropped > 0) "$base · ${st.dropped} blocks dropped (CPU)" else base
-                st.recording?.let { RecLine(it) } ?: run {
+                st.field?.let { FieldLine(it) } ?: st.recording?.let { RecLine(it) } ?: run {
                     if (src.isNotEmpty()) Text(src, color = Dim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             Volume(muted, onMute, volume, onVolume, Modifier.width(110.dp))
+            FieldButton(st, onField)
             RecordButton(st, onRecord)
             PlayButton(st, onPlay)
             IconButton(onClick = onFullscreen) { Icon(Icons.Filled.Fullscreen, contentDescription = "Full screen") }

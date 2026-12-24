@@ -41,6 +41,9 @@ data class LabState(
 /** IQ recording in progress */
 data class Rec(val name: String, val secs: Double, val bytes: Long, val dropped: Long)
 
+/** Field test in progress */
+data class FieldRun(val name: String, val secs: Double, val iqBytes: Long, val frames: Long, val maxEl: Double)
+
 /** One decoded APRS / AX.25 frame */
 data class AprsFrame(val n: Long, val time: Double, val tnc2: String, val src: String, val info: String, val lat: Double?, val lon: Double?)
 /** SSTV decoder: on, the picture being received, how many finished */
@@ -108,6 +111,7 @@ data class Status(
     val dropped: Long = 0,
     val markers: List<Marker> = emptyList(),
     val recording: Rec? = null,
+    val field: FieldRun? = null,
     val debugMode: Boolean = false,
     val labPin: String = "",
     /** Update requests from the lab link (counter) and their channel */
@@ -510,6 +514,9 @@ class Engine(dataDir: String) {
                     phase = ph?.optString("phase") ?: "", step = ph?.optInt("step") ?: 0, total = ph?.optInt("total") ?: 0,
                     detail = ph?.optString("detail") ?: "", client = l.optString("client"), log = strs("log"),
                 )
+            },
+            field = j.optJSONObject("field")?.let { f ->
+                FieldRun(f.optString("name"), f.optDouble("secs", 0.0), f.optLong("iq_bytes", 0), f.optLong("frames", 0), f.optDouble("max_el", 0.0))
             },
             recording = j.optJSONObject("recording")?.let { r ->
                 Rec(r.optString("name"), r.optDouble("secs", 0.0), r.optLong("bytes", 0), r.optLong("dropped", 0))

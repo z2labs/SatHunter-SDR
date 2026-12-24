@@ -5,6 +5,7 @@
 #![recursion_limit = "256"]
 
 pub mod config;
+mod field;
 mod lab;
 mod plugins;
 pub mod record;
@@ -143,6 +144,7 @@ struct Inner {
     messages: Mutex<VecDeque<String>>,
     /// IQ recording in progress
     recorder: Mutex<Option<record::Recorder>>,
+    field: Mutex<Option<field::FieldTest>>,
     /// Lab link (debug mode): server state, and what the DSP hands it
     lab: Mutex<Option<lab::Lab>>,
     tap: Mutex<lab::Tap>,
@@ -264,6 +266,11 @@ enum Cmd {
     Sstv { on: bool },
     /// G3RUH FSK decoder on / off, optionally at another bit rate (default 9600)
     Fsk9k6 { on: bool, baud: Option<f64> },
+    /// Field test: log, channel IQ and screenshots of a live pass into `<dir>/<name>/`
+    FieldStart { dir: String, name: Option<String> },
+    FieldStop,
+    /// Where the app should put the next field-test screenshot (null when no field test runs)
+    FieldScreen,
     /// A picture as base64 RGB: the one being received (`current`) or the last finished one
     SstvImage { current: Option<bool> },
     /// Ask the app to look for a newer release on GitHub and offer it (the app shows the
@@ -314,6 +321,7 @@ impl Engine {
             work: Mutex::new(wtx),
             messages: Mutex::new(VecDeque::new()),
             recorder: Mutex::new(None),
+            field: Mutex::new(None),
             lab: Mutex::new(None),
             tap: Mutex::new(lab::Tap::default()),
             lab_on: AtomicBool::new(false),
@@ -691,6 +699,9 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
             *lock(&i.sstv) = if on { Some(sh_dsp::sstv::SstvDecoder::new(sh_dsp::demod::AUDIO_RATE)) } else { None };
             Ok(json!({ "sstv": on }))
         }
+        Cmd::FieldStart { dir, name } => field_start(i, &dir, name),
+        Cmd::FieldStop => Ok(field_stop(i, "stopped")),
+        Cmd::FieldScreen => Ok(json!({ "path": lock(&i.field).as_mut().map(|f| f.screen_path()) })),
         Cmd::Fsk9k6 { on, baud } => {
             let baud = set_fsk(i, on, baud);
             i.save();
@@ -1135,6 +1146,9 @@ fn dsp(i: Arc<Inner>, rx: Receiver<sh_sources::Block>) {
             aprs_feed(&i, &audio, p.vfo_hz);
             sstv_feed(&i, &audio);
             fsk_feed(&i, d.fm_raw(), d.channel_rate(), p.vfo_hz);
+            if let Some(f) = lock(&i.field).as_mut() {
+                f.push(d.channel_iq(), d.channel_rate(), p.vfo_hz, now_unix());
+            }
             let mut q = lock(&i.audio);
             q.extend(audio.iter());
             while q.len() > AUDIO_MAX {
@@ -1368,6 +1382,105 @@ fn record_start(i: &Inner, dir: Option<String>, fd: Option<i32>, name: Option<St
     *lock(&i.recorder) = Some(r);
     i.note(format!("recording IQ to {name}"));
     Ok(json!({ "name": name }))
+}
+
+fn field_start(i: &Inner, dir: &str, name: Option<String>) -> Result<Value, String> {
+    if lock(&i.field).is_some() {
+        return Err("a field test is already running".into());
+    }
+    if !i.running.load(Ordering::SeqCst) {
+        return Err("start the receiver first".into());
+    }
+    let c = lock(&i.cfg).clone();
+    let sat = {
+        let st = lock(&i.sat);
+        c.selected.and_then(|n| st.sats.iter().find(|s| s.norad == n).map(|s| (n, s.name.clone())))
+    };
+    let name = name.unwrap_or_else(|| {
+        let t = chrono_like(now_unix());
+        match &sat {
+            Some((n, s)) => format!("field_{t}_{}_{n}", s.replace(|ch: char| !ch.is_ascii_alphanumeric(), "-")),
+            None => format!("field_{t}"),
+        }
+    });
+    let tx = selected_tx(i).map(|t| json!({ "description": t.description, "mode": t.mode, "baud": t.baud, "downlink_low": t.down_low, "downlink_high": t.down_high, "good": t.good, "total": t.total }));
+    let meta = json!({
+        "app": concat!("SatHunterSDR ", env!("CARGO_PKG_VERSION")),
+        "start_unix": now_unix(),
+        "source": c.source,
+        "source_status": lock(&i.source).as_ref().map(|s| s.status()).unwrap_or_default(),
+        "rate": c.rate, "decimation": c.decimation, "gain_db": c.gain, "ppm": c.ppm, "bias_tee": c.bias_tee,
+        "vfo_hz": c.vfo_hz, "mode": c.mode, "bandwidth_hz": c.bw, "auto_demod": c.auto_demod,
+        "decoders": { "aprs": c.aprs, "fsk": c.fsk9k6, "fsk_baud": c.fsk_baud, "sstv": c.sstv },
+        "station": c.station,
+        "satellite": sat.as_ref().map(|(n, s)| json!({ "norad": n, "name": s })),
+        "transmitter": tx,
+        "tracking": lock(&i.sat).tracking,
+    });
+    let frames_n = lock(&i.aprs_frames).0;
+    let f = field::FieldTest::start(Path::new(dir), &name, now_unix(), meta, frames_n).map_err(|e| e.to_string())?;
+    let st = f.status(now_unix());
+    *lock(&i.field) = Some(f);
+    i.note(format!("field test {name} started"));
+    Ok(st)
+}
+
+fn field_stop(i: &Inner, why: &str) -> Value {
+    let Some(f) = lock(&i.field).take() else { return json!({ "field": false }) };
+    let r = f.finish(now_unix(), why);
+    i.note(format!("field test saved: {}", r["summary"]["name"].as_str().unwrap_or("")));
+    r
+}
+
+/// Once a second while a field test runs: the receiver and the satellite, new decoded frames
+fn field_tick(i: &Inner) {
+    if lock(&i.field).is_none() {
+        return;
+    }
+    let st = status(i);
+    let det = sat_detail(i);
+    let new_frames: Vec<Value> = {
+        let last = lock(&i.field).as_ref().map(|f| f.last_frame_n).unwrap_or(0);
+        let q = lock(&i.aprs_frames);
+        q.1.iter().filter(|f| f["n"].as_u64().unwrap_or(0) > last).cloned().collect()
+    };
+    let (offset, tracking) = {
+        let s = lock(&i.sat);
+        (s.tracker.user_offset, s.tracking)
+    };
+    let snap = json!({
+        "t": now_unix(),
+        "vfo_hz": st["vfo_hz"], "center_hz": st["center_hz"], "mode": st["mode"], "bw": st["bw"], "gain": st["gain"],
+        "level_db": st["level_db"], "dropped": st["dropped"], "source_status": st["source_status"],
+        "tracking": tracking, "user_offset_hz": offset,
+        "look": det.get("look").cloned().unwrap_or(Value::Null),
+        "aprs": { "count": st["aprs"]["count"], "bad_crc": st["aprs"]["bad_crc"] },
+        "fsk": st["fsk9k6"],
+    });
+    let mut g = lock(&i.field);
+    let Some(f) = g.as_mut() else { return };
+    for fr in &new_frames {
+        f.last_frame_n = f.last_frame_n.max(fr["n"].as_u64().unwrap_or(0));
+        f.frame(fr);
+    }
+    f.tick(snap);
+}
+
+/// "20261224-2215" (UTC) without a date crate
+fn chrono_like(t: f64) -> String {
+    let s = t as i64;
+    let (days, rem) = (s.div_euclid(86_400), s.rem_euclid(86_400));
+    // civil from days (Howard Hinnant)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}{m:02}{d:02}-{:02}{:02}", rem / 3600, rem % 3600 / 60)
 }
 
 fn record_stop(i: &Inner, why: &str) -> Result<Value, String> {
@@ -1763,6 +1876,7 @@ fn control(i: Arc<Inner>) {
         *lock(&i.sat_signal) = signal;
         // Satellites overhead now (for the radar), once a second
         if tick % 5 == 0 {
+            field_tick(&i);
             let rows = lock(&i.sat).rows.clone();
             let mut others = Vec::new();
             for r in rows.iter() {
@@ -1847,6 +1961,7 @@ fn status(i: &Inner) -> Value {
         "sstv": sstv_status(i, c.sstv),
         "fsk9k6": fsk_status(i, c.fsk9k6),
         "update_prerelease": lock(&i.update_req).1,
+        "field": lock(&i.field).as_ref().map(|f| f.status(now_unix())),
         "recording": lock(&i.recorder).as_ref().map(|r| json!({ "name": r.name, "secs": r.seconds(), "bytes": r.bytes(), "dropped": r.dropped })),
     })
 }
@@ -2423,6 +2538,38 @@ mod tests {
         dm.process(&iq, &mut audio);
         let rep = sh_dsp::cw::decode(&audio, sh_dsp::demod::AUDIO_RATE, (300.0, 3500.0));
         assert!(rep.text.contains("VV DE HG0"), "decoded {:?}", rep.text); // the 6 s recording ends there
+    }
+
+    #[test]
+    fn field_test_writes_log_iq_and_summary() {
+        let d = tmpdir("field");
+        write_iss(&d);
+        Config { update_days: 0.0, rate: 2_400_000.0, ..Config::default() }.save(&d.join("config.json"));
+        let e = Engine::new(&d);
+        cmd(&e, r#"{"cmd":"source","id":"demo"}"#);
+        cmd(&e, r#"{"cmd":"mode","mode":"CW","bw":500}"#);
+        cmd(&e, r#"{"cmd":"tune","hz":432400000}"#);
+        std::thread::sleep(Duration::from_millis(300));
+        let out = d.join("ft");
+        let r = cmd(&e, &format!(r#"{{"cmd":"field_start","dir":"{}","name":"t1"}}"#, out.display()));
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(cmd(&e, r#"{"cmd":"field_screen"}"#)["path"].as_str().unwrap().ends_with("screen_001.jpg"));
+        std::thread::sleep(Duration::from_millis(3500));
+        assert!(cmd(&e, r#"{"cmd":"status"}"#)["field"]["iq_bytes"].as_u64().unwrap() > 0);
+        let r = cmd(&e, r#"{"cmd":"field_stop"}"#);
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(cmd(&e, r#"{"cmd":"status"}"#)["field"].is_null());
+        cmd(&e, r#"{"cmd":"stop"}"#);
+        let dir = out.join("t1");
+        let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+        assert!(log.lines().count() >= 2, "{log}");
+        assert!(log.lines().any(|l| l.contains("level_db")));
+        let (fs, iq, _) = record::read_wav(&std::fs::read(dir.join("channel_1.wav")).unwrap()).unwrap();
+        assert!(fs > 0.0 && fs < 100_000.0, "channel rate {fs}");
+        assert!(iq.len() as f64 > 2.0 * fs, "{} samples", iq.len());
+        let sum: Value = serde_json::from_slice(&std::fs::read(dir.join("summary.json")).unwrap()).unwrap();
+        assert!(sum["duration_s"].as_f64().unwrap() > 3.0);
+        assert!(dir.join("meta.json").exists());
     }
 
     /// The lab link over real HTTP: PIN check, a command, a phase on the console, and a
