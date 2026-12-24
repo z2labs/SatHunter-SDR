@@ -57,7 +57,7 @@ pub struct Config {
     pub ground_aprs: bool,
     /// Its frequency: 144.800 MHz (Europe), 144.390 (North America), 145.175 (Australia) ...
     pub ground_aprs_hz: f64,
-    /// Last VFO frequency per source ("demo", "rtl", "esp", "s31")
+    /// Last VFO frequency per source ("demo", "rtl", "esp", "s31", "hackrf")
     pub freqs: std::collections::BTreeMap<String, f64>,
 }
 

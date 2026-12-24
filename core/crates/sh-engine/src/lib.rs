@@ -722,6 +722,8 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
                 "s31"
             } else if sh_sources::usb::is_rtl(vid, pid) {
                 "rtl"
+            } else if sh_sources::hackrf::is_hackrf(vid, pid) {
+                "hackrf"
             } else {
                 return Err(format!("unknown USB device {vid:04x}:{pid:04x}"));
             };
@@ -864,6 +866,7 @@ fn usb_id(i: &Inner, kind: &str) -> sh_sources::usb::UsbId {
         // Desktop: found by vendor / product ID
         (None, "esp") => sh_sources::usb::UsbId { vid: 0x303a, pid: 0x1001, fd: None, blog_v4: false },
         (None, "s31") => sh_sources::usb::UsbId { vid: 0x303a, pid: 0x4531, fd: None, blog_v4: false },
+        (None, "hackrf") => sh_sources::usb::UsbId { vid: 0x1d50, pid: 0x6089, fd: None, blog_v4: false },
         (None, _) => sh_sources::usb::UsbId { vid: 0x0bda, pid: 0x2838, fd: None, blog_v4: false },
     }
 }
@@ -890,6 +893,7 @@ fn make_source(i: &Inner, id: &str) -> Result<Box<dyn Source>, String> {
             Ok(Box::new(sh_sources::esp::EspSource::with_profile(id, prof)))
         }
         "s31" => Ok(Box::new(sh_sources::esp_s31::S31Source::new(usb_id(i, "s31")))),
+        "hackrf" => Ok(Box::new(sh_sources::hackrf::HackRfSource::new(usb_id(i, "hackrf")))),
         other => Err(format!("unknown source {other}")),
     }
 }

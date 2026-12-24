@@ -64,7 +64,7 @@ fun SettingsScreen(
         Section("Receiver")
         Text("Source", fontSize = 14.sp)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            for ((id, name) in listOf("demo" to "Demo", "rtl" to "RTL-SDR", "esp" to "ESP-SDR (ESP32)", "s31" to "ESP32-S31 stream")) {
+            for ((id, name) in listOf("demo" to "Demo", "rtl" to "RTL-SDR", "esp" to "ESP-SDR (ESP32)", "s31" to "ESP32-S31 stream", "hackrf" to "HackRF One")) {
                 FilterChip(
                     selected = st.source == id, onClick = { engine.source(id) }, enabled = id == "demo" || id in st.devices,
                     label = { Text(name) },
@@ -72,7 +72,7 @@ fun SettingsScreen(
             }
         }
         Text(
-            if (st.sourceStatus.isNotEmpty()) st.sourceStatus else "Plug in an RTL-SDR, an ESP32 with ESP-SDR firmware (its native USB port) or an ESP32-S31 with the stream firmware (its high-speed USB port) with an OTG cable. The S3 and the S31 are full receivers; the C5, C6 and other ESP32s show the spectrum and waterfall only.",
+            if (st.sourceStatus.isNotEmpty()) st.sourceStatus else "Plug in an RTL-SDR, an ESP32 with ESP-SDR firmware (its native USB port) an ESP32-S31 with the stream firmware (its high-speed USB port) or a HackRF One with an OTG cable. The S3 and the S31 are full receivers; the C5, C6 and other ESP32s show the spectrum and waterfall only.",
             color = Dim, fontSize = 12.sp,
         )
         if ("esp" in st.devices && (st.esp.chip.isNotEmpty() || st.esp.flashStage.isNotEmpty() || st.esp.offer == "install")) EspFirmwareRow(st.esp) { engine.espFlash() }
