@@ -20,6 +20,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("serial"); ap.add_argument("mhz", nargs="*", type=float, default=[2440.3, 436.1, 145.9])
 ap.add_argument("--atten", type=float, default=60.0)
 ap.add_argument("--dbm", type=float, default=-70.0)
+ap.add_argument("--sweep", type=float, default=0, help="instead of the fixed plan: centres every 125 kHz over +-SWEEP MHz at 8 MS/s")
 a = ap.parse_args()
 devs = [d for d in SoapySDR.Device.enumerate("driver=hackrf") if dict(d)["serial"].endswith(a.serial)]
 if not devs:
@@ -67,6 +68,9 @@ for mhz in a.mhz:
     gen.cw(F, a.dbm); time.sleep(1.5)
     plan = [(fs, off) for fs in (2e6, 8e6) for off in (300e3, 200e3, 450e3, 125e3)] + [(fs, 300e3) for fs in (4e6, 10e6, 20e6)]
     plan = plan + plan[:4]  # revisit: setting vs time
+    if a.sweep:
+        k = int(a.sweep * 8)
+        plan = [(8e6, j * 125e3) for j in range(-k, k + 1) if j != 0]
     for fs, off in plan:
         st = rx.setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS8)
         rx.setSampleRate(SOAPY_SDR_RX, 0, fs)
