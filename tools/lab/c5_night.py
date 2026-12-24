@@ -74,7 +74,19 @@ EPPM = a.ppm0  # the C5's crystal error against the HackRF; the generator is off
 
 
 def g(hz):
-    return hz * (1 - EPPM * 1e-6)
+    return hz * (1 - eppm(hz) * 1e-6)
+
+
+# Per-frequency error: a HackRF receiver's tuning error is not one ppm figure (2026-12-24: -7.9 ppm
+# at 436 MHz, +2 ppm at 2440 MHz), so each band keeps its own lock
+EPPMS = {}
+
+
+def eppm(hz):
+    if not EPPMS:
+        return EPPM
+    k = min(EPPMS, key=lambda f: abs(f - hz))
+    return EPPMS[k] if abs(k - hz) < 0.05 * hz else EPPM
 
 
 def gen_alive():
@@ -112,6 +124,7 @@ def lock(hz, dbm=-90):
     2026-12-21), more than a 2 kHz measurement window allows."""
     global EPPM
     gen_alive()
+    EPPM = eppm(hz)
     ph.cmd(cmd="tune", hz=hz); time.sleep(2.0)
     for _ in range(2):
         gen.cw(g(hz), dbm); time.sleep(1.6)
@@ -119,10 +132,11 @@ def lock(hz, dbm=-90):
         if m["peak_snr_db"] < 15:
             log(f"lock {hz / 1e6:.1f}: weak ({m['peak_snr_db']:.1f} dB), error kept at {EPPM:+.3f} ppm"); break
         new = EPPM + m["offset_hz"] / hz * 1e6
-        if abs(new - EPPM) > 2.5 and R.get("locks"):
+        if abs(new - EPPM) > 2.5 and any(abs(f - hz) < 0.05 * hz for f in EPPMS):
             # more than 2.5 ppm in one step: a spur, not our tone (2026-12-22 22:31, generator dead)
             log(f"lock {hz / 1e6:.1f}: jump to {new:+.3f} ppm rejected (spur?)"); break
         EPPM = new
+    EPPMS[hz] = EPPM
     R.setdefault("locks", []).append({"t": time.strftime("%H:%M:%S"), "mhz": hz / 1e6, "ppm": round(EPPM, 3)})
     log(f"lock {hz / 1e6:.1f} MHz: C5 error {EPPM:+.3f} ppm")
 
