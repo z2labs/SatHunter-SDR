@@ -25,6 +25,7 @@ ap.add_argument("--atten", type=float, default=60.0)
 ap.add_argument("--hz", type=float, default=2440.3e6)
 ap.add_argument("--levels", default="-90,-105")
 ap.add_argument("--parts", default="auto,rf,sat")
+ap.add_argument("--ppm-ref", type=float, help="the receiver's known error (ppm); a lock more than 2.5 ppm off it is a spur (436 MHz: the generator's LO leak, 2026-12-24) and is replaced by it")
 a = ap.parse_args()
 ph = Phone(a.phone, a.pin)
 here = os.path.dirname(os.path.abspath(__file__))
@@ -83,6 +84,9 @@ def lock(hz, dbm=-80.0):
             break
         off += m["offset_hz"]
     gen.off()
+    if a.ppm_ref is not None and abs(off / hz * 1e6 - a.ppm_ref) > 2.5:
+        log(f"lock {hz / 1e6:.4f} MHz: {off / hz * 1e6:+.2f} ppm is a spur, using {a.ppm_ref:+.2f} ppm")
+        off = a.ppm_ref * 1e-6 * hz
     log(f"lock {hz / 1e6:.4f} MHz: receiver error {off:+.0f} Hz ({off / hz * 1e6:+.2f} ppm)")
     return off
 
@@ -147,8 +151,11 @@ try:
                     text = "VVV DE HG0LAB TEST"
                     ph.cmd(cmd="mode", mode="CW", bw=500.0)
                     env = np.array(cw_keying(text, 15, RATE)).astype(np.complex64)
-                    gen.play(a.hz - OFF, lv, "mc_cw15.cf32", env, RATE); time.sleep(2)
-                    c = ph.cw(int(2.2 * len(env) / RATE) + 2)
+                    gen.play(a.hz - OFF, lv, "mc_cw15.cf32", env, RATE)
+                    # /cw decodes the audio of the LAST `secs`: let two messages play first
+                    secs = max(8, int(2.2 * len(env) / RATE) + 1)
+                    time.sleep(secs)
+                    c = ph.cw(secs)
                     row.update(ok=text.replace(" ", "") in c.get("text", "").replace(" ", ""), text=c.get("text", "")[-60:])
                     log(f"rf {lv:5.0f} dBm CW: {'OK' if row['ok'] else 'BAD'} '{row['text']}'")
                 else:
