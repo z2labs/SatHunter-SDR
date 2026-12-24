@@ -296,6 +296,7 @@ private fun FilterPanel(list: SatList, engine: Engine) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             FilterChip(selected = f.amateurOnly, onClick = { set(f.copy(amateurOnly = !f.amateurOnly)) }, label = { Text("Amateur only") })
             FilterChip(selected = f.activeOnly, onClick = { set(f.copy(activeOnly = !f.activeOnly)) }, label = { Text("Active only") })
+            FilterChip(selected = f.heardOnly, onClick = { set(f.copy(heardOnly = !f.heardOnly)) }, label = { Text("Heard by SatNOGS") })
             FilterChip(selected = f.favouritesOnly, onClick = { set(f.copy(favouritesOnly = !f.favouritesOnly)) }, label = { Text("Favourites only") })
         }
         Row(verticalAlignment = Alignment.CenterVertically) {

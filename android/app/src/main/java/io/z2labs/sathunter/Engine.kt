@@ -162,6 +162,7 @@ data class FilterState(
     val bands: Set<String> = setOf("TwoM", "SeventyCm", "SBand", "ThirteenCm"),
     val amateurOnly: Boolean = true,
     val activeOnly: Boolean = true,
+    val heardOnly: Boolean = true,
     val favouritesOnly: Boolean = false,
     val minEl: Double = 5.0,
     val search: String = "",
@@ -172,6 +173,7 @@ data class FilterState(
         .put("bands", JSONArray(bands.toList()))
         .put("amateur_only", amateurOnly)
         .put("active_only", activeOnly)
+        .put("heard_only", heardOnly)
         .put("favourites_only", favouritesOnly)
         .put("min_el", minEl)
         .put("search", search)
@@ -559,6 +561,7 @@ class Engine(dataDir: String) {
             bands = (0 until bandsArr.length()).map { bandsArr.getString(it) }.toSet(),
             amateurOnly = f?.optBoolean("amateur_only", true) ?: true,
             activeOnly = f?.optBoolean("active_only", true) ?: true,
+            heardOnly = f?.optBoolean("heard_only", true) ?: true,
             favouritesOnly = f?.optBoolean("favourites_only", false) ?: false,
             minEl = f?.optDouble("min_el", 5.0) ?: 5.0,
             search = f?.optString("search", "") ?: "",

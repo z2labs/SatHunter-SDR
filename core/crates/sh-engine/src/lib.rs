@@ -1399,7 +1399,8 @@ fn set_station(i: &Inner, lat: f64, lon: f64, alt_m: Option<f64>) {
 }
 
 fn select(i: &Inner, norad: u64, tx: Option<String>) {
-    let (sats, filter) = (lock(&i.sat).sats.clone(), effective_filter(i));
+    let sats = lock(&i.sat).sats.clone();
+    let filter = effective_filter(i);
     let Some(s) = sats.iter().find(|s| s.norad == norad) else { return };
     let tx = tx.or_else(|| s.tx.iter().find(|t| filter.tx_matches(t)).or(s.tx.first()).map(|t| t.uuid.clone()));
     {
@@ -1613,6 +1614,7 @@ fn sat_worker(i: Arc<Inner>, rx: Receiver<Work>) {
 /// current source's range (a little margin for Doppler)
 fn effective_filter(i: &Inner) -> Filter {
     let mut f = lock(&i.cfg).filter.clone();
+    f.have_stats = lock(&i.sat).sats.iter().any(|s| s.tx.iter().any(|t| t.total > 0));
     if f.receiver_only {
         f.tune_range = lock(&i.source).as_ref().map(|s| {
             let inf = s.info();
@@ -1785,7 +1787,7 @@ fn control(i: Arc<Inner>) {
                 (o.center_hz, o.rate)
             };
             let m = if r > 0.0 && i.running.load(Ordering::SeqCst) {
-                sat::markers(&sats, &st, now, c - r / 2.0, c + r / 2.0, sel, 40)
+                sat::markers(&sats, &st, now, c - r / 2.0, c + r / 2.0, sel, 40, &effective_filter(&i))
             } else {
                 Vec::new()
             };
