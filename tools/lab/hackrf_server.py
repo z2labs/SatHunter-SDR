@@ -36,15 +36,36 @@ RATE = 2_000_000
 PORT = 5125
 
 
+def tx_serial():
+    """Which HackRF transmits when two are plugged in: argv[1], env HACKRF_TX_SERIAL, or
+    ~/sathunter_hackrf/tx_serial.txt (a serial suffix is enough); else the first one."""
+    if len(sys.argv) > 1:
+        return sys.argv[1]
+    if os.environ.get("HACKRF_TX_SERIAL"):
+        return os.environ["HACKRF_TX_SERIAL"]
+    f = os.path.join(os.path.expanduser("~"), "sathunter_hackrf", "tx_serial.txt")
+    if os.path.exists(f):
+        return open(f).read().strip()
+    return ""
+
+
+def open_tx(SoapySDR):
+    found = SoapySDR.Device.enumerate({"driver": "hackrf"})
+    want = tx_serial()
+    if want:
+        found = [d for d in found if dict(d).get("serial", "").endswith(want)]
+    if not found:
+        raise SystemExit("no HackRF found by SoapySDR" + (f" with serial ...{want}" if want else ""))
+    print(f"transmitter: {dict(found[0]).get('label')}", flush=True)
+    return SoapySDR.Device(found[0])
+
+
 class Tx:
     def __init__(self):
         import SoapySDR
         from SoapySDR import SOAPY_SDR_TX
         self.S, self.TX = SoapySDR, SOAPY_SDR_TX
-        found = SoapySDR.Device.enumerate({"driver": "hackrf"})
-        if not found:
-            raise SystemExit("no HackRF found by SoapySDR")
-        self.dev = SoapySDR.Device(found[0])
+        self.dev = open_tx(SoapySDR)
         self.dev.setSampleRate(self.TX, 0, RATE)
         self.dev.setBandwidth(self.TX, 0, 1.75e6)
         self.lo = 436.35e6
@@ -119,8 +140,22 @@ class Tx:
             self.dev.setGain(self.TX, 0, "AMP", 14 if self.amp else 0)
             print("  stream rebuilt", flush=True)
         except Exception as e:
-            print(f"  rebuild failed: {e!r}; the server exits so the scheduled task can be run again", flush=True)
-            os._exit(3)
+            print(f"  rebuild failed: {e!r}; reopening the HackRF", flush=True)
+            try:
+                self.dev = None
+                time.sleep(1.0)
+                self.dev = open_tx(self.S)
+                self.dev.setSampleRate(self.TX, 0, RATE)
+                self.dev.setBandwidth(self.TX, 0, 1.75e6)
+                self.stream = self.dev.setupStream(self.TX, "CS8")
+                self.dev.activateStream(self.stream)
+                self.dev.setFrequency(self.TX, 0, self.lo)
+                self.dev.setGain(self.TX, 0, "VGA", self.vga)
+                self.dev.setGain(self.TX, 0, "AMP", 14 if self.amp else 0)
+                print("  HackRF reopened", flush=True)
+            except Exception as e2:
+                print(f"  reopen failed: {e2!r}; the server exits so it can be started again", flush=True)
+                os._exit(3)
 
     def set_buf(self, buf, desc):
         with self.lock:
