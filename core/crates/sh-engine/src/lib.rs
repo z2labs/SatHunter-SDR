@@ -262,8 +262,8 @@ enum Cmd {
     PluginOut { since: Option<u64> },
     /// SSTV decoder on / off
     Sstv { on: bool },
-    /// 9600 bd G3RUH FSK decoder on / off
-    Fsk9k6 { on: bool },
+    /// G3RUH FSK decoder on / off, optionally at another bit rate (default 9600)
+    Fsk9k6 { on: bool, baud: Option<f64> },
     /// A picture as base64 RGB: the one being received (`current`) or the last finished one
     SstvImage { current: Option<bool> },
     /// Ask the app to look for a newer release on GitHub and offer it (the app shows the
@@ -691,22 +691,10 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
             *lock(&i.sstv) = if on { Some(sh_dsp::sstv::SstvDecoder::new(sh_dsp::demod::AUDIO_RATE)) } else { None };
             Ok(json!({ "sstv": on }))
         }
-        Cmd::Fsk9k6 { on } => {
-            lock(&i.cfg).fsk9k6 = on;
-            // 9600 bd needs a wider channel than voice: NFM at least 20 kHz
-            let widen = on && {
-                let c = lock(&i.cfg);
-                c.mode == "NFM" && c.bw < 20_000.0
-            };
-            if widen {
-                lock(&i.cfg).bw = 20_000.0;
-                i.bump_params(|p| p.bw = 20_000.0);
-            }
+        Cmd::Fsk9k6 { on, baud } => {
+            let baud = set_fsk(i, on, baud);
             i.save();
-            if !on {
-                *lock(&i.fsk) = None;
-            }
-            Ok(json!({ "fsk9k6": on }))
+            Ok(json!({ "fsk9k6": on, "baud": baud }))
         }
         Cmd::SstvImage { current } => sstv_image(i, current.unwrap_or(false)).map(|(img, n)| {
             json!({ "n": n, "mode": img.mode.name(), "width": img.width, "height": img.height, "rows": img.rows, "rgb": base64(&img.rgb) })
@@ -1496,8 +1484,36 @@ fn set_tracking(i: &Inner, on: bool) {
                 p.mode = m;
                 p.bw = bw;
             });
+            apply_auto_decoder(i, &t);
         }
     }
+}
+
+/// Switch the data decoders to what the selected downlink sends (auto demod only)
+fn apply_auto_decoder(i: &Inner, t: &sh_sat::Transmitter) {
+    match auto_decoder(&t.mode, t.baud) {
+        AutoDecoder::Afsk => {
+            set_fsk(i, false, None);
+            lock(&i.cfg).aprs = true;
+            let mut a = lock(&i.aprs);
+            if a.is_none() {
+                *a = Some(sh_dsp::afsk::AfskDecoder::new(sh_dsp::demod::AUDIO_RATE));
+            }
+        }
+        AutoDecoder::Fsk(b) => {
+            set_fsk(i, true, Some(b));
+            lock(&i.cfg).aprs = false;
+            *lock(&i.aprs) = None;
+        }
+        AutoDecoder::None => {
+            set_fsk(i, false, None);
+        }
+        AutoDecoder::Unsupported => {
+            set_fsk(i, false, None);
+            i.note(format!("no decoder for {} yet: listening only", t.mode));
+        }
+    }
+    i.save();
 }
 
 fn selected_tx(i: &Inner) -> Option<sh_sat::Transmitter> {
@@ -1885,9 +1901,10 @@ fn fsk_feed(i: &Inner, disc: &[f32], rate: f64, vfo_hz: f64) {
     if disc.is_empty() || !lock(&i.cfg).fsk9k6 {
         return;
     }
+    let baud = lock(&i.cfg).fsk_baud;
     let mut g = lock(&i.fsk);
-    if g.as_ref().map(|d| (d.rate() - rate).abs() > 1.0).unwrap_or(true) {
-        *g = Some(sh_dsp::fsk9600::G3ruhDecoder::new(rate));
+    if g.as_ref().map(|d| (d.rate() - rate).abs() > 1.0 || (d.baud() - baud).abs() > 0.5).unwrap_or(true) {
+        *g = Some(sh_dsp::fsk9600::G3ruhDecoder::with_rate(rate, baud));
     }
     let Some(d) = g.as_mut() else { return };
     d.process(disc);
@@ -1932,9 +1949,65 @@ fn fsk_feed(i: &Inner, disc: &[f32], rate: f64, vfo_hz: f64) {
     }
 }
 
+/// Switch the G3RUH FSK decoder; `baud` (300 bd - 76.8 kbd) changes its bit rate. In NFM the
+/// channel is widened to fit the bit rate (2 x baud + 2 kHz, at least 20 kHz for 9k6 as before).
+/// Returns the bit rate in use.
+fn set_fsk(i: &Inner, on: bool, baud: Option<f64>) -> f64 {
+    let b = {
+        let mut c = lock(&i.cfg);
+        c.fsk9k6 = on;
+        if let Some(b) = baud.filter(|b| (300.0..=76_800.0).contains(b)) {
+            c.fsk_baud = b;
+        }
+        c.fsk_baud
+    };
+    let need = if b >= 9600.0 { 20_000.0 } else { 2.0 * b + 2000.0 };
+    let widen = on && {
+        let c = lock(&i.cfg);
+        c.mode == "NFM" && c.bw < need
+    };
+    if widen {
+        lock(&i.cfg).bw = need;
+        i.bump_params(|p| p.bw = need);
+    }
+    if !on {
+        *lock(&i.fsk) = None;
+    }
+    b
+}
+
+/// The decoder a downlink's SatNOGS mode and bit rate call for
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum AutoDecoder {
+    /// AFSK 1200 (APRS / AX.25)
+    Afsk,
+    /// FSK / GFSK / GMSK at this bit rate, G3RUH-scrambled HDLC
+    Fsk(f64),
+    /// Voice, CW, linear: no data decoder
+    None,
+    /// A data mode we cannot decode yet (BPSK, LoRa ...)
+    Unsupported,
+}
+
+fn auto_decoder(mode: &str, baud: f64) -> AutoDecoder {
+    let m = mode.to_uppercase();
+    let m = m.trim();
+    if m.contains("AFSK") || m == "APRS" {
+        return AutoDecoder::Afsk;
+    }
+    if m.contains("FSK") || m.contains("MSK") {
+        // SatNOGS: FSK, GFSK, GMSK, "FSK AX.25 G3RUH", "GFSK/BPSK" ...; no bit rate = 9k6
+        return AutoDecoder::Fsk(if baud > 0.0 { baud } else { 9600.0 });
+    }
+    match m {
+        "" | "FM" | "FMN" | "CW" | "USB" | "LSB" | "SSB" | "AM" | "WFM" | "FM VOICE" => AutoDecoder::None,
+        _ => AutoDecoder::Unsupported,
+    }
+}
+
 fn fsk_status(i: &Inner, on: bool) -> Value {
     let g = lock(&i.fsk);
-    json!({ "on": on, "count": g.as_ref().map(|d| d.count).unwrap_or(0), "bad_crc": g.as_ref().map(|d| d.bad_crc).unwrap_or(0) })
+    json!({ "baud": lock(&i.cfg).fsk_baud, "on": on, "count": g.as_ref().map(|d| d.count).unwrap_or(0), "bad_crc": g.as_ref().map(|d| d.bad_crc).unwrap_or(0) })
 }
 
 /// Run the SSTV decoder on new audio; finished pictures go to the list.
@@ -2110,6 +2183,21 @@ fn sat_detail(i: &Inner) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn decoder_from_satnogs_mode() {
+        use super::{auto_decoder, AutoDecoder as D};
+        assert_eq!(auto_decoder("GFSK", 1000.0), D::Fsk(1000.0));
+        assert_eq!(auto_decoder("FSK", 0.0), D::Fsk(9600.0));
+        assert_eq!(auto_decoder("GMSK", 4800.0), D::Fsk(4800.0));
+        assert_eq!(auto_decoder("FSK AX.25 G3RUH", 9600.0), D::Fsk(9600.0));
+        assert_eq!(auto_decoder("AFSK", 1200.0), D::Afsk);
+        assert_eq!(auto_decoder("APRS", 0.0), D::Afsk);
+        assert_eq!(auto_decoder("CW", 0.0), D::None);
+        assert_eq!(auto_decoder("FM", 0.0), D::None);
+        assert_eq!(auto_decoder("BPSK", 1200.0), D::Unsupported);
+        assert_eq!(auto_decoder("LoRa", 0.0), D::Unsupported);
+    }
+
     use super::*;
 
     fn tmpdir(name: &str) -> PathBuf {

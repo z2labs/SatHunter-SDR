@@ -101,6 +101,11 @@ impl G3ruhDecoder {
         self.fs
     }
 
+    /// Bit rate the decoder was built for
+    pub fn baud(&self) -> f64 {
+        self.step * self.fs
+    }
+
     /// Discriminator samples (any scale: the sign decides).
     pub fn process(&mut self, disc: &[f32]) {
         let before = self.frames.len();
@@ -336,5 +341,22 @@ mod tests {
             dec.process(c);
         }
         assert!(dec.frames.len() >= 9, "{} of {} frames", dec.frames.len(), frames.len());
+    }
+
+    #[test]
+    fn other_bit_rates() {
+        // SatNOGS lists 1200 / 2400 / 4800 bd G(M)SK downlinks too; 1000 bd is TRISAT-R's
+        let fs = 48_000.0;
+        for baud in [1000.0, 1200.0, 2400.0, 4800.0, 19_200.0] {
+            let (frames, bits) = packets(5);
+            let d = fm_disc(&g3ruh_baseband(&bits, fs, baud), fs, 0.6 * baud, 75.0, 0.0, 3);
+            let mut dec = G3ruhDecoder::with_rate(fs, baud);
+            assert!((dec.baud() - baud).abs() < 1e-6);
+            for c in d.chunks(960) {
+                dec.process(c);
+            }
+            let got: Vec<Vec<u8>> = dec.frames.iter().map(|f| f.data.clone()).collect();
+            assert_eq!(got, frames, "{baud} bd");
+        }
     }
 }

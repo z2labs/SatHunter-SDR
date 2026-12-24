@@ -403,8 +403,8 @@ fun ReceiverScreen(
                     "aprs",
                     when {
                         st.groundAprs -> "APRS %.3f".format(st.groundAprsHz / 1e6)
-                        st.aprs.on && st.fsk.on -> "AX.25 1k2+9k6"
-                        st.fsk.on -> "9k6 FSK"
+                        st.aprs.on && st.fsk.on -> "AX.25 1k2+${st.fsk.label}"
+                        st.fsk.on -> "${st.fsk.label} FSK"
                         else -> "APRS"
                     },
                     "${st.aprs.count} frames" + (st.aprs.frames.lastOrNull()?.src?.let { " · $it" } ?: ""), Color(0xFFFFC857),

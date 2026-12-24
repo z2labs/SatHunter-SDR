@@ -197,9 +197,9 @@ fun SettingsScreen(
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("9600 bd FSK (G3RUH)", fontSize = 14.sp)
+                Text("${st.fsk.baud.toInt()} bd FSK (G3RUH)", fontSize = 14.sp)
                 Text(
-                    "Telemetry of most 9k6 cubesats (AX.25 and other HDLC frames). Needs NFM 20 kHz or wider (set when switched on). " +
+                    "Telemetry of most FSK / GMSK cubesats (AX.25 and other HDLC frames). With auto demod the bit rate comes from the satellite's SatNOGS downlink. NFM is widened to fit when switched on. " +
                         if (st.fsk.on) "${st.fsk.count} frames" else "",
                     color = Dim, fontSize = 12.sp,
                 )
