@@ -1738,7 +1738,7 @@ fn control(i: Arc<Inner>) {
                 }
                 let kind = {
                     let m = t.mode.to_uppercase();
-                    if t.is_linear() || m == "USB" || m == "LSB" || m == "SSB" {
+                    if (t.is_linear() && !sh_sat::tracker::is_data_mode(&m)) || m == "USB" || m == "LSB" || m == "SSB" {
                         SignalKind::Linear
                     } else if m == "CW" {
                         SignalKind::Cw

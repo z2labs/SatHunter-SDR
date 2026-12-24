@@ -72,6 +72,21 @@ def afsk_wave(text, n=6, gap_s=0.3):
     return np.exp(2j * np.pi * 3000.0 * np.cumsum(au) / RATE).astype(np.complex64), len(au) / RATE
 
 
+def lock(hz, dbm=-80.0):
+    """The receiver's error at `hz` (two HackRFs' references differ by ~2 ppm, more than a CW
+    filter allows): the generator is then put `off` lower, as c5_night does."""
+    off = 0.0
+    for _ in range(2):
+        gen.cw(hz - off, dbm); time.sleep(1.6)
+        m = ph.measure(hz, bw=150e3, secs=2)
+        if m.get("peak_snr_db", 0) < 15:
+            break
+        off += m["offset_hz"]
+    gen.off()
+    log(f"lock {hz / 1e6:.4f} MHz: receiver error {off:+.0f} Hz ({off / hz * 1e6:+.2f} ppm)")
+    return off
+
+
 def count(c0, text):
     r = ph._req("GET", f"/aprs?since={c0}")
     return sum(1 for f in r.get("frames", []) if text in f.get("info", ""))
@@ -123,6 +138,7 @@ try:
         ph.cmd(cmd="sat_track", on=False)
         ph.cmd(cmd="tune", hz=a.hz)
         ph.cmd(cmd="aprs", on=False); ph.cmd(cmd="fsk9k6", on=False)
+        OFF = lock(a.hz); out["lock_hz"] = OFF
         tests = [("CW", None)] + [("AFSK", 1200)] + [("FSK", b) for b in (1000, 1200, 2400, 4800, 9600)]
         for lv in [float(x) for x in a.levels.split(",")]:
             for kind, baud in tests:
@@ -131,7 +147,7 @@ try:
                     text = "VVV DE HG0LAB TEST"
                     ph.cmd(cmd="mode", mode="CW", bw=500.0)
                     env = np.array(cw_keying(text, 15, RATE)).astype(np.complex64)
-                    gen.play(a.hz, lv, "mc_cw15.cf32", env, RATE); time.sleep(2)
+                    gen.play(a.hz - OFF, lv, "mc_cw15.cf32", env, RATE); time.sleep(2)
                     c = ph.cw(int(2.2 * len(env) / RATE) + 2)
                     row.update(ok=text.replace(" ", "") in c.get("text", "").replace(" ", ""), text=c.get("text", "")[-60:])
                     log(f"rf {lv:5.0f} dBm CW: {'OK' if row['ok'] else 'BAD'} '{row['text']}'")
@@ -145,7 +161,7 @@ try:
                         ph.cmd(cmd="fsk9k6", on=True, baud=float(baud))
                         iq, secs = fsk_wave(baud, max(600.0, 0.3125 * baud), tag)
                     n_per = 6 if kind == "AFSK" else 10
-                    gen.play(a.hz, lv, f"mc_{kind}_{baud}.cf32", iq, RATE); time.sleep(1.0)
+                    gen.play(a.hz - OFF, lv, f"mc_{kind}_{baud}.cf32", iq, RATE); time.sleep(1.0)
                     c0 = aprs_n(); t0 = time.time(); time.sleep(max(10.0, 3 * secs))
                     got = count(c0, tag); dt = time.time() - t0
                     exp = dt / secs * n_per
@@ -162,9 +178,12 @@ try:
         if tx:
             ph.cmd(cmd="sat_select", norad=53108, tx=tx["uuid"]); time.sleep(1.5)
             d = decoders(ph.status())
+            off = lock(d["vfo_hz"])
+            ph.cmd(cmd="sat_select", norad=53108, tx=tx["uuid"]); time.sleep(1.5)
+            d = decoders(ph.status())
             tag = "SH TRISAT lab frame"
             iq, secs = fsk_wave(1000, 600.0, tag)
-            gen.play(d["vfo_hz"], -80.0, "mc_trisat.cf32", iq, RATE); time.sleep(1.0)
+            gen.play(d["vfo_hz"] - off, -80.0, "mc_trisat.cf32", iq, RATE); time.sleep(1.0)
             c0 = aprs_n(); t0 = time.time(); time.sleep(max(12.0, 3 * secs))
             got = count(c0, tag); exp = (time.time() - t0) / secs * 10
             out["sat"] = {**d, "tx": tx.get("description"), "frames": got, "expected": round(exp, 1)}

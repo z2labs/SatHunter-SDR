@@ -17,9 +17,16 @@ pub enum Demod {
 }
 
 /// Demodulator and bandwidth (Hz) for a transmitter's mode.
+/// SatNOGS modes that carry data (decoded or not), as opposed to voice / CW / linear transponders
+pub fn is_data_mode(mode: &str) -> bool {
+    let m = mode.to_uppercase();
+    ["FSK", "MSK", "PSK", "LORA", "AFSK", "APRS", "OFDM", "DSTAR", "DMR", "DVB"].iter().any(|k| m.contains(k))
+}
+
 pub fn demod_for(t: &Transmitter) -> (Demod, f64) {
     let m = t.mode.to_uppercase();
-    if t.is_linear() || m == "USB" || m == "SSB" {
+    // A data downlink listed with a frequency range (TRISAT-R GFSK 435.612-435.613) is still data
+    if (t.is_linear() && !is_data_mode(&m)) || m == "USB" || m == "SSB" {
         return (Demod::Usb, 2800.0);
     }
     match m.as_str() {
@@ -90,6 +97,20 @@ pub fn waiting_for_aos(now_el: f64, pass: Option<&Pass>, now: f64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn data_downlink_with_a_range_is_not_linear() {
+        let mut t = crate::db::Transmitter {
+            uuid: "x".into(), description: "TLM".into(), kind: "Transmitter".into(), mode: "GFSK".into(),
+            service: "Amateur".into(), status: "active".into(), down_low: 435.612e6, down_high: 435.613e6,
+            baud: 1000.0, alive: true, invert: false, norad: 53108, good: 0, total: 0,
+        };
+        let (d, bw) = super::demod_for(&t);
+        assert!(matches!(d, super::Demod::Nfm), "{d:?}");
+        assert_eq!(bw, 12_500.0);
+        t.mode = "USB".into();
+        assert!(matches!(super::demod_for(&t).0, super::Demod::Usb));
+    }
+
     use super::*;
 
     fn look(rr: f64, el: f64) -> Look {
@@ -143,6 +164,9 @@ mod tests {
         tx.baud = 9600.0;
         assert_eq!(demod_for(&tx), (Demod::Nfm, 25_200.0));
         tx.down_high = 435.9e6;
+        // a data mode with a range stays data; a range without a data mode is a linear transponder
+        assert_eq!(demod_for(&tx).0, Demod::Nfm);
+        tx.mode = "LINEAR".into();
         assert_eq!(demod_for(&tx).0, Demod::Usb);
     }
 }
