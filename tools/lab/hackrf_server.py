@@ -119,8 +119,8 @@ class Tx:
                     failed += 1
                     time.sleep(0.01)
                     # The TX stream can stop taking samples for good (2026-12-21 23:02, 2026-12-22
-                    # 22:31: written_s frozen, underruns rising). After about 2 s of that, rebuild it.
-                    if failed >= 150:
+                    # 22:31: written_s frozen, underruns rising). After 3 failed writes (up to 3 s), rebuild it.
+                    if failed >= 3:  # each try waits up to 1 s
                         self.recover(sr.ret)
                         failed = 0
 
