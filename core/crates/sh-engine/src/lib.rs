@@ -1972,12 +1972,15 @@ fn control(i: Arc<Inner>) {
                 let o = lock(&i.out);
                 (o.center_hz, o.rate)
             };
+            let mut cache = std::mem::take(&mut lock(&i.sat).marker_passes);
             let m = if r > 0.0 && i.running.load(Ordering::SeqCst) {
-                sat::markers(&sats, &st, now, c - r / 2.0, c + r / 2.0, sel, 40, &effective_filter(&i))
+                sat::markers(&sats, &st, now, c - r / 2.0, c + r / 2.0, sel, 40, &effective_filter(&i), &mut cache)
             } else {
                 Vec::new()
             };
-            lock(&i.sat).markers = m;
+            let mut s = lock(&i.sat);
+            s.markers = m;
+            s.marker_passes = cache;
         }
     }
 }
