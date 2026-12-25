@@ -262,6 +262,7 @@ class MainActivity : ComponentActivity() {
                         onPlay = { if (st.running) engine.stop() else engine.start() },
                         onMute = { muted = !muted },
                         onTune = { engine.tuneSmooth(it) },
+                        onSelectSat = { n, tx -> engine.select(n, tx) },
                         onCenter = { engine.centerSmooth(it) },
                         onMode = { engine.mode(it) },
                         onDecimation = { engine.decimation(it) },

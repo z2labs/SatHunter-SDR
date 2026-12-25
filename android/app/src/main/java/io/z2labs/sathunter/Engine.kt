@@ -23,6 +23,8 @@ data class Marker(
     val mode: String,
     val el: Double,
     val selected: Boolean,
+    /** SatNOGS transmitter UUID of this downlink */
+    val tx: String = "",
 )
 
 /** Lab link (debug mode): where the PC finds the phone, and what it is doing */
@@ -527,7 +529,7 @@ class Engine(dataDir: String) {
                         Marker(
                             norad = m.optLong("norad"), name = m.optString("name"), freq = m.optDouble("freq"),
                             low = m.optDouble("low", 0.0), high = m.optDouble("high", 0.0), mode = m.optString("mode"),
-                            el = m.optDouble("el", 0.0), selected = m.optBoolean("selected"),
+                            el = m.optDouble("el", 0.0), selected = m.optBoolean("selected"), tx = m.optString("tx"),
                         )
                     }
                 }
