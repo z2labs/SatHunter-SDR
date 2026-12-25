@@ -246,6 +246,42 @@ fun SettingsScreen(
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
+                Text("${st.bpsk.label} (${st.bpsk.framingName})", fontSize = 14.sp)
+                Text(
+                    "Costas loop and clock recovery on the channel IQ. AX.25 G3RUH: CRIMSON-1 (2k4) and most amateur BPSK; " +
+                        "CCSDS concatenated (Viterbi + Reed-Solomon): ASRTU-1 (9k6). Auto demod picks it with the satellite's rate and framing. " +
+                        if (st.bpsk.on) "${st.bpsk.count} frames, ${st.bpsk.bad} failed" else "",
+                    color = Dim, fontSize = 12.sp,
+                )
+            }
+            Switch(checked = st.bpsk.on, onCheckedChange = { engine.bpsk(it) })
+        }
+        if (st.bpsk.on) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for ((b, name) in listOf(1200.0 to "1k2", 2400.0 to "2k4", 4800.0 to "4k8", 9600.0 to "9k6")) {
+                    FilterChip(selected = kotlin.math.abs(st.bpsk.baud - b) < 1.0, onClick = { engine.bpsk(true, baud = b) }, label = { Text(name) })
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for ((f, name) in listOf("G3RUH" to "AX.25 G3RUH", "CCSDS-DIFF" to "CCSDS diff.", "CCSDS" to "CCSDS")) {
+                    FilterChip(selected = st.bpsk.framing == f, onClick = { engine.bpsk(true, framing = f) }, label = { Text(name) })
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("${st.ax100.label} (ASM + Golay, Reed-Solomon)", fontSize = 14.sp)
+                Text(
+                    "GomSpace AX100 bursts: FORESAIL-1p (Skylink, 9k6 GMSK). Each burst is found, centred and filtered on its own, " +
+                        "so a few kHz of Doppler error do not matter. Auto demod picks it for FORESAIL-1p. " +
+                        if (st.ax100.on) "${st.ax100.bursts} bursts, ${st.ax100.count} frames" else "",
+                    color = Dim, fontSize = 12.sp,
+                )
+            }
+            Switch(checked = st.ax100.on, onCheckedChange = { engine.ax100(it) })
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
                 Text("Terrestrial APRS mode", fontSize = 14.sp, color = if (st.groundAprs) SatYellow else Color.Unspecified)
                 Text(
                     "For testing: the local APRS network on a fixed frequency, Doppler tracking off, all stations on the map. " +

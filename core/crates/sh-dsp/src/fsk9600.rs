@@ -13,6 +13,15 @@ use std::collections::VecDeque;
 
 pub const BAUD: f64 = 9600.0;
 
+/// Carrier-offset tracking time in bits for the bursty framings (AX100 ASM)
+const DC_FAST_BITS: f64 = 64.0;
+
+/// Frequency estimates per burst in the burst-mode receiver
+const PASSES: usize = 3;
+
+/// Offsets (in bit rates) each burst is demodulated at, around its measured centre
+const TRIES: [f64; 3] = [0.0, -0.04, 0.04];
+
 /// One received HDLC frame with a good CRC.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RawFrame {
@@ -51,6 +60,8 @@ pub struct G3ruhDecoder {
     seen: VecDeque<(u64, Vec<u8>)>,
     samples: u64,
     reported: u64,
+    /// AX100 "ASM + Golay" framing instead of G3RUH HDLC (FORESAIL-1p)
+    asm: Option<crate::ccsds::AsmGolayDeframer>,
 }
 
 impl G3ruhDecoder {
@@ -65,6 +76,36 @@ impl G3ruhDecoder {
         let mut d = Self::with_params(fs, baud, 0.55, 0.1);
         d.alt = Some(Box::new(Self::with_params(fs, baud, 0.7, 0.05)));
         d
+    }
+
+    /// GomSpace AX100 / U482C "ASM + Golay" framing (sync 0x1ACFFC1D, Golay length, CCSDS
+    /// scrambler, RS(255,223)) on the same FSK / GMSK bit recovery: FORESAIL-1p. Frames come
+    /// out RS-corrected, without the parity, as `RawFrame`s with no AX.25.
+    pub fn ax100_asm(fs: f64, baud: f64) -> Self {
+        // short bursts near the noise floor (FORESAIL-1p recording, 2026-12-25): a slow clock
+        // loop does best, and a carrier-offset tracker that settles within the burst
+        let mut d = Self::with_params(fs, baud, 0.6, 0.02);
+        d.asm = Some(crate::ccsds::AsmGolayDeframer::new());
+        d.dc_k = (DC_FAST_BITS * baud.recip() * fs).recip() as f32;
+        let mut alt = Self::with_params(fs, baud, 0.7, 0.02);
+        alt.asm = Some(crate::ccsds::AsmGolayDeframer::new());
+        alt.dc_k = d.dc_k;
+        d.alt = Some(Box::new(alt));
+        d
+    }
+
+    /// The same detector with the AX100 ASM + Golay framing
+    pub fn into_ax100(mut self) -> Self {
+        self.asm = Some(crate::ccsds::AsmGolayDeframer::new());
+        if let Some(a) = self.alt.take() {
+            self.alt = Some(Box::new(a.into_ax100()));
+        }
+        self
+    }
+
+    /// True for the AX100 ASM + Golay framing
+    pub fn is_asm(&self) -> bool {
+        self.asm.is_some()
     }
 
     /// `lp`: low-pass cut-off as a fraction of the bit rate; `pll_gain`: clock correction per crossing.
@@ -94,6 +135,7 @@ impl G3ruhDecoder {
             seen: VecDeque::new(),
             samples: 0,
             reported: 0,
+            asm: None,
         }
     }
 
@@ -165,7 +207,25 @@ impl G3ruhDecoder {
         self.buf = buf;
     }
 
+    /// One line bit (after the slicer) from another demodulator (BPSK): descrambler, NRZI,
+    /// HDLC, CRC as for the FSK bits. Frames land in `frames`.
+    pub fn push_line_bit(&mut self, line: u8) {
+        self.bit(line);
+    }
+
     fn bit(&mut self, line: u8) {
+        if let Some(a) = self.asm.as_mut() {
+            a.push_bit(line);
+            self.bad_crc = a.bad;
+            while let Some(f) = a.frames.pop_front() {
+                self.count += 1;
+                self.frames.push_back(RawFrame { data: f.data, ax25: None });
+                while self.alt.is_none() && self.frames.len() > 100 {
+                    self.frames.pop_front();
+                }
+            }
+            return;
+        }
         // descramble: d = s ^ s[-12] ^ s[-17]
         let d = line ^ ((self.sreg >> 11) & 1) as u8 ^ ((self.sreg >> 16) & 1) as u8;
         self.sreg = (self.sreg << 1) | line as u32;
@@ -234,6 +294,205 @@ impl G3ruhDecoder {
         self.frame.clear();
         self.nbits = 0;
         self.shift = 0;
+    }
+}
+
+/// Burst-mode FSK / GMSK receiver on channel IQ, for short bursts at an unknown offset
+/// (FORESAIL-1p's AX100 frames: 0.1 - 0.3 s each, ~3 kHz off the predicted Doppler in the
+/// 2026-12-25 recording). The receiver's NFM channel is much wider than the signal, and FM
+/// below threshold loses the frames, so: a power gate finds each burst (with 10 ms before it),
+/// buffers it, measures its frequency (discriminator mean through a filter about 1.25 x the
+/// bit rate wide, twice, so the second pass is centred), then demodulates the buffer through
+/// that filter centred on the burst. A loop that keeps retuning during the burst lost two of
+/// three frames; this gets all three. Long transmissions are handled in 1 s pieces.
+pub struct FskIqDecoder {
+    fs: f64,
+    baud: f64,
+    cut: f64,
+    /// samples before the burst kept
+    pre: VecDeque<crate::Complex32>,
+    pre_n: usize,
+    burst: Vec<crate::Complex32>,
+    in_burst: bool,
+    quiet: usize,
+    loud: u32,
+    floor: f32,
+    blk_p: f64,
+    blk_n: usize,
+    /// last burst's centre (Hz from the channel centre)
+    freq: f64,
+    max_hz: f64,
+    tmp: Vec<crate::Complex32>,
+    filt: Vec<crate::Complex32>,
+    disc: Vec<f32>,
+    pub dec: G3ruhDecoder,
+    pub bursts: u64,
+    recent: VecDeque<Vec<u8>>,
+    /// Frames, each once
+    pub frames: VecDeque<RawFrame>,
+    pub count: u64,
+}
+
+impl FskIqDecoder {
+    /// `fs`: channel IQ rate (at least ~3 x the bit rate); `dec` built for that rate
+    pub fn new(fs: f64, baud: f64, dec: G3ruhDecoder) -> Self {
+        FskIqDecoder {
+            fs,
+            baud,
+            cut: 0.625 * baud,
+            pre: VecDeque::new(),
+            pre_n: (0.01 * fs) as usize,
+            burst: Vec::new(),
+            in_burst: false,
+            quiet: 0,
+            loud: 0,
+            floor: f32::MAX,
+            blk_p: 0.0,
+            blk_n: 0,
+            freq: 0.0,
+            max_hz: 0.6 * baud,
+            tmp: Vec::new(),
+            filt: Vec::new(),
+            disc: Vec::new(),
+            dec,
+            bursts: 0,
+            recent: VecDeque::new(),
+            frames: VecDeque::new(),
+            count: 0,
+        }
+    }
+
+    pub fn rate(&self) -> f64 {
+        self.fs
+    }
+
+    pub fn baud(&self) -> f64 {
+        self.baud
+    }
+
+    /// Centre of the last burst (Hz from the channel centre)
+    pub fn offset_hz(&self) -> f64 {
+        self.freq
+    }
+
+    pub fn process_iq(&mut self, x: &[crate::Complex32]) {
+        let blk = ((self.fs * 1e-3) as usize).max(16);
+        for &v in x {
+            if self.in_burst {
+                self.burst.push(v);
+            } else {
+                self.pre.push_back(v);
+                if self.pre.len() > self.pre_n {
+                    self.pre.pop_front();
+                }
+            }
+            self.blk_p += v.norm_sqr() as f64;
+            self.blk_n += 1;
+            if self.blk_n < blk {
+                continue;
+            }
+            // power per 1 ms block, against a noise floor that drops quickly, rises slowly
+            let p = (self.blk_p / self.blk_n as f64) as f32;
+            self.blk_p = 0.0;
+            self.blk_n = 0;
+            if self.floor == f32::MAX {
+                self.floor = p;
+            }
+            let loud = p > 2.5 * self.floor;
+            // (slowly upwards also in a burst: a floor caught too low at the start recovers)
+            self.floor += (p - self.floor) * if loud { 0.0005 } else if p < self.floor { 0.05 } else { 0.002 };
+            self.loud = if loud { self.loud + 1 } else { 0 };
+            if !self.in_burst && self.loud >= 3 {
+                self.in_burst = true;
+                self.quiet = 0;
+                self.burst.clear();
+                self.burst.extend(self.pre.drain(..));
+            } else if self.in_burst {
+                self.quiet = if loud { 0 } else { self.quiet + blk };
+                let end = self.quiet as f64 > 0.02 * self.fs;
+                if end || self.burst.len() as f64 > self.fs {
+                    self.run_burst(end);
+                    if end {
+                        self.in_burst = false;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Discriminator of `x` shifted by `hz` through the narrow filter (into self.disc)
+    fn demod(&mut self, hz: f64, from: usize) -> f64 {
+        let mut nco = crate::Nco::new(hz, self.fs);
+        self.tmp.clear();
+        self.tmp.extend_from_slice(&self.burst[from..]);
+        nco.mix(&mut self.tmp);
+        let mut lp = crate::filter::FirDecim::new(lowpass(self.cut, 0.3 * self.baud, self.fs), 1);
+        self.filt.clear();
+        lp.process(&self.tmp, &mut self.filt);
+        self.disc.clear();
+        let mut last = crate::Complex32::new(1.0, 0.0);
+        let mut acc = 0f64;
+        let mut w = 0f64;
+        for v in &self.filt {
+            let d = (v * last.conj()).arg();
+            last = *v;
+            self.disc.push(d);
+            // weight by power: the burst, not the noise around it
+            let p = v.norm_sqr() as f64;
+            acc += d as f64 * p;
+            w += p;
+        }
+        if w > 0.0 { acc / w * self.fs / (2.0 * std::f64::consts::PI) } else { 0.0 }
+    }
+
+    fn run_burst(&mut self, end: bool) {
+        if self.burst.len() < self.pre_n * 2 {
+            self.burst.clear();
+            return;
+        }
+        self.bursts += 1;
+        // frequency: passes from where the last burst was, each better centred
+        let mut f = self.freq;
+        for _ in 0..PASSES {
+            let m = self.demod(f, 0);
+            f = (f + m).clamp(-self.max_hz, self.max_hz);
+        }
+        self.freq = f;
+        // demodulate at the estimate and either side of it (the estimate is a few hundred Hz
+        // off on weak bursts); a frame is kept once
+        for df in TRIES {
+            self.demod(f + df * self.baud, 0);
+            let disc = std::mem::take(&mut self.disc);
+            self.dec.process(&disc);
+            // a gap of silence between pieces, so frames do not run into each other
+            self.disc = disc;
+            self.disc.clear();
+            self.disc.resize((0.005 * self.fs) as usize, 0.0);
+            let gap = std::mem::take(&mut self.disc);
+            self.dec.process(&gap);
+            self.disc = gap;
+            for fr in self.dec.frames.drain(..) {
+                if self.recent.contains(&fr.data) {
+                    continue;
+                }
+                self.recent.push_back(fr.data.clone());
+                if self.recent.len() > 16 {
+                    self.recent.pop_front();
+                }
+                self.count += 1;
+                self.frames.push_back(fr);
+            }
+        }
+        while self.frames.len() > 100 {
+            self.frames.pop_front();
+        }
+        if end {
+            self.burst.clear();
+        } else {
+            // a long transmission: go on with the last 10 ms as the next piece's lead-in
+            let keep = self.burst.split_off(self.burst.len() - self.pre_n);
+            self.burst = keep;
+        }
     }
 }
 
