@@ -23,7 +23,10 @@ private val Pkt = Color(0xFFFFC857)
 
 /** The last APRS / AX.25 frames, newest at the bottom. */
 @Composable
-fun AprsPanel(a: AprsState, modifier: Modifier = Modifier, plugin: List<String> = emptyList(), pins: Int = 0, onMap: (() -> Unit)? = null, groundHz: Double? = null) {
+fun AprsPanel(
+    a: AprsState, modifier: Modifier = Modifier, plugin: List<String> = emptyList(), pins: Int = 0, onMap: (() -> Unit)? = null, groundHz: Double? = null,
+    title: String = "APRS", listening: String = "listening (NFM, AFSK 1200)...", extra: String? = null,
+) {
     val fmt = SimpleDateFormat("HH:mm:ss", Locale.US)
     val tap = if (onMap != null) Modifier.clickable { onMap() } else Modifier
     Column(modifier.widthIn(max = 360.dp).background(Color(0xCC0A0F16), RoundedCornerShape(10.dp)).then(tap).padding(8.dp)) {
@@ -31,11 +34,14 @@ fun AprsPanel(a: AprsState, modifier: Modifier = Modifier, plugin: List<String> 
             Text("TERRESTRIAL APRS %.3f MHz · no tracking".format(groundHz / 1e6), color = SatYellow, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
         }
         Text(
-            "APRS  ${a.count} frames" + (if (a.badCrc > 0) ", ${a.badCrc} bad CRC" else "") + (if (onMap != null) "   ⌖ $pins · map" else ""),
+            "$title  ${a.count} frames" + (if (a.badCrc > 0) ", ${a.badCrc} bad CRC" else "") + (if (onMap != null) "   ⌖ $pins · map" else ""),
             color = Pkt, fontSize = 11.sp, fontFamily = FontFamily.Monospace,
         )
+        if (extra != null) {
+            Text(extra, color = Dim, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+        }
         if (a.frames.isEmpty()) {
-            Text("listening (NFM, AFSK 1200)...", color = Dim, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+            Text(listening, color = Dim, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
         }
         // Decoder plugins (iss-aprs, aprs-map) say what to show; without them the raw frames
         if (plugin.isNotEmpty()) {

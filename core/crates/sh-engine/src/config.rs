@@ -54,6 +54,10 @@ pub struct Config {
     pub fsk9k6: bool,
     /// Its bit rate (9600 by default; set from the satellite's SatNOGS downlink when auto demod is on)
     pub fsk_baud: f64,
+    /// HUNITY / MRC-100 / SMOG RA FEC decoder (all four bit rates at once) on the channel IQ
+    pub smog: bool,
+    /// Its framing: "MRC-100" (HUNITY, MRC-100), "SMOG-1", "SMOG-P" (SMOG-P, ATL-1)
+    pub smog_variant: String,
     /// Terrestrial APRS mode: fixed frequency, no Doppler tracking, the generic APRS plugins
     /// (for testing the decoder and the map on the local APRS network)
     pub ground_aprs: bool,
@@ -98,6 +102,8 @@ impl Default for Config {
             sstv: false,
             fsk9k6: false,
             fsk_baud: 9600.0,
+            smog: false,
+            smog_variant: "MRC-100".into(),
             ground_aprs: false,
             ground_aprs_hz: 144.800e6,
             freqs: Default::default(),

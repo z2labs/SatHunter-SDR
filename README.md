@@ -23,7 +23,7 @@ the Android UI, and the lab instruments that replace the sky for repeatable test
 - **Doppler tracking**: tunes to the selected downlink and follows it, gliding between updates (±9 Hz at 116 Hz/s). Your own retuning is kept as an offset (linear transponders).
 - **Radar**: the whole pass with AOS/LOS times, the satellite, others overhead. A compass mode follows the phone; aim mode guides you to the satellite.
 - **Receiver**: GPU spectrum and waterfall, NFM / WFM / AM / USB / LSB / CW, pinch zoom, drag to tune, full-screen mode with floating controls that fade away; satellite labels on the waterfall at their Doppler-shifted frequency.
-- **Decoders**: CW, APRS / AX.25 (AFSK1200, three merged detectors) with a frame list, 9600 bd G3RUH FSK telemetry (AX.25 and other HDLC frames), SSTV (Robot 36, PD120), Luau decoder plugins; checked in CI on real SatNOGS recordings.
+- **Decoders**: CW, APRS / AX.25 (AFSK1200, three merged detectors) with a frame list, 9600 bd G3RUH FSK telemetry (AX.25 and other HDLC frames), HUNITY / MRC-100 / SMOG-1 / SMOG-P / ATL-1 (the Hungarian BME satellites: RA FEC, all four bit rates 1k25-12k5 at once, [docs](docs/HUNITY.md)), SSTV (Robot 36, PD120), Luau decoder plugins; checked in CI on real SatNOGS recordings.
 - **World map** (offline): your station, the satellite's footprint and ground track, the APRS stations heard, with distances.
 - **Terrestrial APRS mode** (Settings): the local APRS network on 144.800 MHz (or 144.390 / 145.175 ...), tracking off, every station on the map; for testing the decoder and the map on the ground.
 - **SDRs**: RTL-SDR (bias tee, ppm correction).
