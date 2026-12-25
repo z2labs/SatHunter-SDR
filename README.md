@@ -52,9 +52,9 @@ Coming next: GMSK with sync words / RS and satellite-specific telemetry plugins,
 | ESP32-S31 | full receiver, 4-20 MS/s | 🔴 (USB transport tested, RF not yet) | 🔴 | 🔴 | 🔴 | 🔴 |
 | ESP32-C61, C3 | spectrum viewer | 🔴 | – | 🔴 | 🔴 | – |
 | ESP32 (classic), S2, C2, H2 | 🔴 not in the app yet | 🔴 | 🔴 | 🔴 | 🔴 | 🔴 |
-| HackRF One as a receiver | 🔴 planned (today the lab's signal generator) | 🔴 | 🔴 | 🔴 | 🔴 | 🔴 |
+| HackRF One (clone, front-end amp dead) | full receiver, 2-20 MS/s, bias tee | ✅ 2.44 GHz conducted; 🔴 below 2.17 GHz (this unit 15-30 dB weak there) | ✅ CW, APRS, FSK 1k0-9k6 at 2.44 GHz, -105 dBm ([night report](tools/lab/reports/2026-12-25_mod_night.md)) | ✅ one night, 2.44 GHz | ✅ tuning error measured: +2 ppm, no band dependence | 🔴 |
 
-Lab instruments: Signal Hound VSG60A and BB60C (office). Two HackRF Ones calibrated against the BB60C (home).
+Lab instruments: Signal Hound VSG60A and BB60C (office). Two HackRF One clones (home): one calibrated against the BB60C as the generator, one as a receiver under test.
 
 ## Results at a glance
 

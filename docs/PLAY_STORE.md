@@ -44,23 +44,39 @@ release tag). Bundled code: Rust crates (MIT / Apache-2.0 / BSD / MPL-2.0 for rt
 Luau (MIT), AndroidX and Kotlin (Apache-2.0). Data: SatNOGS DB (CC BY-SA 4.0, credited in About),
 CelesTrak, Natural Earth (public domain).
 
-## Store listing draft (English)
+## Store listing (English)
+
+Plain text: the Play Store shows no Markdown or tables, so the checklist style of the README is done
+with ✅ / 🔜 at the start of the lines. Full description max 4000 characters; no emoji in the title.
 
 **Short description (80 chars max):**
-Track and decode amateur satellites with an RTL-SDR: passes, Doppler, APRS, SSTV.
+Track and decode amateur satellites: RTL-SDR, HackRF, ESP32, Doppler, APRS
 
 **Full description:**
-SatHunterSDR turns an Android phone and a USB RTL-SDR receiver into a satellite ground station.
+SatHunterSDR turns an Android phone and a USB SDR receiver into a satellite ground station. Tap a satellite: the app tunes, follows the Doppler shift and sets the demodulator and decoder from the SatNOGS data.
 
-- Pass prediction for amateur and CubeSat satellites from SatNOGS DB and CelesTrak, with look angles,
-  a radar view, a world map and the compass to aim your antenna
-- Automatic Doppler tracking while a satellite passes
-- Spectrum and waterfall, NFM / WFM / AM / USB / LSB / CW reception
-- Built-in decoders: APRS and AX.25 (1200 bd AFSK, 9600 bd G3RUH), SSTV pictures (Robot 36, PD120 and
-  more), CW, satellite telemetry through plugins
-- IQ recording for later analysis
-- Works offline once the satellite data is downloaded
-- Free and open source (GPL-3.0), no ads, no tracking
+WHAT IT DOES
+✅ Pass prediction for amateur satellites and CubeSats (SatNOGS DB, CelesTrak)
+✅ Only satellites the SatNOGS stations really hear, with a health score: beginners don't chase dead satellites
+✅ Look angles, radar view, world map and a compass pointer to aim the antenna
+✅ Automatic Doppler tracking during the pass
+✅ Spectrum and waterfall; NFM, WFM, AM, USB, LSB and CW
+✅ Decoders: CW, APRS / AX.25 AFSK 1200, G3RUH FSK / GFSK / GMSK at 1200-9600 bd (and other rates), SSTV (Robot 36, PD120 and more)
+✅ The decoder and its bit rate are chosen from the satellite's SatNOGS downlink
+✅ Field test button: logs a whole pass (frequency, Doppler, look angles, level, every frame), records the channel IQ and screenshots, and saves one zip to share
+✅ IQ recording (WAV, opens in SDR++)
+✅ Works offline once the satellite data is downloaded
+✅ Free and open source (GPL-3.0), no ads, no tracking
 
-Needs a USB OTG capable phone and an RTL-SDR (R820T/R828D) receiver; an LNA and a 70 cm / 2 m antenna
-are recommended.
+TESTED RECEIVERS (measured in the lab, reports on GitHub)
+✅ RTL-SDR Blog V3 (+ LNA): sensitivity, CW / 9k6 / APRS / SSTV decoding, three overnight runs, real satellites
+✅ HackRF One: 2.4 GHz decoding (CW, APRS, FSK 1k0-9k6), one overnight run
+✅ ESP32-C5: 2.4 and 5 GHz narrowband I/Q, CW and 9k6 decoding, two overnight runs
+✅ ESP32-C6: CW and 9k6 over the air
+🔜 ESP32-S3 and ESP32-S31 measurements
+🔜 HackRF One below 2 GHz, field passes
+
+NEEDS
+A phone with USB OTG and an RTL-SDR (R820T / R828D), a HackRF One or an ESP32 board with the ESP-SDR firmware (the app can install it). A 70 cm / 2 m antenna; an LNA is recommended.
+
+Source code, measurement reports and the full test table: github.com/z2labs/SatHunter-SDR
