@@ -208,6 +208,31 @@ fun SettingsScreen(
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
+                Text("LoRa ${st.lora.label} (CR 4/${st.lora.cr + 4})", fontSize = 14.sp)
+                Text(
+                    "LoRa cubesats: NORBY, NORBY-2, MULE-4T, TRISAT (SF10, 250 kHz, sync word 0x12). Its own channel around the VFO, " +
+                        "independent of the audio mode. With auto demod the settings come from the satellite's SatNOGS downlink. " +
+                        "Needs an RTL-SDR or a HackRF (the ESP boards' rate is too low). " +
+                        if (st.lora.on) (if (st.lora.rateOk) "${st.lora.count} frames, ${st.lora.badCrc} bad CRC" else "Sample rate too low.") else "",
+                    color = Dim, fontSize = 12.sp,
+                )
+            }
+            Switch(checked = st.lora.on, onCheckedChange = { engine.lora(it) })
+        }
+        if (st.lora.on) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (sf in 7..12) {
+                    FilterChip(selected = st.lora.sf == sf, onClick = { engine.lora(true, sf = sf) }, label = { Text("SF$sf") })
+                }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for ((bw, name) in listOf(62_500.0 to "62.5 kHz", 125_000.0 to "125 kHz", 250_000.0 to "250 kHz", 500_000.0 to "500 kHz")) {
+                    FilterChip(selected = kotlin.math.abs(st.lora.bw - bw) < 1.0, onClick = { engine.lora(true, bw = bw) }, label = { Text(name) })
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
                 Text("Terrestrial APRS mode", fontSize = 14.sp, color = if (st.groundAprs) SatYellow else Color.Unspecified)
                 Text(
                     "For testing: the local APRS network on a fixed frequency, Doppler tracking off, all stations on the map. " +

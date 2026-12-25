@@ -53,6 +53,13 @@ data class FskState(val on: Boolean = false, val count: Long = 0, val badCrc: Lo
     val label: String get() = "%.1f".format(java.util.Locale.ROOT, baud / 1000).replace('.', 'k')
 }
 
+/** LoRa decoder (its frames are in the same list as the AX.25 ones) */
+data class LoraState(
+    val on: Boolean = false, val count: Long = 0, val badCrc: Long = 0, val badHeader: Long = 0,
+    val sf: Int = 10, val bw: Double = 250_000.0, val cr: Int = 1, val label: String = "SF10/250k",
+    val lastSnr: Double? = null, val rateOk: Boolean = true,
+)
+
 data class SstvState(val on: Boolean = false, val mode: String? = null, val rows: Int = 0, val height: Int = 0, val count: Long = 0)
 
 /** A station on the map (from a decoder plugin or a decoded APRS position) */
@@ -132,6 +139,7 @@ data class Status(
     /** Terrestrial APRS mode (fixed frequency, no tracking) and its frequency */
     val groundAprs: Boolean = false,
     val fsk: FskState = FskState(),
+    val lora: LoraState = LoraState(),
     val groundAprsHz: Double = 144.8e6,
     val sstv: SstvState = SstvState(),
     /** null when the lab link is off */
@@ -380,6 +388,10 @@ class Engine(dataDir: String) {
     fun sstv(on: Boolean) = async("sstv", JSONObject().put("on", on))
     fun fsk9k6(on: Boolean) = async("fsk9k6", JSONObject().put("on", on))
     fun fsk(on: Boolean, baud: Double) = async("fsk9k6", JSONObject().put("on", on).put("baud", baud))
+    fun lora(on: Boolean, sf: Int? = null, bw: Double? = null) = async("lora", JSONObject().put("on", on).apply {
+        if (sf != null) put("sf", sf)
+        if (bw != null) put("bw", bw)
+    })
     fun groundAprs(on: Boolean, hz: Double? = null) = async("ground_aprs", JSONObject().put("on", on).apply { if (hz != null) put("hz", hz) })
 
     /** The SSTV picture being received (or the last one), refreshed by the poller while SSTV is on. */
@@ -500,6 +512,13 @@ class Engine(dataDir: String) {
             } ?: emptyList(),
             groundAprs = j.optJSONObject("ground_aprs")?.optBoolean("on") ?: false,
             fsk = j.optJSONObject("fsk9k6")?.let { FskState(it.optBoolean("on"), it.optLong("count"), it.optLong("bad_crc"), it.optDouble("baud", 9600.0)) } ?: FskState(),
+            lora = j.optJSONObject("lora")?.let {
+                LoraState(
+                    on = it.optBoolean("on"), count = it.optLong("count"), badCrc = it.optLong("bad_crc"), badHeader = it.optLong("bad_header"),
+                    sf = it.optInt("sf", 10), bw = it.optDouble("bw", 250_000.0), cr = it.optInt("cr", 1), label = it.optString("label", "SF10/250k"),
+                    lastSnr = if (it.isNull("last_snr")) null else it.optDouble("last_snr"), rateOk = it.optBoolean("rate_ok", true),
+                )
+            } ?: LoraState(),
             groundAprsHz = j.optJSONObject("ground_aprs")?.optDouble("hz", 144.8e6) ?: 144.8e6,
             pins = j.optJSONObject("plugins")?.optJSONArray("pins")?.let { a ->
                 (0 until a.length()).mapNotNull { k ->
