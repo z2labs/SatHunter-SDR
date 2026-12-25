@@ -54,6 +54,14 @@ pub struct Config {
     pub fsk9k6: bool,
     /// Its bit rate (9600 by default; set from the satellite's SatNOGS downlink when auto demod is on)
     pub fsk_baud: f64,
+    /// LoRa decoder (its own channel around the VFO, as wide as the LoRa bandwidth)
+    pub lora: bool,
+    /// Its settings (from the satellite's SatNOGS downlink when auto demod is on): spreading
+    /// factor 7-12, bandwidth Hz, coding rate 1-4 (= 4/5 .. 4/8), sync word
+    pub lora_sf: u8,
+    pub lora_bw: f64,
+    pub lora_cr: u8,
+    pub lora_sync: u8,
     /// Terrestrial APRS mode: fixed frequency, no Doppler tracking, the generic APRS plugins
     /// (for testing the decoder and the map on the local APRS network)
     pub ground_aprs: bool,
@@ -98,6 +106,11 @@ impl Default for Config {
             sstv: false,
             fsk9k6: false,
             fsk_baud: 9600.0,
+            lora: false,
+            lora_sf: 10,
+            lora_bw: 250_000.0,
+            lora_cr: 1,
+            lora_sync: 0x12,
             ground_aprs: false,
             ground_aprs_hz: 144.800e6,
             freqs: Default::default(),

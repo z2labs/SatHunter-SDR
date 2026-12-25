@@ -137,6 +137,12 @@ struct Inner {
     sstv: Mutex<Option<sh_dsp::sstv::SstvDecoder>>,
     /// 9600 bd G3RUH decoder (its frames join the AX.25 list and the plugins)
     fsk: Mutex<Option<sh_dsp::fsk9600::G3ruhDecoder>>,
+    /// LoRa decoder with its own mixer (frames join the same list)
+    lora: Mutex<Option<LoraRx>>,
+    /// the receiver's rate is below the LoRa bandwidth (ESP boards): the decoder cannot run
+    lora_low: AtomicBool,
+    /// (carrier Hz, Doppler Hz the tracker removes) for the LoRa decoder's chip-rate correction
+    lora_rf: Mutex<(f64, f64)>,
     sstv_pics: Mutex<(u64, VecDeque<sh_dsp::sstv::SstvImage>)>,
     quit: AtomicBool,
     time_shift: Mutex<(f64, f64)>, // (seconds added to the clock, LOS of the simulated pass)
@@ -266,6 +272,9 @@ enum Cmd {
     Sstv { on: bool },
     /// G3RUH FSK decoder on / off, optionally at another bit rate (default 9600)
     Fsk9k6 { on: bool, baud: Option<f64> },
+    /// LoRa decoder on / off; optional settings: spreading factor 7-12, bandwidth (Hz), coding
+    /// rate 1-4 (4/5 .. 4/8) or 5-8, sync word (0x12 amateur satellites, 0x34 LoRaWAN, 0 any)
+    Lora { on: bool, sf: Option<u8>, bw: Option<f64>, cr: Option<u8>, sync_word: Option<u8> },
     /// Field test: log, channel IQ and screenshots of a live pass into `<dir>/<name>/`
     FieldStart { dir: String, name: Option<String> },
     FieldStop,
@@ -315,6 +324,9 @@ impl Engine {
             plugins: Mutex::new(None),
             sstv: Mutex::new(None),
             fsk: Mutex::new(None),
+            lora: Mutex::new(None),
+            lora_low: AtomicBool::new(false),
+            lora_rf: Mutex::new((0.0, 0.0)),
             sstv_pics: Mutex::new((0, VecDeque::new())),
             quit: AtomicBool::new(false),
             time_shift: Mutex::new((0.0, 0.0)),
@@ -706,6 +718,11 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
             let baud = set_fsk(i, on, baud);
             i.save();
             Ok(json!({ "fsk9k6": on, "baud": baud }))
+        }
+        Cmd::Lora { on, sf, bw, cr, sync_word } => {
+            let p = set_lora(i, on, sf, bw, cr, sync_word);
+            i.save();
+            Ok(json!({ "lora": on, "sf": p.sf, "bw": p.bw, "cr": p.cr, "sync_word": p.sync_word, "label": p.label() }))
         }
         Cmd::SstvImage { current } => sstv_image(i, current.unwrap_or(false)).map(|(img, n)| {
             json!({ "n": n, "mode": img.mode.name(), "width": img.width, "height": img.height, "rows": img.rows, "rgb": base64(&img.rgb) })
@@ -1146,6 +1163,7 @@ fn dsp(i: Arc<Inner>, rx: Receiver<sh_sources::Block>) {
             aprs_feed(&i, &audio, p.vfo_hz);
             sstv_feed(&i, &audio);
             fsk_feed(&i, d.fm_raw(), d.channel_rate(), p.vfo_hz);
+            lora_feed(&i, &b.samples, b.rate, offset, p.vfo_hz);
             if let Some(f) = lock(&i.field).as_mut() {
                 f.push(d.channel_iq(), d.channel_rate(), p.vfo_hz, now_unix());
             }
@@ -1411,7 +1429,7 @@ fn field_start(i: &Inner, dir: &str, name: Option<String>) -> Result<Value, Stri
         "source_status": lock(&i.source).as_ref().map(|s| s.status()).unwrap_or_default(),
         "rate": c.rate, "decimation": c.decimation, "gain_db": c.gain, "ppm": c.ppm, "bias_tee": c.bias_tee,
         "vfo_hz": c.vfo_hz, "mode": c.mode, "bandwidth_hz": c.bw, "auto_demod": c.auto_demod,
-        "decoders": { "aprs": c.aprs, "fsk": c.fsk9k6, "fsk_baud": c.fsk_baud, "sstv": c.sstv },
+        "decoders": { "aprs": c.aprs, "fsk": c.fsk9k6, "fsk_baud": c.fsk_baud, "sstv": c.sstv, "lora": c.lora, "lora_params": lora_params(&c).label() },
         "station": c.station,
         "satellite": sat.as_ref().map(|(n, s)| json!({ "norad": n, "name": s })),
         "transmitter": tx,
@@ -1456,6 +1474,7 @@ fn field_tick(i: &Inner) {
         "look": det.get("look").cloned().unwrap_or(Value::Null),
         "aprs": { "count": st["aprs"]["count"], "bad_crc": st["aprs"]["bad_crc"] },
         "fsk": st["fsk9k6"],
+        "lora": st["lora"],
     });
     let mut g = lock(&i.field);
     let Some(f) = g.as_mut() else { return };
@@ -1608,6 +1627,7 @@ fn apply_auto_decoder(i: &Inner, t: &sh_sat::Transmitter) {
     match auto_decoder(&t.mode, t.baud) {
         AutoDecoder::Afsk => {
             set_fsk(i, false, None);
+            set_lora(i, false, None, None, None, None);
             lock(&i.cfg).aprs = true;
             let mut a = lock(&i.aprs);
             if a.is_none() {
@@ -1616,14 +1636,27 @@ fn apply_auto_decoder(i: &Inner, t: &sh_sat::Transmitter) {
         }
         AutoDecoder::Fsk(b) => {
             set_fsk(i, true, Some(b));
+            set_lora(i, false, None, None, None, None);
             lock(&i.cfg).aprs = false;
             *lock(&i.aprs) = None;
         }
+        AutoDecoder::Lora => {
+            set_fsk(i, false, None);
+            lock(&i.cfg).aprs = false;
+            *lock(&i.aprs) = None;
+            let p = sh_dsp::lora::params_from_satnogs(&t.mode, &t.description, t.baud);
+            set_lora(i, true, Some(p.sf), Some(p.bw), Some(p.cr), Some(0x12));
+            if i.lora_low.load(Ordering::Relaxed) {
+                i.note(format!("LoRa {}: the receiver's sample rate is too low (an RTL-SDR or HackRF is needed)", p.label()));
+            }
+        }
         AutoDecoder::None => {
             set_fsk(i, false, None);
+            set_lora(i, false, None, None, None, None);
         }
         AutoDecoder::Unsupported => {
             set_fsk(i, false, None);
+            set_lora(i, false, None, None, None, None);
             i.note(format!("no decoder for {} yet: listening only", t.mode));
         }
     }
@@ -1863,6 +1896,11 @@ fn control(i: Arc<Inner>) {
                         SignalKind::Data
                     }
                 };
+                {
+                    let tracking = lock(&i.sat).tracking;
+                    let dop = if tracking && aos_look.is_none() { sh_sat::doppler(t.centre(), look.range_rate_kms) - t.centre() } else { 0.0 };
+                    *lock(&i.lora_rf) = (t.centre(), dop);
+                }
                 signal = Some(SatSignal {
                     freq: sh_sat::doppler(t.centre(), look.range_rate_kms),
                     width: if t.is_linear() { t.down_high - t.down_low } else { 0.0 },
@@ -1960,6 +1998,7 @@ fn status(i: &Inner) -> Value {
         "plugins": plugin_status(i, c.plugins, 20),
         "sstv": sstv_status(i, c.sstv),
         "fsk9k6": fsk_status(i, c.fsk9k6),
+        "lora": lora_status(i, c.lora, lora_params(&c)),
         "update_prerelease": lock(&i.update_req).1,
         "field": lock(&i.field).as_ref().map(|f| f.status(now_unix())),
         "recording": lock(&i.recorder).as_ref().map(|r| json!({ "name": r.name, "secs": r.seconds(), "bytes": r.bytes(), "dropped": r.dropped })),
@@ -2100,6 +2139,8 @@ enum AutoDecoder {
     Afsk,
     /// FSK / GFSK / GMSK at this bit rate, G3RUH-scrambled HDLC
     Fsk(f64),
+    /// LoRa (settings from the transmitter's description)
+    Lora,
     /// Voice, CW, linear: no data decoder
     None,
     /// A data mode we cannot decode yet (BPSK, LoRa ...)
@@ -2111,6 +2152,9 @@ fn auto_decoder(mode: &str, baud: f64) -> AutoDecoder {
     let m = m.trim();
     if m.contains("AFSK") || m == "APRS" {
         return AutoDecoder::Afsk;
+    }
+    if m.contains("LORA") {
+        return AutoDecoder::Lora;
     }
     if m.contains("FSK") || m.contains("MSK") {
         // SatNOGS: FSK, GFSK, GMSK, "FSK AX.25 G3RUH", "GFSK/BPSK" ...; no bit rate = 9k6
@@ -2125,6 +2169,120 @@ fn auto_decoder(mode: &str, baud: f64) -> AutoDecoder {
 fn fsk_status(i: &Inner, on: bool) -> Value {
     let g = lock(&i.fsk);
     json!({ "baud": lock(&i.cfg).fsk_baud, "on": on, "count": g.as_ref().map(|d| d.count).unwrap_or(0), "bad_crc": g.as_ref().map(|d| d.bad_crc).unwrap_or(0) })
+}
+
+/// LoRa decoder state in the DSP thread: its own mixer onto the VFO, the decoder (which
+/// decimates the full-rate stream itself to about the LoRa bandwidth)
+struct LoraRx {
+    dec: sh_dsp::lora::LoraDecoder,
+    nco: sh_dsp::Nco,
+    rate: f64,
+    offset: f64,
+    params: sh_dsp::lora::LoraParams,
+    buf: Vec<sh_dsp::Complex32>,
+}
+
+fn lora_params(c: &Config) -> sh_dsp::lora::LoraParams {
+    // sync word 0: any (a first look at an unknown transmitter)
+    let sync_word = (c.lora_sync != 0).then_some(c.lora_sync);
+    sh_dsp::lora::LoraParams { sf: c.lora_sf, bw: c.lora_bw, cr: c.lora_cr, sync_word, ..Default::default() }
+}
+
+/// Run the LoRa decoder on the receiver's IQ (`offset` = VFO - centre). Frames join the
+/// APRS / AX.25 list with modem "lora", the payload as hex (and printable ASCII).
+fn lora_feed(i: &Inner, x: &[sh_dsp::Complex32], rate: f64, offset: f64, vfo_hz: f64) {
+    let (on, p) = {
+        let c = lock(&i.cfg);
+        (c.lora, lora_params(&c))
+    };
+    if !on || x.is_empty() {
+        return;
+    }
+    let mut g = lock(&i.lora);
+    if rate < p.bw * 1.02 {
+        i.lora_low.store(true, Ordering::Relaxed);
+        *g = None;
+        return;
+    }
+    i.lora_low.store(false, Ordering::Relaxed);
+    if g.as_ref().map(|l| (l.rate - rate).abs() > 0.5 || l.params != p).unwrap_or(true) {
+        *g = Some(LoraRx { dec: sh_dsp::lora::LoraDecoder::new(rate, p), nco: sh_dsp::Nco::new(offset, rate), rate, offset, params: p, buf: Vec::new() });
+    }
+    let Some(l) = g.as_mut() else { return };
+    if (l.offset - offset).abs() > 0.1 {
+        l.nco.set(offset, rate);
+        l.offset = offset;
+    }
+    let (carrier, doppler) = *lock(&i.lora_rf);
+    l.dec.set_rf(if carrier > 0.0 { carrier } else { vfo_hz }, doppler);
+    l.buf.clear();
+    for v in x {
+        let m = l.nco.next();
+        l.buf.push(*v * m);
+    }
+    let buf = std::mem::take(&mut l.buf);
+    l.dec.process(&buf);
+    l.buf = buf;
+    if l.dec.frames.is_empty() {
+        return;
+    }
+    let frames: Vec<sh_dsp::lora::LoraFrame> = l.dec.frames.drain(..).collect();
+    drop(g);
+    let now = now_unix();
+    let mut q = lock(&i.aprs_frames);
+    for f in frames.iter().filter(|f| f.crc_ok) {
+        q.0 += 1;
+        let n = q.0;
+        let hex: String = f.payload.iter().map(|b| format!("{b:02x}")).collect();
+        let ascii: String = f.payload.iter().map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '.' }).collect();
+        let label = sh_dsp::lora::LoraParams { sf: f.sf, bw: f.bw, ..Default::default() }.label();
+        q.1.push_back(json!({
+            "n": n, "time": now, "freq_hz": vfo_hz, "src": "", "modem": "lora", "raw": hex, "info": ascii, "ascii": ascii,
+            "tnc2": format!("[LoRa {label} {} B, SNR {:.1} dB] {ascii} | {hex}", f.payload.len(), f.snr_db),
+            "crc": f.has_crc, "snr_db": f.snr_db, "cfo_hz": f.cfo_hz, "sf": f.sf, "bw": f.bw, "cr": f.cr,
+        }));
+        while q.1.len() > 200 {
+            q.1.pop_front();
+        }
+    }
+}
+
+/// Switch the LoRa decoder and / or change its settings. Returns the settings in use.
+fn set_lora(i: &Inner, on: bool, sf: Option<u8>, bw: Option<f64>, cr: Option<u8>, sync: Option<u8>) -> sh_dsp::lora::LoraParams {
+    let mut c = lock(&i.cfg);
+    c.lora = on;
+    if let Some(v) = sf.filter(|v| (7..=12).contains(v)) {
+        c.lora_sf = v;
+    }
+    if let Some(v) = bw.filter(|v| (7_000.0..=500_000.0).contains(v)) {
+        c.lora_bw = v;
+    }
+    match cr {
+        Some(v @ 1..=4) => c.lora_cr = v,
+        Some(v @ 5..=8) => c.lora_cr = v - 4,
+        _ => {}
+    }
+    if let Some(v) = sync {
+        c.lora_sync = v;
+    }
+    let p = lora_params(&c);
+    drop(c);
+    if !on {
+        *lock(&i.lora) = None;
+    }
+    p
+}
+
+fn lora_status(i: &Inner, on: bool, p: sh_dsp::lora::LoraParams) -> Value {
+    let g = lock(&i.lora);
+    let d = g.as_ref().map(|l| &l.dec);
+    json!({
+        "on": on, "sf": p.sf, "bw": p.bw, "cr": p.cr, "sync_word": p.sync_word, "label": p.label(),
+        "rate_ok": !i.lora_low.load(Ordering::Relaxed),
+        "count": d.map(|d| d.count).unwrap_or(0), "bad_crc": d.map(|d| d.bad_crc).unwrap_or(0),
+        "bad_header": d.map(|d| d.bad_header).unwrap_or(0), "other_sync": d.map(|d| d.other_sync).unwrap_or(0),
+        "last_snr": d.and_then(|d| d.last_snr), "last_cfo": d.and_then(|d| d.last_cfo), "busy": d.map(|d| d.busy()).unwrap_or(false),
+    })
 }
 
 /// Run the SSTV decoder on new audio; finished pictures go to the list.
@@ -2312,7 +2470,8 @@ mod tests {
         assert_eq!(auto_decoder("CW", 0.0), D::None);
         assert_eq!(auto_decoder("FM", 0.0), D::None);
         assert_eq!(auto_decoder("BPSK", 1200.0), D::Unsupported);
-        assert_eq!(auto_decoder("LoRa", 0.0), D::Unsupported);
+        assert_eq!(auto_decoder("LoRa", 0.0), D::Lora);
+        assert_eq!(auto_decoder("LORA", 250000.0), D::Lora);
     }
 
     use super::*;
@@ -2365,6 +2524,50 @@ mod tests {
         assert_eq!(st["running"], true);
         assert_eq!(cmd(&e, r#"{"cmd":"bogus"}"#)["ok"], false);
         cmd(&e, r#"{"cmd":"stop"}"#);
+    }
+
+    /// LoRa: the command and status, and frames from IQ 150 kHz off the centre (at 2.4 MS/s)
+    /// landing in the frame list with modem "lora"
+    #[test]
+    fn lora_decoder_command_status_and_frames() {
+        let d = tmpdir("lora");
+        write_iss(&d);
+        Config { update_days: 0.0, ..Config::default() }.save(&d.join("config.json"));
+        let e = Engine::new(&d);
+        let r = cmd(&e, r#"{"cmd":"lora","on":true,"sf":9,"bw":125000,"cr":8}"#);
+        assert_eq!(r["ok"], true, "{r}");
+        let st = cmd(&e, r#"{"cmd":"status"}"#);
+        assert_eq!(st["lora"]["on"], true);
+        assert_eq!(st["lora"]["sf"], 9);
+        assert_eq!(st["lora"]["cr"], 4);
+        assert_eq!(st["lora"]["label"], "SF9/125k");
+        cmd(&e, r#"{"cmd":"lora","on":true,"sf":10,"bw":250000,"cr":1,"sync_word":18}"#);
+        let p = sh_dsp::lora::LoraParams::default();
+        let fs = 2_400_000.0;
+        let off = 150_000.0;
+        let pk = sh_dsp::lora::modulate(&p, b"NORBY-2 test frame", true, fs, 0.0);
+        let mut x = vec![sh_dsp::Complex32::new(0.0, 0.0); 50_000];
+        x.extend(pk);
+        x.extend(vec![sh_dsp::Complex32::new(0.0, 0.0); 200_000]);
+        let mut nco = sh_dsp::Nco::new(-off, fs);
+        for v in x.iter_mut() {
+            *v *= nco.next();
+        }
+        for c in x.chunks(65_536) {
+            lora_feed(&e.inner, c, fs, off, 436.65e6);
+        }
+        let q = lock(&e.inner.aprs_frames);
+        let f = q.1.iter().find(|f| f["modem"] == "lora").expect("a LoRa frame");
+        assert_eq!(f["ascii"], "NORBY-2 test frame");
+        drop(q);
+        let st = cmd(&e, r#"{"cmd":"status"}"#);
+        assert_eq!(st["lora"]["count"], 1);
+        assert_eq!(st["lora"]["rate_ok"], true);
+        // an ESP board's rate is too low
+        lora_feed(&e.inner, &x[..1000], 200_000.0, 0.0, 436.65e6);
+        assert_eq!(cmd(&e, r#"{"cmd":"status"}"#)["lora"]["rate_ok"], false);
+        assert_eq!(cmd(&e, r#"{"cmd":"lora","on":false}"#)["ok"], true);
+        assert_eq!(cmd(&e, r#"{"cmd":"status"}"#)["lora"]["on"], false);
     }
 
     #[test]
