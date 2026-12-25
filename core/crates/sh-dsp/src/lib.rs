@@ -9,6 +9,7 @@ pub mod cw;
 pub mod demod;
 pub mod filter;
 pub mod fsk9600;
+pub mod smog;
 pub mod spectrum;
 pub mod sstv;
 

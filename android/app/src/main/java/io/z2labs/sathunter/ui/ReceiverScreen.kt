@@ -407,11 +407,14 @@ fun ReceiverScreen(
                     Modifier.align(Alignment.CenterEnd).padding(end = 6.dp), alignEnd = true, onClose = { onDecoderOff("sstv") },
                 ) { SstvPanel(st.sstv, sstvPic) }
             }
-            if (st.aprs.on || st.fsk.on) {
+            if (st.aprs.on || st.fsk.on || st.smog.on) {
+                val smogOnly = st.smog.on && !st.aprs.on && !st.fsk.on
                 Fold(
                     "aprs",
                     when {
                         st.groundAprs -> "APRS %.3f".format(st.groundAprsHz / 1e6)
+                        smogOnly -> st.smog.label
+                        st.smog.on -> "AX.25+${st.smog.label}"
                         st.aprs.on && st.fsk.on -> "AX.25 1k2+${st.fsk.label}"
                         st.fsk.on -> "${st.fsk.label} FSK"
                         else -> "APRS"
@@ -421,8 +424,11 @@ fun ReceiverScreen(
                     onClose = { onDecoderOff("aprs") },
                 ) {
                     AprsPanel(
-                        st.aprs, plugin = if (st.pluginsOn) st.plugins else emptyList(), pins = mapPins(st).size, onMap = { mapOpen = true },
+                        st.aprs, plugin = if (st.pluginsOn && !smogOnly) st.plugins else emptyList(), pins = mapPins(st).size, onMap = { mapOpen = true },
                         groundHz = if (st.groundAprs) st.groundAprsHz else null,
+                        title = if (smogOnly) st.smog.label else "APRS",
+                        listening = if (smogOnly) "listening (NFM, ${st.smog.name}: 1k25 / 2k5 / 5k / 12k5)..." else "listening (NFM, AFSK 1200)...",
+                        extra = if (st.smog.on && (st.smog.bad > 0 || st.smog.signals > 0)) "${st.smog.name}: ${st.smog.count} ok, ${st.smog.bad} failed, ${st.smog.signals} signalling" else null,
                     )
                 }
             }
