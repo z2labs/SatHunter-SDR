@@ -125,6 +125,14 @@ VSG60A ── 20 dB ── coax ── [DUT] ── bias tee ── 30 dB ──
 
 ## HackRF generator: freezes and recovery
 
+**Measured 2026-12-25 (hackrf_freeze_test.ps1, Zoltan at the machine):** quit, stop file, the
+HackRF's own reset (`hackrf_unstick.py --force`) all PASS. A force-kill while streaming leaves the
+python process alive in a terminating state (a WinUSB transfer is pending), still holding the device:
+PnP shows it OK, libhackrf lists it as `held`, `pnputil /restart-device` cannot help (and leaves
+Windows "pending reboot", which also voided the glitch step of that run). Only a physical replug
+ended the process and freed the unit. So: never `Stop-Process -Force` the generator server; stop it
+with `hackrf_ctl.py quit` or the stop file. A replug stays the last resort.
+
 `tools/lab/hackrf_server.py` keeps a HackRF One transmitting through SoapySDR (env `hackrf2026`:
 libhackrf 2026.01.3, SoapyHackRF 0.3.6, libusb 1.0.30, WinUSB driver). A "freeze" is either the TX
 stream no longer taking samples (`written_s` stops, `underruns` rise, I/O errors in the server log)
