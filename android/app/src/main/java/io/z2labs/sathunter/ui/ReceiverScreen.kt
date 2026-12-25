@@ -116,6 +116,8 @@ fun ReceiverScreen(
     onField: () -> Unit = {},
     onCompass: () -> Unit,
     onDecoderOff: (String) -> Unit = {},
+    /** A long press on the spectrum: a manual notch there (or remove the one next to it) */
+    onNotch: (Double) -> Unit = {},
 ) {
     var viewLo by remember { mutableFloatStateOf(0f) }
     var viewHi by remember { mutableFloatStateOf(1f) }
@@ -186,7 +188,11 @@ fun ReceiverScreen(
             Canvas(
                 Modifier.fillMaxSize()
                     .pointerInput(Unit) {
-                        detectTapGestures { p ->
+                        detectTapGestures(onLongPress = { p ->
+                            val s = stNow
+                            val u = viewLo + p.x / size.width * (viewHi - viewLo)
+                            onNotch(shownCenterNow + (u - 0.5) * s.specRate)
+                        }) { p ->
                             val s = stNow
                             val u = viewLo + p.x / size.width * (viewHi - viewLo)
                             var f = shownCenterNow + (u - 0.5) * s.specRate
@@ -580,6 +586,7 @@ private fun TopBar(
                 st.field?.let { FieldLine(it) } ?: st.recording?.let { RecLine(it) } ?: run {
                     if (src.isNotEmpty()) Text(src, color = Dim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                RfiLine(st)
             }
             Volume(muted, onMute, volume, onVolume, Modifier.width(110.dp))
             FieldButton(st, onField)
@@ -588,6 +595,17 @@ private fun TopBar(
             IconButton(onClick = onFullscreen) { Icon(Icons.Filled.Fullscreen, contentDescription = "Full screen") }
         }
     }
+}
+
+/** Interference suppression at work: the notches (terrestrial carriers) and the blanked share. */
+@Composable
+private fun RfiLine(st: Status) {
+    val r = st.rfi
+    if (!st.running || (r.notches.isEmpty() && r.blankedPct < 0.01)) return
+    val parts = mutableListOf<String>()
+    if (r.notches.isNotEmpty()) parts += "⊘ " + r.notches.joinToString(", ") { "%.3f".format(it.hz / 1e6) + if (it.manual) " (manual)" else "" } + " MHz"
+    if (r.blankedPct >= 0.01) parts += "NB %.2f %%".format(r.blankedPct)
+    Text(parts.joinToString(" · "), color = SatYellow, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 /** Speaker button (mute) and a volume slider. */

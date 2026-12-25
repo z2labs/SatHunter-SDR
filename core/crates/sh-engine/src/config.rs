@@ -71,6 +71,15 @@ pub struct Config {
     pub ground_aprs: bool,
     /// Its frequency: 144.800 MHz (Europe), 144.390 (North America), 145.175 (Australia) ...
     pub ground_aprs_hz: f64,
+    /// Noise blanker on the wideband IQ (impulses well over the average power are zeroed)
+    pub nb: bool,
+    /// Its threshold, dB over the running average power
+    pub nb_threshold_db: f32,
+    /// Automatic notches on stationary (terrestrial) carriers in and near the channel, never on
+    /// the satellite's predicted frequency
+    pub auto_notch: bool,
+    /// Manual notches, absolute Hz
+    pub notches: Vec<f64>,
     /// Last VFO frequency per source ("demo", "rtl", "esp", "s31", "hackrf")
     pub freqs: std::collections::BTreeMap<String, f64>,
 }
@@ -119,6 +128,10 @@ impl Default for Config {
             smog_variant: "MRC-100".into(),
             ground_aprs: false,
             ground_aprs_hz: 144.800e6,
+            nb: true,
+            nb_threshold_db: 12.0,
+            auto_notch: true,
+            notches: Vec::new(),
             freqs: Default::default(),
         }
     }
