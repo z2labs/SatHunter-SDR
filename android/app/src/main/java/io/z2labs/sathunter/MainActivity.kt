@@ -262,6 +262,7 @@ class MainActivity : ComponentActivity() {
                         onPlay = { if (st.running) engine.stop() else engine.start() },
                         onMute = { muted = !muted },
                         onTune = { engine.tuneSmooth(it) },
+                        onSelectSat = { n, tx -> engine.select(n, tx) },
                         onCenter = { engine.centerSmooth(it) },
                         onMode = { engine.mode(it) },
                         onDecimation = { engine.decimation(it) },
@@ -273,7 +274,7 @@ class MainActivity : ComponentActivity() {
                             when (k) {
                                 "sstv" -> engine.sstv(false)
                                 // closing the APRS panel in the terrestrial mode ends that mode too
-                                "aprs" -> { if (st.groundAprs) engine.groundAprs(false); engine.aprs(false); engine.fsk9k6(false); engine.lora(false) }
+                                "aprs" -> { if (st.groundAprs) engine.groundAprs(false); engine.aprs(false); engine.fsk9k6(false); engine.lora(false); engine.smog(false) }
                             }
                         },
                     )

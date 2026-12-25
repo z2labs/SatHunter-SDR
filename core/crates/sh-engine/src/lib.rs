@@ -143,6 +143,8 @@ struct Inner {
     lora_low: AtomicBool,
     /// (carrier Hz, Doppler Hz the tracker removes) for the LoRa decoder's chip-rate correction
     lora_rf: Mutex<(f64, f64)>,
+    /// HUNITY / MRC-100 / SMOG RA decoder (its frames join the same list)
+    smog: Mutex<Option<sh_dsp::smog::SmogDecoder>>,
     sstv_pics: Mutex<(u64, VecDeque<sh_dsp::sstv::SstvImage>)>,
     quit: AtomicBool,
     time_shift: Mutex<(f64, f64)>, // (seconds added to the clock, LOS of the simulated pass)
@@ -275,6 +277,9 @@ enum Cmd {
     /// LoRa decoder on / off; optional settings: spreading factor 7-12, bandwidth (Hz), coding
     /// rate 1-4 (4/5 .. 4/8) or 5-8, sync word (0x12 amateur satellites, 0x34 LoRaWAN, 0 any)
     Lora { on: bool, sf: Option<u8>, bw: Option<f64>, cr: Option<u8>, sync_word: Option<u8> },
+    /// HUNITY / MRC-100 / SMOG decoder on / off, optionally another framing ("MRC-100",
+    /// "SMOG-1", "SMOG-P")
+    Smog { on: bool, variant: Option<String> },
     /// Field test: log, channel IQ and screenshots of a live pass into `<dir>/<name>/`
     FieldStart { dir: String, name: Option<String> },
     FieldStop,
@@ -327,6 +332,7 @@ impl Engine {
             lora: Mutex::new(None),
             lora_low: AtomicBool::new(false),
             lora_rf: Mutex::new((0.0, 0.0)),
+            smog: Mutex::new(None),
             sstv_pics: Mutex::new((0, VecDeque::new())),
             quit: AtomicBool::new(false),
             time_shift: Mutex::new((0.0, 0.0)),
@@ -723,6 +729,16 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
             let p = set_lora(i, on, sf, bw, cr, sync_word);
             i.save();
             Ok(json!({ "lora": on, "sf": p.sf, "bw": p.bw, "cr": p.cr, "sync_word": p.sync_word, "label": p.label() }))
+        }
+        Cmd::Smog { on, variant } => {
+            if let Some(v) = variant.as_deref() {
+                if sh_dsp::smog::Variant::parse(v).is_none() {
+                    return Err(format!("unknown framing {v}: MRC-100, SMOG-1 or SMOG-P"));
+                }
+            }
+            let v = set_smog(i, on, variant.as_deref().and_then(sh_dsp::smog::Variant::parse));
+            i.save();
+            Ok(json!({ "smog": on, "variant": v.name() }))
         }
         Cmd::SstvImage { current } => sstv_image(i, current.unwrap_or(false)).map(|(img, n)| {
             json!({ "n": n, "mode": img.mode.name(), "width": img.width, "height": img.height, "rows": img.rows, "rgb": base64(&img.rgb) })
@@ -1164,6 +1180,9 @@ fn dsp(i: Arc<Inner>, rx: Receiver<sh_sources::Block>) {
             sstv_feed(&i, &audio);
             fsk_feed(&i, d.fm_raw(), d.channel_rate(), p.vfo_hz);
             lora_feed(&i, &b.samples, b.rate, offset, p.vfo_hz);
+            if !d.fm_raw().is_empty() {
+                smog_feed(&i, d.channel_iq(), d.channel_rate(), p.vfo_hz);
+            }
             if let Some(f) = lock(&i.field).as_mut() {
                 f.push(d.channel_iq(), d.channel_rate(), p.vfo_hz, now_unix());
             }
@@ -1429,7 +1448,7 @@ fn field_start(i: &Inner, dir: &str, name: Option<String>) -> Result<Value, Stri
         "source_status": lock(&i.source).as_ref().map(|s| s.status()).unwrap_or_default(),
         "rate": c.rate, "decimation": c.decimation, "gain_db": c.gain, "ppm": c.ppm, "bias_tee": c.bias_tee,
         "vfo_hz": c.vfo_hz, "mode": c.mode, "bandwidth_hz": c.bw, "auto_demod": c.auto_demod,
-        "decoders": { "aprs": c.aprs, "fsk": c.fsk9k6, "fsk_baud": c.fsk_baud, "sstv": c.sstv, "lora": c.lora, "lora_params": lora_params(&c).label() },
+        "decoders": { "aprs": c.aprs, "fsk": c.fsk9k6, "fsk_baud": c.fsk_baud, "sstv": c.sstv, "lora": c.lora, "lora_params": lora_params(&c).label(), "smog": c.smog, "smog_variant": c.smog_variant },
         "station": c.station,
         "satellite": sat.as_ref().map(|(n, s)| json!({ "norad": n, "name": s })),
         "transmitter": tx,
@@ -1475,6 +1494,7 @@ fn field_tick(i: &Inner) {
         "aprs": { "count": st["aprs"]["count"], "bad_crc": st["aprs"]["bad_crc"] },
         "fsk": st["fsk9k6"],
         "lora": st["lora"],
+        "smog": st["smog"],
     });
     let mut g = lock(&i.field);
     let Some(f) = g.as_mut() else { return };
@@ -1624,7 +1644,21 @@ fn set_tracking(i: &Inner, on: bool) {
 
 /// Switch the data decoders to what the selected downlink sends (auto demod only)
 fn apply_auto_decoder(i: &Inner, t: &sh_sat::Transmitter) {
-    match auto_decoder(&t.mode, t.baud) {
+    let d = match smog_for(t) {
+        Some(v) => AutoDecoder::Smog(v),
+        None => auto_decoder(&t.mode, t.baud),
+    };
+    if !matches!(d, AutoDecoder::Smog(_)) {
+        set_smog(i, false, None);
+    }
+    match d {
+        AutoDecoder::Smog(v) => {
+            set_fsk(i, false, None);
+            set_lora(i, false, None, None, None, None);
+            lock(&i.cfg).aprs = false;
+            *lock(&i.aprs) = None;
+            set_smog(i, true, Some(v));
+        }
         AutoDecoder::Afsk => {
             set_fsk(i, false, None);
             set_lora(i, false, None, None, None, None);
@@ -1999,6 +2033,7 @@ fn status(i: &Inner) -> Value {
         "sstv": sstv_status(i, c.sstv),
         "fsk9k6": fsk_status(i, c.fsk9k6),
         "lora": lora_status(i, c.lora, lora_params(&c)),
+        "smog": smog_status(i, c.smog),
         "update_prerelease": lock(&i.update_req).1,
         "field": lock(&i.field).as_ref().map(|f| f.status(now_unix())),
         "recording": lock(&i.recorder).as_ref().map(|r| json!({ "name": r.name, "secs": r.seconds(), "bytes": r.bytes(), "dropped": r.dropped })),
@@ -2141,6 +2176,8 @@ enum AutoDecoder {
     Fsk(f64),
     /// LoRa (settings from the transmitter's description)
     Lora,
+    /// The BME satellites' RA-coded FSK (HUNITY, MRC-100, SMOG-1, SMOG-P, ATL-1)
+    Smog(sh_dsp::smog::Variant),
     /// Voice, CW, linear: no data decoder
     None,
     /// A data mode we cannot decode yet (BPSK, LoRa ...)
@@ -2164,6 +2201,131 @@ fn auto_decoder(mode: &str, baud: f64) -> AutoDecoder {
         "" | "FM" | "FMN" | "CW" | "USB" | "LSB" | "SSB" | "AM" | "WFM" | "FM VOICE" => AutoDecoder::None,
         _ => AutoDecoder::Unsupported,
     }
+}
+
+/// The RA-coded FSK framing of a downlink, when it is one of the BME satellites (HUNITY,
+/// MRC-100, SMOG-1, SMOG-P, ATL-1): by NORAD id, or by name in the SatNOGS description. SatNOGS
+/// lists them as GMSK at one of the rates (HUNITY: "12k5 GMSK TLM"); they change rate in a pass.
+fn smog_for(t: &sh_sat::Transmitter) -> Option<sh_dsp::smog::Variant> {
+    use sh_dsp::smog::Variant;
+    let v = match t.norad {
+        // HUNITY (98537 was its temporary id), MRC-100
+        66670 | 98537 | 56993 => Some(Variant::Mrc100),
+        47964 => Some(Variant::Smog1),
+        // SMOG-P, ATL-1
+        44832 | 44830 => Some(Variant::SmogP),
+        _ => None,
+    };
+    if v.is_some() {
+        // CW / voice / S-band entries of these satellites are not the RA downlink
+        let m = t.mode.to_uppercase();
+        return if m.contains("FSK") || m.contains("MSK") { v } else { None };
+    }
+    let d = t.description.to_uppercase();
+    if d.contains("HUNITY") || d.contains("MRC-100") || d.contains("MRC100") {
+        Some(Variant::Mrc100)
+    } else if d.contains("SMOG-1") {
+        Some(Variant::Smog1)
+    } else if d.contains("SMOG-P") || d.contains("ATL-1") {
+        Some(Variant::SmogP)
+    } else {
+        None
+    }
+}
+
+/// Bandwidth the RA downlink needs in NFM: the 12.5 kbd mode (deviation 3125 Hz, ~19 kHz
+/// Carson) plus room for Doppler and the dongle's offset, as `demod_for` gives a 12.5 kbd GMSK
+const SMOG_BW: f64 = 31_000.0;
+
+/// Switch the HUNITY / SMOG decoder (and its framing). In NFM the channel is widened to fit the
+/// 12.5 kbd mode. Returns the framing in use.
+fn set_smog(i: &Inner, on: bool, variant: Option<sh_dsp::smog::Variant>) -> sh_dsp::smog::Variant {
+    let v = {
+        let mut c = lock(&i.cfg);
+        c.smog = on;
+        if let Some(v) = variant {
+            c.smog_variant = v.name().into();
+        }
+        sh_dsp::smog::Variant::parse(&c.smog_variant).unwrap_or(sh_dsp::smog::Variant::Mrc100)
+    };
+    let widen = on && {
+        let c = lock(&i.cfg);
+        c.mode == "NFM" && c.bw < SMOG_BW
+    };
+    if widen {
+        lock(&i.cfg).bw = SMOG_BW;
+        i.bump_params(|p| p.bw = SMOG_BW);
+    }
+    let mut g = lock(&i.smog);
+    if !on || g.as_ref().is_some_and(|d| d.variant() != v) {
+        *g = None;
+    }
+    v
+}
+
+/// Run the HUNITY / SMOG decoder on the channel IQ. Frames join the AX.25 / packet list (modem
+/// "smog"), as hex with the printable text in them; signalling packets (the next bit rate) too.
+fn smog_feed(i: &Inner, iq: &[sh_dsp::Complex32], rate: f64, vfo_hz: f64) {
+    if iq.is_empty() || !lock(&i.cfg).smog {
+        return;
+    }
+    let v = sh_dsp::smog::Variant::parse(&lock(&i.cfg).smog_variant).unwrap_or(sh_dsp::smog::Variant::Mrc100);
+    let mut g = lock(&i.smog);
+    if g.as_ref().map(|d| (d.rate() - rate).abs() > 1.0 || d.variant() != v).unwrap_or(true) {
+        *g = Some(sh_dsp::smog::SmogDecoder::new(rate, v));
+    }
+    let Some(d) = g.as_mut() else { return };
+    d.process_iq(iq);
+    if d.frames.is_empty() && d.signals.is_empty() {
+        return;
+    }
+    let frames: Vec<sh_dsp::smog::SmogFrame> = d.frames.drain(..).collect();
+    let signals: Vec<sh_dsp::smog::Signal> = d.signals.drain(..).collect();
+    drop(g);
+    let now = now_unix();
+    let mut q = lock(&i.aprs_frames);
+    for f in &frames {
+        q.0 += 1;
+        let n = q.0;
+        let hex: String = f.data.iter().map(|b| format!("{b:02x}")).collect();
+        let label = smog_label(f.variant, f.baud);
+        let text = sh_dsp::smog::ascii_runs(&f.data);
+        q.1.push_back(json!({
+            "n": n, "time": now, "freq_hz": vfo_hz, "src": "", "modem": "smog", "framing": f.variant.name(), "baud": f.baud,
+            "corrected": f.corrected, "raw": hex, "info": text,
+            "tnc2": format!("[{label} {} B, {} fixed] {}{hex}", f.data.len(), f.corrected, if text.is_empty() { String::new() } else { format!("{text} | ") }),
+        }));
+    }
+    for s in &signals {
+        q.0 += 1;
+        let n = q.0;
+        q.1.push_back(json!({
+            "n": n, "time": now, "freq_hz": vfo_hz, "src": "", "modem": "smog", "baud": s.baud, "signalling": true,
+            "next_baud": s.next_baud, "coding": s.coding, "tnc2": format!("[{}] {}", smog_label(v, s.baud), s.text()),
+        }));
+    }
+    while q.1.len() > 200 {
+        q.1.pop_front();
+    }
+}
+
+/// "HUNITY 5k", "SMOG-1 1k25"
+fn smog_label(v: sh_dsp::smog::Variant, baud: f64) -> String {
+    let name = if v == sh_dsp::smog::Variant::Mrc100 { "HUNITY" } else { v.name() };
+    let k = baud / 1000.0;
+    let r = if (k - k.round()).abs() < 1e-9 { format!("{}k", k as u64) } else { format!("{}", k).replacen('.', "k", 1) };
+    format!("{name} {r}")
+}
+
+fn smog_status(i: &Inner, on: bool) -> Value {
+    let variant = lock(&i.cfg).smog_variant.clone();
+    let g = lock(&i.smog);
+    let d = g.as_ref();
+    json!({
+        "on": on, "variant": variant,
+        "count": d.map(|d| d.count).unwrap_or(0), "bad": d.map(|d| d.bad).unwrap_or(0),
+        "rate": d.map(|d| d.last_baud).unwrap_or(0.0), "signals": d.map(|d| d.signals_count).unwrap_or(0),
+    })
 }
 
 fn fsk_status(i: &Inner, on: bool) -> Value {
@@ -2475,6 +2637,79 @@ mod tests {
     }
 
     use super::*;
+
+    fn tx(norad: u64, mode: &str, baud: f64, desc: &str) -> sh_sat::Transmitter {
+        sh_sat::Transmitter {
+            uuid: "u".into(), description: desc.into(), kind: "Transmitter".into(), mode: mode.into(), service: "Amateur".into(),
+            status: "active".into(), down_low: 437.39e6, down_high: 0.0, baud, alive: true, invert: false, norad, good: 0, total: 0,
+        }
+    }
+
+    #[test]
+    fn hunity_family_gets_the_ra_decoder() {
+        use sh_dsp::smog::Variant as V;
+        // SatNOGS DB, 2026-12-25
+        assert_eq!(smog_for(&tx(66670, "GMSK", 12500.0, "12k5 GMSK TLM")), Some(V::Mrc100));
+        assert_eq!(smog_for(&tx(98537, "FSK", 1250.0, "Mode U")), Some(V::Mrc100));
+        assert_eq!(smog_for(&tx(56993, "GMSK", 2500.0, "Mode U - GMSK2k5 AX.25")), Some(V::Mrc100));
+        assert_eq!(smog_for(&tx(47964, "GMSK", 1250.0, "Mode U - GMSK1k25 - AO-40 FEC")), Some(V::Smog1));
+        assert_eq!(smog_for(&tx(44830, "GMSK", 1250.0, "")), Some(V::SmogP));
+        assert_eq!(smog_for(&tx(47964, "CW", 0.0, "Mode U - CW")), None);
+        assert_eq!(smog_for(&tx(12345, "GMSK", 5000.0, "HUNITY 5k")), Some(V::Mrc100));
+        assert_eq!(smog_for(&tx(12345, "GMSK", 9600.0, "GMSK9k6")), None);
+        assert_eq!(smog_label(V::Mrc100, 1250.0), "HUNITY 1k25");
+        assert_eq!(smog_label(V::Mrc100, 2500.0), "HUNITY 2k5");
+        assert_eq!(smog_label(V::Mrc100, 5000.0), "HUNITY 5k");
+        assert_eq!(smog_label(V::Smog1, 12500.0), "SMOG-1 12k5");
+    }
+
+    #[test]
+    fn hunity_through_the_nfm_channel() {
+        // 300 kHz IQ (RTL-SDR 2.4 MS/s / 8), HUNITY 40 kHz off the centre at each rate, through the
+        // receiver's NFM channel (31 kHz, as auto demod sets it) into the decoder on channel_iq
+        use sh_dsp::smog::{frame_bits, fsk_iq, set_crc, SmogDecoder, Variant};
+        let fs = 300_000.0;
+        for (k, baud) in sh_dsp::smog::RATES.into_iter().enumerate() {
+            let mut f: Vec<u8> = (0..126).map(|j| (j * 7 + k * 31) as u8).collect();
+            f[3..10].copy_from_slice(b"HG1NMHH");
+            set_crc(Variant::Mrc100, &mut f);
+            let mut bits = frame_bits(Variant::Mrc100, &f, 64);
+            bits.extend(frame_bits(Variant::Mrc100, &f, 64));
+            let iq = fsk_iq(&bits, fs, baud, baud / 4.0, 40_000.0 + 0.1 * baud);
+            let mut dm = Demodulator::new(Mode::Nfm, fs, 40_000.0, 31_000.0);
+            let mut dec: Option<SmogDecoder> = None;
+            let mut audio = Vec::new();
+            for c in iq.chunks(8192) {
+                audio.clear();
+                dm.process(c, &mut audio);
+                let d = dec.get_or_insert_with(|| SmogDecoder::new(dm.channel_rate(), Variant::Mrc100));
+                d.process_iq(dm.channel_iq());
+            }
+            let d = dec.unwrap();
+            assert_eq!(d.frames.len(), 1, "{baud} bd at channel rate {}", dm.channel_rate());
+            assert_eq!(d.frames[0].data, f);
+            assert_eq!(d.last_baud, baud);
+        }
+    }
+
+    #[test]
+    fn smog_switch_widens_nfm_and_reports() {
+        let d = tmpdir("smog");
+        write_iss(&d);
+        Config { update_days: 0.0, ..Config::default() }.save(&d.join("config.json"));
+        let e = Engine::new(&d);
+        cmd(&e, r#"{"cmd":"mode","mode":"NFM","bw":12500}"#);
+        let r = cmd(&e, r#"{"cmd":"smog","on":true}"#);
+        assert_eq!(r["variant"], "MRC-100", "{r}");
+        let st = cmd(&e, r#"{"cmd":"status"}"#);
+        assert_eq!(st["smog"]["on"], true);
+        assert_eq!(st["smog"]["count"], 0);
+        assert_eq!(st["bw"].as_f64(), Some(31_000.0), "{}", st["bw"]);
+        assert_eq!(cmd(&e, r#"{"cmd":"smog","on":true,"variant":"SMOG-1"}"#)["variant"], "SMOG-1");
+        assert_eq!(cmd(&e, r#"{"cmd":"smog","on":true,"variant":"bogus"}"#)["ok"], false);
+        cmd(&e, r#"{"cmd":"smog","on":false}"#);
+        assert_eq!(cmd(&e, r#"{"cmd":"status"}"#)["smog"]["on"], false);
+    }
 
     fn tmpdir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("sathunter-test-{name}-{}", std::process::id()));

@@ -40,6 +40,7 @@ import io.z2labs.sathunter.BuildConfig
 import io.z2labs.sathunter.Engine
 import io.z2labs.sathunter.Status
 import io.z2labs.sathunter.Updater
+import io.z2labs.sathunter.rateLabel
 import androidx.compose.runtime.collectAsState
 
 @Composable
@@ -230,6 +231,18 @@ fun SettingsScreen(
                     FilterChip(selected = kotlin.math.abs(st.lora.bw - bw) < 1.0, onClick = { engine.lora(true, bw = bw) }, label = { Text(name) })
                 }
             }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("HUNITY / SMOG (BME, RA FEC)", fontSize = 14.sp)
+                Text(
+                    "The Hungarian BME PocketQubes: HUNITY (437.390 MHz), MRC-100, SMOG-1, SMOG-P, ATL-1. All four bit rates (1k25, 2k5, 5k, 12k5) at once, " +
+                        "as the satellite switches between them. Auto demod picks it for these satellites; NFM is widened to 31 kHz. " +
+                        if (st.smog.on) "${st.smog.count} frames" + (if (st.smog.rate > 0) ", last at ${rateLabel(st.smog.rate)}" else "") else "",
+                    color = Dim, fontSize = 12.sp,
+                )
+            }
+            Switch(checked = st.smog.on, onCheckedChange = { engine.smog(it) })
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {

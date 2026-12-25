@@ -37,11 +37,11 @@ fun AprsPanel(
             "$title  ${a.count} frames" + (if (a.badCrc > 0) ", ${a.badCrc} bad CRC" else "") + (if (onMap != null) "   ⌖ $pins · map" else ""),
             color = Pkt, fontSize = 11.sp, fontFamily = FontFamily.Monospace,
         )
-        if (a.frames.isEmpty()) {
-            Text(listening, color = Dim, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-        }
         if (extra != null) {
             Text(extra, color = Dim, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+        }
+        if (a.frames.isEmpty()) {
+            Text(listening, color = Dim, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
         }
         // Decoder plugins (iss-aprs, aprs-map) say what to show; without them the raw frames
         if (plugin.isNotEmpty()) {

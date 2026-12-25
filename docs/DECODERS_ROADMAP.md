@@ -15,6 +15,7 @@ decoder panel in the UI.
 | `audio` → SSTV | ISS SSTV events (145.800), classroom favourite | medium: Robot36 / PD120 in Luau or core | audio blocks to the plugin, `show.image` |
 | `fsk9600` (G3RUH) + AX.25 | the most common CubeSat telemetry mode on SatNOGS | easy per satellite (field maps) | FSK demod, G3RUH descrambler, clock recovery |
 | `lora` | NORBY, NORBY-2, MULE-4T, TRISAT and other LoRa CubeSats (**done 2026-12-25**, see below) | per satellite (telemetry layout) | chirp sync, CFO / timing, Gray, interleaver, Hamming, whitening, CRC |
+| `smog` (RA FEC) | HUNITY (437.390 MHz), MRC-100, SMOG-1, SMOG-P, ATL-1 (BME) | headline telemetry fields (format not public for HUNITY) | **done 2026-12-25**: four rates side by side, sync search, RA decoder, CRC, signalling packets ([HUNITY.md](HUNITY.md)) |
 | `gmsk` | GRBAlpha and others at 4k8 / 9k6 | easy per satellite | GMSK demod, sync words, often RS / CCSDS |
 | `bpsk` 1200 (FUNcube) | AO-73, EO-88, JO-97 and other FUNcube-family | medium: telemetry layout | BPSK demod, Viterbi + RS (FUNcube FEC) |
 | Fox DUV | AO-91, AO-92 (low-speed telemetry under the FM voice) | medium | 200 bps FSK under voice, 8b/10b |

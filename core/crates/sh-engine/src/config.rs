@@ -62,6 +62,10 @@ pub struct Config {
     pub lora_bw: f64,
     pub lora_cr: u8,
     pub lora_sync: u8,
+    /// HUNITY / MRC-100 / SMOG RA FEC decoder (all four bit rates at once) on the channel IQ
+    pub smog: bool,
+    /// Its framing: "MRC-100" (HUNITY, MRC-100), "SMOG-1", "SMOG-P" (SMOG-P, ATL-1)
+    pub smog_variant: String,
     /// Terrestrial APRS mode: fixed frequency, no Doppler tracking, the generic APRS plugins
     /// (for testing the decoder and the map on the local APRS network)
     pub ground_aprs: bool,
@@ -111,6 +115,8 @@ impl Default for Config {
             lora_bw: 250_000.0,
             lora_cr: 1,
             lora_sync: 0x12,
+            smog: false,
+            smog_variant: "MRC-100".into(),
             ground_aprs: false,
             ground_aprs_hz: 144.800e6,
             freqs: Default::default(),

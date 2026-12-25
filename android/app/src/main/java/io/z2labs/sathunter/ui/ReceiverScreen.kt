@@ -106,6 +106,8 @@ fun ReceiverScreen(
     onPlay: () -> Unit,
     onMute: () -> Unit,
     onTune: (Double) -> Unit,
+    /** A tap on a satellite label on the spectrum: select that satellite and downlink */
+    onSelectSat: (Long, String) -> Unit = { _, _ -> },
     onCenter: (Double) -> Unit,
     onMode: (String) -> Unit,
     onDecimation: (Int) -> Unit,
@@ -188,11 +190,17 @@ fun ReceiverScreen(
                             val s = stNow
                             val u = viewLo + p.x / size.width * (viewHi - viewLo)
                             var f = shownCenterNow + (u - 0.5) * s.specRate
-                            // A tap next to a satellite label tunes exactly onto that downlink
+                            // A tap on or next to a satellite label selects that satellite and
+                            // downlink (tracking, Doppler, demodulator and decoder from SatNOGS);
+                            // on the satellite already selected it tunes exactly onto the downlink
                             val hzPerPx = (viewHi - viewLo) * s.specRate / size.width
-                            s.markers.minByOrNull { kotlin.math.abs(it.freq - f) }?.let { m ->
-                                if (kotlin.math.abs(m.freq - f) < 16.dp.toPx() * hzPerPx) f = m.freq
+                            val near = (if (p.y < 70.dp.toPx()) 40.dp.toPx() else 16.dp.toPx()) * hzPerPx
+                            val m = s.markers.minByOrNull { kotlin.math.abs(it.freq - f) }?.takeIf { kotlin.math.abs(it.freq - f) < near }
+                            if (m != null && !m.selected && m.tx.isNotEmpty()) {
+                                onSelectSat(m.norad, m.tx)
+                                return@detectTapGestures
                             }
+                            if (m != null) f = m.freq
                             if (s.centerTuning) moveCenter(f) else onTune(f)
                         }
                     }
@@ -399,14 +407,17 @@ fun ReceiverScreen(
                     Modifier.align(Alignment.CenterEnd).padding(end = 6.dp), alignEnd = true, onClose = { onDecoderOff("sstv") },
                 ) { SstvPanel(st.sstv, sstvPic) }
             }
-            if (st.aprs.on || st.fsk.on || st.lora.on) {
-                val loraOnly = st.lora.on && !st.aprs.on && !st.fsk.on
+            if (st.aprs.on || st.fsk.on || st.lora.on || st.smog.on) {
+                val loraOnly = st.lora.on && !st.aprs.on && !st.fsk.on && !st.smog.on
+                val smogOnly = st.smog.on && !st.aprs.on && !st.fsk.on && !st.lora.on
                 Fold(
                     "aprs",
                     when {
                         st.groundAprs -> "APRS %.3f".format(st.groundAprsHz / 1e6)
                         loraOnly -> "LoRa ${st.lora.label}"
+                        smogOnly -> st.smog.label
                         st.lora.on -> "AX.25+LoRa"
+                        st.smog.on -> "AX.25+${st.smog.label}"
                         st.aprs.on && st.fsk.on -> "AX.25 1k2+${st.fsk.label}"
                         st.fsk.on -> "${st.fsk.label} FSK"
                         else -> "APRS"
@@ -425,15 +436,20 @@ fun ReceiverScreen(
                     onClose = { onDecoderOff("aprs") },
                 ) {
                     AprsPanel(
-                        st.aprs, plugin = if (st.pluginsOn) st.plugins else emptyList(), pins = mapPins(st).size, onMap = { mapOpen = true },
+                        st.aprs, plugin = if (st.pluginsOn && !smogOnly) st.plugins else emptyList(), pins = mapPins(st).size, onMap = { mapOpen = true },
                         groundHz = if (st.groundAprs) st.groundAprsHz else null,
-                        title = if (loraOnly) "LoRa ${st.lora.label}" else "APRS",
+                        title = if (loraOnly) "LoRa ${st.lora.label}" else if (smogOnly) st.smog.label else "APRS",
                         listening = when {
                             loraOnly && !st.lora.rateOk -> "the receiver's sample rate is below the LoRa bandwidth: use an RTL-SDR or a HackRF"
                             loraOnly -> "listening (LoRa ${st.lora.label}, CR 4/${st.lora.cr + 4}, sync word 0x12)..."
+                            smogOnly -> "listening (NFM, ${st.smog.name}: 1k25 / 2k5 / 5k / 12k5)..."
                             else -> "listening (NFM, AFSK 1200)..."
                         },
-                        extra = if (st.lora.on && (st.lora.badCrc > 0 || st.lora.badHeader > 0)) "LoRa: ${st.lora.badCrc} bad CRC, ${st.lora.badHeader} bad header" else null,
+                        extra = when {
+                            st.lora.on && (st.lora.badCrc > 0 || st.lora.badHeader > 0) -> "LoRa: ${st.lora.badCrc} bad CRC, ${st.lora.badHeader} bad header"
+                            st.smog.on && (st.smog.bad > 0 || st.smog.signals > 0) -> "${st.smog.name}: ${st.smog.count} ok, ${st.smog.bad} failed, ${st.smog.signals} signalling"
+                            else -> null
+                        },
                     )
                 }
             }

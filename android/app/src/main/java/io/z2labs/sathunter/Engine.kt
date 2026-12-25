@@ -23,6 +23,8 @@ data class Marker(
     val mode: String,
     val el: Double,
     val selected: Boolean,
+    /** SatNOGS transmitter UUID of this downlink */
+    val tx: String = "",
 )
 
 /** Lab link (debug mode): where the PC finds the phone, and what it is doing */
@@ -59,6 +61,18 @@ data class LoraState(
     val sf: Int = 10, val bw: Double = 250_000.0, val cr: Int = 1, val label: String = "SF10/250k",
     val lastSnr: Double? = null, val rateOk: Boolean = true,
 )
+/** HUNITY / MRC-100 / SMOG decoder (RA FEC, all four rates at once; frames in the AX.25 list) */
+data class SmogState(val on: Boolean = false, val variant: String = "MRC-100", val count: Long = 0, val bad: Long = 0, val rate: Double = 0.0, val signals: Long = 0) {
+    val name: String get() = if (variant == "MRC-100") "HUNITY" else variant
+    /** "HUNITY 5k", "HUNITY 1k25"; the name alone before the first frame */
+    val label: String get() = if (rate <= 0) name else "$name " + rateLabel(rate)
+}
+
+/** 1250 -> "1k25", 2500 -> "2k5", 5000 -> "5k", 12500 -> "12k5" */
+fun rateLabel(baud: Double): String {
+    val k = java.math.BigDecimal(baud / 1000).stripTrailingZeros().toPlainString()
+    return if (k.contains('.')) k.replace('.', 'k') else "${k}k"
+}
 
 data class SstvState(val on: Boolean = false, val mode: String? = null, val rows: Int = 0, val height: Int = 0, val count: Long = 0)
 
@@ -140,6 +154,7 @@ data class Status(
     val groundAprs: Boolean = false,
     val fsk: FskState = FskState(),
     val lora: LoraState = LoraState(),
+    val smog: SmogState = SmogState(),
     val groundAprsHz: Double = 144.8e6,
     val sstv: SstvState = SstvState(),
     /** null when the lab link is off */
@@ -392,6 +407,7 @@ class Engine(dataDir: String) {
         if (sf != null) put("sf", sf)
         if (bw != null) put("bw", bw)
     })
+    fun smog(on: Boolean, variant: String? = null) = async("smog", JSONObject().put("on", on).apply { if (variant != null) put("variant", variant) })
     fun groundAprs(on: Boolean, hz: Double? = null) = async("ground_aprs", JSONObject().put("on", on).apply { if (hz != null) put("hz", hz) })
 
     /** The SSTV picture being received (or the last one), refreshed by the poller while SSTV is on. */
@@ -519,6 +535,9 @@ class Engine(dataDir: String) {
                     lastSnr = if (it.isNull("last_snr")) null else it.optDouble("last_snr"), rateOk = it.optBoolean("rate_ok", true),
                 )
             } ?: LoraState(),
+            smog = j.optJSONObject("smog")?.let {
+                SmogState(it.optBoolean("on"), it.optString("variant", "MRC-100"), it.optLong("count"), it.optLong("bad"), it.optDouble("rate", 0.0), it.optLong("signals"))
+            } ?: SmogState(),
             groundAprsHz = j.optJSONObject("ground_aprs")?.optDouble("hz", 144.8e6) ?: 144.8e6,
             pins = j.optJSONObject("plugins")?.optJSONArray("pins")?.let { a ->
                 (0 until a.length()).mapNotNull { k ->
@@ -546,7 +565,7 @@ class Engine(dataDir: String) {
                         Marker(
                             norad = m.optLong("norad"), name = m.optString("name"), freq = m.optDouble("freq"),
                             low = m.optDouble("low", 0.0), high = m.optDouble("high", 0.0), mode = m.optString("mode"),
-                            el = m.optDouble("el", 0.0), selected = m.optBoolean("selected"),
+                            el = m.optDouble("el", 0.0), selected = m.optBoolean("selected"), tx = m.optString("tx"),
                         )
                     }
                 }
