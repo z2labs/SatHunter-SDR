@@ -60,6 +60,8 @@ pub struct Marker {
     pub mode: String,
     pub el: f64,
     pub selected: bool,
+    /// SatNOGS transmitter UUID, so a tap on the label selects this downlink
+    pub tx: String,
 }
 
 /// Downlinks of the satellites above the horizon that fall in `lo..hi` (Hz), strongest
@@ -106,6 +108,7 @@ pub fn markers(sats: &[Satellite], st: &Station, now: f64, lo: f64, hi: f64, sel
                 mode: t.mode.clone(),
                 el: look.el,
                 selected: selected == Some(s.norad),
+                tx: t.uuid.clone(),
             });
         }
     }

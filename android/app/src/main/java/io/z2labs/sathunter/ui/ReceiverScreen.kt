@@ -106,6 +106,8 @@ fun ReceiverScreen(
     onPlay: () -> Unit,
     onMute: () -> Unit,
     onTune: (Double) -> Unit,
+    /** A tap on a satellite label on the spectrum: select that satellite and downlink */
+    onSelectSat: (Long, String) -> Unit = { _, _ -> },
     onCenter: (Double) -> Unit,
     onMode: (String) -> Unit,
     onDecimation: (Int) -> Unit,
@@ -188,11 +190,17 @@ fun ReceiverScreen(
                             val s = stNow
                             val u = viewLo + p.x / size.width * (viewHi - viewLo)
                             var f = shownCenterNow + (u - 0.5) * s.specRate
-                            // A tap next to a satellite label tunes exactly onto that downlink
+                            // A tap on or next to a satellite label selects that satellite and
+                            // downlink (tracking, Doppler, demodulator and decoder from SatNOGS);
+                            // on the satellite already selected it tunes exactly onto the downlink
                             val hzPerPx = (viewHi - viewLo) * s.specRate / size.width
-                            s.markers.minByOrNull { kotlin.math.abs(it.freq - f) }?.let { m ->
-                                if (kotlin.math.abs(m.freq - f) < 16.dp.toPx() * hzPerPx) f = m.freq
+                            val near = (if (p.y < 70.dp.toPx()) 40.dp.toPx() else 16.dp.toPx()) * hzPerPx
+                            val m = s.markers.minByOrNull { kotlin.math.abs(it.freq - f) }?.takeIf { kotlin.math.abs(it.freq - f) < near }
+                            if (m != null && !m.selected && m.tx.isNotEmpty()) {
+                                onSelectSat(m.norad, m.tx)
+                                return@detectTapGestures
                             }
+                            if (m != null) f = m.freq
                             if (s.centerTuning) moveCenter(f) else onTune(f)
                         }
                     }
