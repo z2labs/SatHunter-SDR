@@ -68,6 +68,10 @@ data class SmogState(val on: Boolean = false, val variant: String = "MRC-100", v
     val label: String get() = if (rate <= 0) name else "$name " + rateLabel(rate)
 }
 
+/** USP decoder (SPUTNIX / Geoscan GMSK: Viterbi + RS, 1k2 .. 9k6 at once; frames in the AX.25 list).
+ *  label: "USP 9k6" (the rate of the last frame, before that the one SatNOGS lists) */
+data class UspState(val on: Boolean = false, val label: String = "USP", val count: Long = 0, val bad: Long = 0, val rate: Double = 0.0)
+
 /** 1250 -> "1k25", 2500 -> "2k5", 5000 -> "5k", 12500 -> "12k5" */
 fun rateLabel(baud: Double): String {
     val k = java.math.BigDecimal(baud / 1000).stripTrailingZeros().toPlainString()
@@ -155,6 +159,7 @@ data class Status(
     val fsk: FskState = FskState(),
     val lora: LoraState = LoraState(),
     val smog: SmogState = SmogState(),
+    val usp: UspState = UspState(),
     val groundAprsHz: Double = 144.8e6,
     val sstv: SstvState = SstvState(),
     /** null when the lab link is off */
@@ -408,6 +413,7 @@ class Engine(dataDir: String) {
         if (bw != null) put("bw", bw)
     })
     fun smog(on: Boolean, variant: String? = null) = async("smog", JSONObject().put("on", on).apply { if (variant != null) put("variant", variant) })
+    fun usp(on: Boolean) = async("usp", JSONObject().put("on", on))
     fun groundAprs(on: Boolean, hz: Double? = null) = async("ground_aprs", JSONObject().put("on", on).apply { if (hz != null) put("hz", hz) })
 
     /** The SSTV picture being received (or the last one), refreshed by the poller while SSTV is on. */
@@ -538,6 +544,9 @@ class Engine(dataDir: String) {
             smog = j.optJSONObject("smog")?.let {
                 SmogState(it.optBoolean("on"), it.optString("variant", "MRC-100"), it.optLong("count"), it.optLong("bad"), it.optDouble("rate", 0.0), it.optLong("signals"))
             } ?: SmogState(),
+            usp = j.optJSONObject("usp")?.let {
+                UspState(it.optBoolean("on"), it.optString("label", "USP"), it.optLong("count"), it.optLong("bad"), it.optDouble("rate", 0.0))
+            } ?: UspState(),
             groundAprsHz = j.optJSONObject("ground_aprs")?.optDouble("hz", 144.8e6) ?: 144.8e6,
             pins = j.optJSONObject("plugins")?.optJSONArray("pins")?.let { a ->
                 (0 until a.length()).mapNotNull { k ->
