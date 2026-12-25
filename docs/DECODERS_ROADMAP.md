@@ -14,6 +14,7 @@ decoder panel in the UI.
 | `afsk1200` + AX.25 | ISS APRS digipeater (145.825), APRS-capable CubeSats | easy (iss-aprs exists) | AFSK demod (Bell 202), NRZI, HDLC, CRC |
 | `audio` → SSTV | ISS SSTV events (145.800), classroom favourite | medium: Robot36 / PD120 in Luau or core | audio blocks to the plugin, `show.image` |
 | `fsk9600` (G3RUH) + AX.25 | the most common CubeSat telemetry mode on SatNOGS | easy per satellite (field maps) | FSK demod, G3RUH descrambler, clock recovery |
+| `lora` | NORBY, NORBY-2, MULE-4T, TRISAT and other LoRa CubeSats (**done 2026-12-25**, see below) | per satellite (telemetry layout) | chirp sync, CFO / timing, Gray, interleaver, Hamming, whitening, CRC |
 | `smog` (RA FEC) | HUNITY (437.390 MHz), MRC-100, SMOG-1, SMOG-P, ATL-1 (BME) | headline telemetry fields (format not public for HUNITY) | **done 2026-12-25**: four rates side by side, sync search, RA decoder, CRC, signalling packets ([HUNITY.md](HUNITY.md)) |
 | `gmsk` | GRBAlpha and others at 4k8 / 9k6 | easy per satellite | GMSK demod, sync words, often RS / CCSDS |
 | `bpsk` 1200 (FUNcube) | AO-73, EO-88, JO-97 and other FUNcube-family | medium: telemetry layout | BPSK demod, Viterbi + RS (FUNcube FEC) |
@@ -35,6 +36,48 @@ AX.25 decode, CUBEBUG-2, from a field recording).
 | **M10 — 9k6 telemetry** | 2026-12-13, beta 12 | G3RUH FSK9600 chain (**done 2026-11-07**: 90 % frames at about -114.8 dBm on the phone, two merged detectors tuned on the phone's own discriminator and on SatNOGS audio, CI vectors); generic 9k6 telemetry plugin `hdlc-telemetry` (**done**); GMSK with HDLC framing decodes on the same chain; GMSK with sync words / RS and plugins for the best-heard 9k6 satellites (need their frame formats) **moved to M11** |
 | **M11 — FUNcube and Fox** | 2027-01-17, 0.3 | BPSK 1200 with FUNcube FEC; Fox DUV; their telemetry plugins |
 | **M12 — Meteor LRPT** | 2027-02-28, 0.4 | QPSK / Viterbi / RS / JPEG; first on the desktop tools, on the phone if the CPU allows |
+
+## LoRa
+
+`sh-dsp/src/lora.rs`, switched on in Settings (Decoders, LoRa) or by auto demod when the selected
+downlink's SatNOGS mode is LoRa. It has its own channel around the VFO (mixer, /2 decimation to
+2-4x the LoRa bandwidth, then one sample per chip by a polyphase interpolator), so the audio mode
+does not matter (NFM 50 kHz lets you hear the chirps). Frames join the frame list with modem `lora`
+(hex and printable ASCII; the lab `/aprs` endpoint and the field-test log get them too); status
+`lora` has the counts, the settings, the last SNR and carrier offset.
+
+- **Settings**: SF 7-12, bandwidth 7.8-500 kHz, explicit header (CR and length from the header),
+  payload CRC, LDRO automatic (symbols over 16 ms, as the Semtech chips). Lab command:
+  `{"cmd":"lora","on":true,"sf":10,"bw":250000,"cr":1,"sync_word":18}` (sync word 0 = any).
+- **From SatNOGS**: the transmitter description is parsed ("Mode U - LoRa (SF:10 CR:5 BW:250)"
+  = SF10, CR 4/5, 250 kHz); the baud field (often 250000) is taken as the bandwidth; missing values
+  fall back to NORBY's.
+- **NORBY-2** (NORAD 57179): LoRa SF10, CR 4/5, BW 250 kHz on 436.500 MHz (SatNOGS DB, transmitter
+  "Mode U - LoRa (SF:10 CR:5 BW:250)"; GFSK 9k6 on 436.500 / 436.700). Sync word 0x12 and the
+  8-symbol preamble are the usual settings of these satellites, not in the DB: if nothing decodes,
+  try sync word 0 (any). NORBY (46494), MULE-4T and TRISAT use the same settings.
+- **Receiver needs**: the sample rate must be above the LoRa bandwidth: RTL-SDR (2.4 MS/s) and
+  HackRF are fine; the ESP boards are not (the status says so). About 5 % of a desktop core at
+  2.4 MS/s (`cargo run --release --example lora_decode`), several times real time on a phone.
+- **Synchronisation**: preamble = consecutive dechirped windows with the same FFT peak; the SFD
+  down-chirps give the integer carrier and timing offsets (up peak = CFO + STO, down peak =
+  CFO - STO); the fractional carrier offset from the phase advance across the preamble, the
+  fractional timing from the interpolated up and down peaks. Through the frame two
+  decision-directed loops follow the carrier and the timing (the phase step at each symbol's
+  frequency wrap). The chip-rate Doppler is taken from the tracker (Doppler / carrier) plus the
+  frame's own carrier offset. The coding chain is a port of
+  [gr-lora_sdr](https://github.com/tapparelj/gr-lora_sdr) (EPFL, GPL-3.0).
+- **Tests** (simulated, `cargo test -p sh-dsp lora`): SF7-12 at 125 and 250 kHz, all coding rates,
+  1-255 bytes, LDRO (SF12 / 125 kHz); SF10 / 250 kHz with +-10 kHz carrier offset, 100 Hz/s drift,
+  random timing and block sizes at 1, 1.024, 2.4 and 8 MS/s; clock offset +-20 ppm without a hint,
+  +-28 ppm with the tracker's Doppler. Frame success (20 frames of 32 bytes): 100 % down to
+  -14 dB SNR (in the LoRa bandwidth), 90 % at -15 dB, 60 % at -16 dB (the SX127x datasheet gives
+  -15 dB for SF10).
+- **Lab test with a HackRF** (to do): `python tools/lab/lora_gen.py lora.cs8 --fs 2e6 --count 50`
+  writes numbered NORBY-style packets for `hackrf_transfer -t lora.cs8 -f 436500000 -s 2000000 -x 0`
+  into an attenuator chain; the app on 436.500 MHz with LoRa on should count them. The same
+  generator writes `.cf32` files (`--snr`, `--offset`) for `lora_decode`. Still open: a real
+  satellite recording (NORBY-2 pass, IQ recorder at 2.4 MS/s) and a sensitivity curve in dBm.
 
 ## Test data
 

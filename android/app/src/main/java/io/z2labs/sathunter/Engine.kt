@@ -55,6 +55,12 @@ data class FskState(val on: Boolean = false, val count: Long = 0, val badCrc: Lo
     val label: String get() = "%.1f".format(java.util.Locale.ROOT, baud / 1000).replace('.', 'k')
 }
 
+/** LoRa decoder (its frames are in the same list as the AX.25 ones) */
+data class LoraState(
+    val on: Boolean = false, val count: Long = 0, val badCrc: Long = 0, val badHeader: Long = 0,
+    val sf: Int = 10, val bw: Double = 250_000.0, val cr: Int = 1, val label: String = "SF10/250k",
+    val lastSnr: Double? = null, val rateOk: Boolean = true,
+)
 /** HUNITY / MRC-100 / SMOG decoder (RA FEC, all four rates at once; frames in the AX.25 list) */
 data class SmogState(val on: Boolean = false, val variant: String = "MRC-100", val count: Long = 0, val bad: Long = 0, val rate: Double = 0.0, val signals: Long = 0) {
     val name: String get() = if (variant == "MRC-100") "HUNITY" else variant
@@ -147,6 +153,7 @@ data class Status(
     /** Terrestrial APRS mode (fixed frequency, no tracking) and its frequency */
     val groundAprs: Boolean = false,
     val fsk: FskState = FskState(),
+    val lora: LoraState = LoraState(),
     val smog: SmogState = SmogState(),
     val groundAprsHz: Double = 144.8e6,
     val sstv: SstvState = SstvState(),
@@ -396,6 +403,10 @@ class Engine(dataDir: String) {
     fun sstv(on: Boolean) = async("sstv", JSONObject().put("on", on))
     fun fsk9k6(on: Boolean) = async("fsk9k6", JSONObject().put("on", on))
     fun fsk(on: Boolean, baud: Double) = async("fsk9k6", JSONObject().put("on", on).put("baud", baud))
+    fun lora(on: Boolean, sf: Int? = null, bw: Double? = null) = async("lora", JSONObject().put("on", on).apply {
+        if (sf != null) put("sf", sf)
+        if (bw != null) put("bw", bw)
+    })
     fun smog(on: Boolean, variant: String? = null) = async("smog", JSONObject().put("on", on).apply { if (variant != null) put("variant", variant) })
     fun groundAprs(on: Boolean, hz: Double? = null) = async("ground_aprs", JSONObject().put("on", on).apply { if (hz != null) put("hz", hz) })
 
@@ -517,6 +528,13 @@ class Engine(dataDir: String) {
             } ?: emptyList(),
             groundAprs = j.optJSONObject("ground_aprs")?.optBoolean("on") ?: false,
             fsk = j.optJSONObject("fsk9k6")?.let { FskState(it.optBoolean("on"), it.optLong("count"), it.optLong("bad_crc"), it.optDouble("baud", 9600.0)) } ?: FskState(),
+            lora = j.optJSONObject("lora")?.let {
+                LoraState(
+                    on = it.optBoolean("on"), count = it.optLong("count"), badCrc = it.optLong("bad_crc"), badHeader = it.optLong("bad_header"),
+                    sf = it.optInt("sf", 10), bw = it.optDouble("bw", 250_000.0), cr = it.optInt("cr", 1), label = it.optString("label", "SF10/250k"),
+                    lastSnr = if (it.isNull("last_snr")) null else it.optDouble("last_snr"), rateOk = it.optBoolean("rate_ok", true),
+                )
+            } ?: LoraState(),
             smog = j.optJSONObject("smog")?.let {
                 SmogState(it.optBoolean("on"), it.optString("variant", "MRC-100"), it.optLong("count"), it.optLong("bad"), it.optDouble("rate", 0.0), it.optLong("signals"))
             } ?: SmogState(),

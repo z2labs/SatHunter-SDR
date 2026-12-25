@@ -54,6 +54,14 @@ pub struct Config {
     pub fsk9k6: bool,
     /// Its bit rate (9600 by default; set from the satellite's SatNOGS downlink when auto demod is on)
     pub fsk_baud: f64,
+    /// LoRa decoder (its own channel around the VFO, as wide as the LoRa bandwidth)
+    pub lora: bool,
+    /// Its settings (from the satellite's SatNOGS downlink when auto demod is on): spreading
+    /// factor 7-12, bandwidth Hz, coding rate 1-4 (= 4/5 .. 4/8), sync word
+    pub lora_sf: u8,
+    pub lora_bw: f64,
+    pub lora_cr: u8,
+    pub lora_sync: u8,
     /// HUNITY / MRC-100 / SMOG RA FEC decoder (all four bit rates at once) on the channel IQ
     pub smog: bool,
     /// Its framing: "MRC-100" (HUNITY, MRC-100), "SMOG-1", "SMOG-P" (SMOG-P, ATL-1)
@@ -102,6 +110,11 @@ impl Default for Config {
             sstv: false,
             fsk9k6: false,
             fsk_baud: 9600.0,
+            lora: false,
+            lora_sf: 10,
+            lora_bw: 250_000.0,
+            lora_cr: 1,
+            lora_sync: 0x12,
             smog: false,
             smog_variant: "MRC-100".into(),
             ground_aprs: false,

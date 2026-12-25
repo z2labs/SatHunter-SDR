@@ -75,7 +75,7 @@ the cloud Claude session, which cannot reach the LAN.
 ## API (for other scripts)
 
 Port 8765, PIN as `?pin=` or `X-Lab-Pin`: `GET /status`, `POST /cmd` (the app's JSON commands),
-`GET /measure?hz=&bw=&secs=`, `GET /cw?secs=`, `GET /iq?secs=` (WAV), `GET /audio?secs=` (demodulated audio, 16-bit WAV, 48 kHz), `GET /aprs?since=` (APRS frames decoded after number `since`; decoder on with `{"cmd":"aprs","on":true}`), `POST /cmd {"cmd":"update"}` (the app looks for a newer GitHub release and opens the installer; one tap on the phone), `POST /phase`, `POST /log`,
+`GET /measure?hz=&bw=&secs=`, `GET /cw?secs=`, `GET /iq?secs=` (WAV), `GET /audio?secs=` (demodulated audio, 16-bit WAV, 48 kHz), `GET /aprs?since=` (APRS frames decoded after number `since`; decoder on with `{"cmd":"aprs","on":true}`; the 9k6 and LoRa frames come here too, LoRa on with `{"cmd":"lora","on":true}`), `POST /cmd {"cmd":"update"}` (the app looks for a newer GitHub release and opens the installer; one tap on the phone), `POST /phase`, `POST /log`,
 `GET /log`. Without a phone: `cargo run --release -p sh-engine --example lab_demo` runs the engine
 with the demo source and the lab link on this computer.
 
