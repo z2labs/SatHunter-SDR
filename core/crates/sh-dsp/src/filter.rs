@@ -60,7 +60,7 @@ impl FirDecim {
 /// Complex samples times real taps, summed. Eight partial sums so the compiler can keep them
 /// in vector registers (a single running sum is a serial dependency chain).
 #[inline]
-fn dot_c(x: &[Complex32], t: &[f32]) -> Complex32 {
+pub(crate) fn dot_c(x: &[Complex32], t: &[f32]) -> Complex32 {
     let mut re = [0.0f32; 8];
     let mut im = [0.0f32; 8];
     let xc = x.chunks_exact(8);
