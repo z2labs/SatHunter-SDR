@@ -112,6 +112,11 @@ impl Transmitter {
     pub fn success(&self) -> f64 {
         if self.total == 0 { 0.0 } else { self.good as f64 / self.total as f64 }
     }
+    /// Heard by the SatNOGS stations: at least 10 good observations and 10 % of them good.
+    /// AO-40 (Phase 3-D) is "in orbit" with an "active" downlink in SatNOGS, but never heard.
+    pub fn heard(&self) -> bool {
+        self.good >= 10 && self.success() >= 0.10
+    }
     /// How reliably the ground stations hear it: success rate weighted by the number of good
     /// observations (a few lucky passes do not beat thousands of good ones)
     pub fn health(&self) -> f64 {
@@ -156,8 +161,14 @@ pub struct Filter {
     pub sort: SortBy,
     /// Only downlinks the current receiver can tune (the engine fills `tune_range`)
     pub receiver_only: bool,
+    /// Only downlinks the SatNOGS stations really hear (see `Transmitter::heard`), so beginners
+    /// do not chase dead satellites whose database entry still says "active"
+    pub heard_only: bool,
     #[serde(skip)]
     pub tune_range: Option<(f64, f64)>,
+    /// The database has observation counts (the engine fills it; without them `heard_only` is moot)
+    #[serde(skip)]
+    pub have_stats: bool,
 }
 
 impl Default for Filter {
@@ -171,7 +182,9 @@ impl Default for Filter {
             search: String::new(),
             sort: SortBy::Pass,
             receiver_only: true,
+            heard_only: true,
             tune_range: None,
+            have_stats: false,
         }
     }
 }
@@ -181,6 +194,7 @@ impl Filter {
         self.bands.contains(&t.band())
             && (!self.amateur_only || t.amateur())
             && (!self.active_only || t.active())
+            && (!self.heard_only || !self.have_stats || t.heard())
             && self.tune_range.is_none_or(|(a, b)| (a..=b).contains(&t.centre()))
     }
 
@@ -439,6 +453,18 @@ mod tests {
     fn in_orbit_status_is_alive() {
         // The bug of the SDR++ module: SatNOGS says "in orbit", not "alive"
         assert!(status_alive("in orbit"));
+        // heard-only filter: never-heard "active" downlinks drop out once stats exist
+        let (sats, _) = load(&raw()).unwrap();
+        let mut t = sats[0].tx[0].clone();
+        t.good = 0; t.total = 50;
+        let mut f = Filter::default();
+        f.bands.insert(t.band());
+        f.amateur_only = false;
+        assert!(f.tx_matches(&t) || !t.active(), "no stats yet: not filtered");
+        f.have_stats = true;
+        assert!(!f.tx_matches(&t));
+        t.good = 40;
+        assert!(t.heard());
         assert!(status_alive("alive"));
         assert!(!status_alive("re-entered"));
     }

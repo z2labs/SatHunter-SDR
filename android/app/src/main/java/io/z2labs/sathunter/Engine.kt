@@ -41,11 +41,17 @@ data class LabState(
 /** IQ recording in progress */
 data class Rec(val name: String, val secs: Double, val bytes: Long, val dropped: Long)
 
+/** Field test in progress */
+data class FieldRun(val name: String, val secs: Double, val iqBytes: Long, val frames: Long, val maxEl: Double)
+
 /** One decoded APRS / AX.25 frame */
 data class AprsFrame(val n: Long, val time: Double, val tnc2: String, val src: String, val info: String, val lat: Double?, val lon: Double?)
 /** SSTV decoder: on, the picture being received, how many finished */
 /** 9600 bd G3RUH FSK decoder (its frames are in the AX.25 list with the APRS ones) */
-data class FskState(val on: Boolean = false, val count: Long = 0, val badCrc: Long = 0)
+data class FskState(val on: Boolean = false, val count: Long = 0, val badCrc: Long = 0, val baud: Double = 9600.0) {
+    /** "9k6", "1k0", "4k8", "19k2" */
+    val label: String get() = "%.1f".format(java.util.Locale.ROOT, baud / 1000).replace('.', 'k')
+}
 
 data class SstvState(val on: Boolean = false, val mode: String? = null, val rows: Int = 0, val height: Int = 0, val count: Long = 0)
 
@@ -105,10 +111,13 @@ data class Status(
     val dropped: Long = 0,
     val markers: List<Marker> = emptyList(),
     val recording: Rec? = null,
+    val field: FieldRun? = null,
     val debugMode: Boolean = false,
     val labPin: String = "",
     /** Update requests from the lab link (counter) and their channel */
     val updateReq: Long = 0,
+    /** The lab link asks for a screenshot (counter) */
+    val screenshotReq: Long = 0,
     val updatePrerelease: Boolean = true,
     /** The ESP32 on the Serial/JTAG port: chip, firmware, the bundled firmware, an install's progress */
     val esp: EspState = EspState(),
@@ -157,6 +166,7 @@ data class FilterState(
     val bands: Set<String> = setOf("TwoM", "SeventyCm", "SBand", "ThirteenCm"),
     val amateurOnly: Boolean = true,
     val activeOnly: Boolean = true,
+    val heardOnly: Boolean = true,
     val favouritesOnly: Boolean = false,
     val minEl: Double = 5.0,
     val search: String = "",
@@ -167,6 +177,7 @@ data class FilterState(
         .put("bands", JSONArray(bands.toList()))
         .put("amateur_only", amateurOnly)
         .put("active_only", activeOnly)
+        .put("heard_only", heardOnly)
         .put("favourites_only", favouritesOnly)
         .put("min_el", minEl)
         .put("search", search)
@@ -368,6 +379,7 @@ class Engine(dataDir: String) {
     fun plugins(on: Boolean) = async("plugins", JSONObject().put("on", on))
     fun sstv(on: Boolean) = async("sstv", JSONObject().put("on", on))
     fun fsk9k6(on: Boolean) = async("fsk9k6", JSONObject().put("on", on))
+    fun fsk(on: Boolean, baud: Double) = async("fsk9k6", JSONObject().put("on", on).put("baud", baud))
     fun groundAprs(on: Boolean, hz: Double? = null) = async("ground_aprs", JSONObject().put("on", on).apply { if (hz != null) put("hz", hz) })
 
     /** The SSTV picture being received (or the last one), refreshed by the poller while SSTV is on. */
@@ -390,6 +402,7 @@ class Engine(dataDir: String) {
         _sstvPic.value = android.graphics.Bitmap.createBitmap(px, w, h, android.graphics.Bitmap.Config.ARGB_8888)
     }
     fun decimation(factor: Int) = async("decimation", JSONObject().put("factor", factor))
+    fun screenshotDone(n: Long) = async("screenshot_done", JSONObject().put("n", n))
     fun filter(f: FilterState) = async("filter", JSONObject().put("filter", f.toJson())) { refreshList() }
     fun favourite(norad: Long, on: Boolean) = async("favourite", JSONObject().put("norad", norad).put("on", on)) { refreshList() }
     fun satUpdate() = async("sat_update")
@@ -437,6 +450,7 @@ class Engine(dataDir: String) {
             debugMode = j.optBoolean("debug_mode"),
             labPin = j.optString("lab_pin"),
             updateReq = j.optLong("update_req", 0),
+            screenshotReq = j.optLong("screenshot_req", 0),
             updatePrerelease = j.optBoolean("update_prerelease", true),
             spectrumOnly = j.optBoolean("spectrum_only"),
             esp = j.optJSONObject("esp")?.let { e ->
@@ -485,7 +499,7 @@ class Engine(dataDir: String) {
                 }
             } ?: emptyList(),
             groundAprs = j.optJSONObject("ground_aprs")?.optBoolean("on") ?: false,
-            fsk = j.optJSONObject("fsk9k6")?.let { FskState(it.optBoolean("on"), it.optLong("count"), it.optLong("bad_crc")) } ?: FskState(),
+            fsk = j.optJSONObject("fsk9k6")?.let { FskState(it.optBoolean("on"), it.optLong("count"), it.optLong("bad_crc"), it.optDouble("baud", 9600.0)) } ?: FskState(),
             groundAprsHz = j.optJSONObject("ground_aprs")?.optDouble("hz", 144.8e6) ?: 144.8e6,
             pins = j.optJSONObject("plugins")?.optJSONArray("pins")?.let { a ->
                 (0 until a.length()).mapNotNull { k ->
@@ -500,6 +514,9 @@ class Engine(dataDir: String) {
                     phase = ph?.optString("phase") ?: "", step = ph?.optInt("step") ?: 0, total = ph?.optInt("total") ?: 0,
                     detail = ph?.optString("detail") ?: "", client = l.optString("client"), log = strs("log"),
                 )
+            },
+            field = j.optJSONObject("field")?.let { f ->
+                FieldRun(f.optString("name"), f.optDouble("secs", 0.0), f.optLong("iq_bytes", 0), f.optLong("frames", 0), f.optDouble("max_el", 0.0))
             },
             recording = j.optJSONObject("recording")?.let { r ->
                 Rec(r.optString("name"), r.optDouble("secs", 0.0), r.optLong("bytes", 0), r.optLong("dropped", 0))
@@ -551,6 +568,7 @@ class Engine(dataDir: String) {
             bands = (0 until bandsArr.length()).map { bandsArr.getString(it) }.toSet(),
             amateurOnly = f?.optBoolean("amateur_only", true) ?: true,
             activeOnly = f?.optBoolean("active_only", true) ?: true,
+            heardOnly = f?.optBoolean("heard_only", true) ?: true,
             favouritesOnly = f?.optBoolean("favourites_only", false) ?: false,
             minEl = f?.optDouble("min_el", 5.0) ?: 5.0,
             search = f?.optString("search", "") ?: "",

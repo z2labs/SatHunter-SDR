@@ -12,6 +12,7 @@
 //!   GET  /spectrum?secs=         the spectrum the app shows, averaged over `secs`: centre, rate, dB per bin
 //!   GET  /cw?secs=               CW decode of the last `secs` of demodulated audio
 //!   GET  /iq?secs=               `secs` of IQ as an SDR++ style WAV (binary)
+//!   GET  /screenshot             the app's screen as a JPEG (the app grabs its own window)
 //!   GET  /audio?secs=            `secs` of demodulated audio, 16-bit mono WAV at 48 kHz
 //!   GET  /aprs?since=            APRS frames decoded after frame number `since` (decoder: cmd aprs)
 //!   GET  /plugins?since=         decoder-plugin output (text, values, map pins) after number `since`
@@ -235,7 +236,7 @@ const HELP: &str = "<!doctype html><meta charset=utf-8><title>SatHunterSDR lab l
 <body style='font-family:monospace;background:#0a0f16;color:#5ae08c;padding:16px'>\
 <h3>SatHunterSDR lab link</h3><p>The phone shows its address and PIN on the lab console.</p>\
 <p>On the PC: <b>python tools/lab/lab.py --phone &lt;address&gt; --pin &lt;PIN&gt;</b></p>\
-<p>JSON API (PIN as ?pin= or X-Lab-Pin): /status, POST /cmd, /measure?hz=&amp;bw=&amp;secs=, /cw?secs=, /iq?secs=, /audio?secs=, POST /phase, POST /log, /log</p></body>";
+<p>JSON API (PIN as ?pin= or X-Lab-Pin): /status, POST /cmd, /measure?hz=&amp;bw=&amp;secs=, /cw?secs=, /iq?secs=, /audio?secs=, /screenshot, POST /phase, POST /log, /log</p></body>";
 
 fn handle(i: &Arc<Inner>, mut rq: tiny_http::Request) {
     let url = rq.url().to_string();
@@ -291,6 +292,25 @@ fn handle(i: &Arc<Inner>, mut rq: tiny_http::Request) {
         ("GET", "/aprs") => Ok(super::aprs_since(i, num("since", 0.0).max(0.0) as u64)),
         ("GET", "/plugins") => Ok(super::plugin_out(i, num("since", 0.0).max(0.0) as u64)),
         ("GET", "/sstv") => Ok(super::sstv_status(i, lock(&i.cfg).sstv)),
+        ("GET", "/screenshot") => {
+            // the app grabs its own window (MainActivity, PixelCopy) and writes a JPEG
+            let n = i.screenshot_req.fetch_add(1, Ordering::SeqCst) + 1;
+            let t0 = std::time::Instant::now();
+            while i.screenshot_done.load(Ordering::SeqCst) < n && t0.elapsed() < std::time::Duration::from_secs(6) {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            if i.screenshot_done.load(Ordering::SeqCst) < n {
+                return reply(rq, 504, &json!({ "ok": false, "error": "the app did not answer (screen off, or not in front?)" }));
+            }
+            return match std::fs::read(i.dir.join("lab_screen.jpg")) {
+                Ok(b) => {
+                    log(i, format!("screenshot {} kB", b.len() / 1024));
+                    let h = tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"image/jpeg"[..]).unwrap();
+                    let _ = rq.respond(tiny_http::Response::from_data(b).with_header(h));
+                }
+                Err(e) => reply(rq, 500, &json!({ "ok": false, "error": e.to_string() })),
+            };
+        }
         ("GET", "/sstv.ppm") => {
             return match super::sstv_image(i, num("current", 0.0) > 0.0) {
                 Some((img, _)) => {

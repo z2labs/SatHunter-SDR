@@ -122,3 +122,87 @@ VSG60A ── 20 dB ── coax ── [DUT] ── bias tee ── 30 dB ──
   with the generator off. The scripts flag them.
 - Gaps in the generator output can come from CPU load on the PC (a build running): every script
   waits until the CPU is under 70 % (`wait_idle`).
+
+## HackRF generator: freezes and recovery
+
+**Measured 2026-12-25 (hackrf_freeze_test.ps1, Zoltan at the machine):** quit, stop file, the
+HackRF's own reset (`hackrf_unstick.py --force`) all PASS. A force-kill while streaming leaves the
+python process alive in a terminating state (a WinUSB transfer is pending), still holding the device:
+PnP shows it OK, libhackrf lists it as `held`, `pnputil /restart-device` cannot help (and leaves
+Windows "pending reboot", which also voided the glitch step of that run). Only a physical replug
+ended the process and freed the unit. So: never `Stop-Process -Force` the generator server; stop it
+with `hackrf_ctl.py quit` or the stop file. A replug stays the last resort.
+
+`tools/lab/hackrf_server.py` keeps a HackRF One transmitting through SoapySDR (env `hackrf2026`:
+libhackrf 2026.01.3, SoapyHackRF 0.3.6, libusb 1.0.30, WinUSB driver). A "freeze" is either the TX
+stream no longer taking samples (`written_s` stops, `underruns` rise, I/O errors in the server log)
+or, afterwards, `SoapySDR.Device.enumerate('driver=hackrf')` not listing the unit although Device
+Manager shows "HackRF One" with Status OK.
+
+### Why it happens (ProBook, 2026-12-21 ... 12-24)
+
+- **libhackrf ends streaming for good after one failed USB transfer.** In
+  `hackrf_libusb_transfer_callback` any status other than COMPLETED sets `streaming = false` and
+  the transfer is never resubmitted; SoapyHackRF's `writeStream` then times out forever. Only
+  `hackrf_stop_tx` + `hackrf_start_tx` (or a reopen) restarts it. A single bus glitch is enough:
+  another device plugged in or out on the same controller (the ProBook has one xHCI controller and
+  one root hub; both HackRFs and the phone-charging hub hang off it), RF from the transmit chain
+  getting into the USB cable.
+- **SoapyHackRF hides the errors.** Control-transfer failures (`hackrf_set_freq ... Input/Output
+  Error`) are only logged, and `activateStream` reports a failed `hackrf_start_tx` by its return
+  code, not an exception. The old `recover()` therefore printed "stream rebuilt" while the stream
+  was still dead and never got to the reopen step.
+- **The unit drops off the bus.** Kernel-PnP event 1010 ("surprise removed ... missing on the bus")
+  for both HackRFs in the same second (2026-12-24 15:32:47) is a hub / bus event, not a firmware
+  problem; the server's handle is then dead and only a reopen helps.
+- **A killed transmission leaves the device unopenable.** WinUSB allows one handle per device. When
+  the server is force-killed with bulk transfers in flight, the next process cannot open it
+  (SoapyHackRF's enumerate opens every unit and silently skips the ones that fail, so it returns
+  `[]`), or the firmware's control endpoint no longer answers (libusb cannot read it, Windows still
+  shows it OK). A replug fixed it every time (2026-12-24 23:27 -> replug 23:33:26).
+- Not the cause: USB selective suspend (disabled on AC and DC, no `DeviceIdleEnabled` for the
+  HackRF), sleep (no S3 / resume during the runs), battery (on AC).
+
+### What the tools do now
+
+- `hackrf_server.py` escalates when writes stop: 1) restart the TX stream (checking
+  `activateStream`'s code), 2) reopen the HackRF, 3) reset it on USB with `hackrf_unstick.py --force`
+  and reopen, 4) exit with code 3 (mod_night.ps1 restarts it). More than 20 recoveries in 10 minutes
+  also ends in exit 3. `status` shows `recoveries`, `usb_resets` and `last_error`.
+- At start-up, when SoapySDR does not find the unit, it runs `hackrf_unstick.py` once.
+- It stops cleanly (TX off, gain 0, stream and device closed) on `hackrf_ctl.py quit`, on the stop
+  file `~/sathunter_hackrf/hackrf_server.stop`, on Ctrl+C / Ctrl+Break, and at a normal exit.
+  `Stop-Process -Force` cannot be caught: do not use it. mod_night.ps1 quits it, then tries the stop
+  file, and force-kills only as a last resort, followed by `hackrf_unstick.py`.
+- `hackrf_unstick.py <serial suffix> [--force]` (and `--diag`): tells apart *absent* (not on the bus:
+  replug), *not_listed* (Windows has it, libusb cannot read it: `pnputil /restart-device`),
+  *held* (another process has the handle: lists candidate processes, then `pnputil`), *open_ok*
+  (with `--force`: the HackRF RESET vendor request, the MCU reboots and re-enumerates with TX off).
+  `pnputil` needs an elevated shell (the ssh session on the ProBook is; a scheduled task must be
+  "Run with highest privileges"). With WinUSB `libusb_reset_device` only aborts and resets the
+  pipes (no port reset), so it is not used.
+
+### Procedure when it is stuck
+
+```
+python tools\lab\hackrf_ctl.py quit                           # if a server still runs
+python tools\lab\hackrf_unstick.py --diag                     # state of every HackRF
+python tools\lab\hackrf_unstick.py 2240564b                   # fix it if stuck (add --force after a TX freeze)
+```
+
+Exit code 0 = it opens again; 1 = replug by hand (the output says why).
+
+Hardware check of all of this (quit, stop file, vendor reset, a USB glitch under a running server,
+and a force-kill followed by `hackrf_unstick.py`): `tools\lab\hackrf_freeze_test.ps1` (elevated,
+HackRF into a load, about 3 minutes; log in `~/hackrf_freeze_test.out`). Hardware-free tests:
+`python -m unittest tools/lab/test_hackrf_freeze.py`.
+
+### Windows settings for the generator laptop
+
+- USB selective suspend: already Disabled in the active plan (AC and DC); keep it so.
+- Device Manager -> USB Root Hub (USB 3.0) and the Intel xHCI controller -> Power Management:
+  untick "Allow the computer to turn off this device to save power".
+- Do not plug or unplug anything on the laptop's USB ports during a long run (charge the phone from
+  a wall charger, keep the second HackRF plugged in or out for the whole run).
+- Short shielded USB cable with a ferrite, kept away from the transmit chain and attenuators.
+- Scheduled tasks that start the server: "Run with highest privileges" (so `pnputil` can work).

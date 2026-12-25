@@ -109,7 +109,9 @@ fun ReceiverScreen(
     onCenter: (Double) -> Unit,
     onMode: (String) -> Unit,
     onDecimation: (Int) -> Unit,
+    onRate: (Double) -> Unit = {},
     onRecord: () -> Unit,
+    onField: () -> Unit = {},
     onCompass: () -> Unit,
     onDecoderOff: (String) -> Unit = {},
 ) {
@@ -165,7 +167,7 @@ fun ReceiverScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        if (!overlay) TopBar(st, shownVfo, muted, onMute, volume, onVolume, onPlay, onRecord, tuneTo) { onFullscreen(true) }
+        if (!overlay) TopBar(st, shownVfo, muted, onMute, volume, onVolume, onPlay, onRecord, onField, tuneTo) { onFullscreen(true) }
 
         Box(
             Modifier.weight(1f).fillMaxWidth().onSizeChanged { areaH = it.height.coerceAtLeast(1) }.pointerInput(Unit) {
@@ -371,12 +373,12 @@ fun ReceiverScreen(
                             Modifier.fillMaxWidth(0.96f).padding(bottom = 6.dp).background(GlassLight, RoundedCornerShape(14.dp)),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            DecimationRow(st, onDecimation, Modifier.weight(0.45f))
+                            DecimationRow(st, onDecimation, onRate, Modifier.weight(0.45f))
                             ModeRow(st, onMode, Modifier.weight(0.55f))
                         }
                     } else {
                         Column(Modifier.padding(bottom = 8.dp).background(GlassLight, RoundedCornerShape(14.dp))) {
-                            DecimationRow(st, onDecimation, Modifier)
+                            DecimationRow(st, onDecimation, onRate, Modifier)
                             ModeRow(st, onMode, Modifier)
                         }
                     }
@@ -402,8 +404,8 @@ fun ReceiverScreen(
                     "aprs",
                     when {
                         st.groundAprs -> "APRS %.3f".format(st.groundAprsHz / 1e6)
-                        st.aprs.on && st.fsk.on -> "AX.25 1k2+9k6"
-                        st.fsk.on -> "9k6 FSK"
+                        st.aprs.on && st.fsk.on -> "AX.25 1k2+${st.fsk.label}"
+                        st.fsk.on -> "${st.fsk.label} FSK"
                         else -> "APRS"
                     },
                     "${st.aprs.count} frames" + (st.aprs.frames.lastOrNull()?.src?.let { " · $it" } ?: ""), Color(0xFFFFC857),
@@ -428,7 +430,7 @@ fun ReceiverScreen(
         }
 
         if (!overlay) {
-            DecimationRow(st, onDecimation, Modifier.fillMaxWidth().background(Panel))
+            DecimationRow(st, onDecimation, onRate, Modifier.fillMaxWidth().background(Panel))
             ModeRow(st, onMode, Modifier.fillMaxWidth().background(Panel))
         }
     }
@@ -481,6 +483,27 @@ private fun RecordButton(st: Status, onRecord: () -> Unit, modifier: Modifier = 
     }
 }
 
+/** Field test of a live pass: log + channel IQ + screenshots, zipped at the end for analysis */
+@Composable
+private fun FieldButton(st: Status, onField: () -> Unit) {
+    val on = st.field != null
+    androidx.compose.material3.TextButton(
+        onClick = onField, enabled = st.running || on,
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp),
+    ) {
+        Text(if (on) "END TEST" else "FIELD TEST", color = if (on) Color(0xFFFFC857) else if (st.running) Accent else Dim, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun FieldLine(f: io.z2labs.sathunter.FieldRun) {
+    val s = f.secs.toInt()
+    Text(
+        "◉ FIELD TEST %d:%02d · %.0f MB IQ · %d frames · max el %.0f°".format(s / 60, s % 60, f.iqBytes / 1_000_000.0, f.frames, f.maxEl.coerceAtLeast(0.0)),
+        color = Color(0xFFFFC857), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+    )
+}
+
 @Composable
 private fun RecLine(r: io.z2labs.sathunter.Rec) {
     val s = r.secs.toInt()
@@ -502,7 +525,7 @@ private fun PlayButton(st: Status, onPlay: () -> Unit, modifier: Modifier = Modi
 @Composable
 private fun TopBar(
     st: Status, vfo: Double, muted: Boolean, onMute: () -> Unit, volume: Float, onVolume: (Float) -> Unit,
-    onPlay: () -> Unit, onRecord: () -> Unit, onTune: (Double) -> Unit, onFullscreen: () -> Unit,
+    onPlay: () -> Unit, onRecord: () -> Unit, onField: () -> Unit, onTune: (Double) -> Unit, onFullscreen: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().background(Panel).padding(start = 8.dp, end = 4.dp, top = 8.dp, bottom = 4.dp)) {
         // Nixie tubes over the full width
@@ -519,11 +542,12 @@ private fun TopBar(
                 // Blocks lost because the DSP fell behind: the spectrum and audio are then not
                 // what is on the air; show it instead of hiding it
                 val src = if (st.dropped > 0) "$base · ${st.dropped} blocks dropped (CPU)" else base
-                st.recording?.let { RecLine(it) } ?: run {
+                st.field?.let { FieldLine(it) } ?: st.recording?.let { RecLine(it) } ?: run {
                     if (src.isNotEmpty()) Text(src, color = Dim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             Volume(muted, onMute, volume, onVolume, Modifier.width(110.dp))
+            FieldButton(st, onField)
             RecordButton(st, onRecord)
             PlayButton(st, onPlay)
             IconButton(onClick = onFullscreen) { Icon(Icons.Filled.Fullscreen, contentDescription = "Full screen") }
@@ -548,16 +572,25 @@ private fun Volume(muted: Boolean, onMute: () -> Unit, volume: Float, onVolume: 
     }
 }
 
-/** Decimation 1/2/4/8 with the span it gives (the hardware rate stays). */
+/** The span: wider hardware rates of the source first (HackRF 20/16/10/8/4 MHz, RTL 2.4 MHz ...),
+ *  then decimation 1/2/4/8 of the current rate (the hardware rate stays). */
 @Composable
-private fun DecimationRow(st: Status, onDecimation: (Int) -> Unit, modifier: Modifier) {
+private fun DecimationRow(st: Status, onDecimation: (Int) -> Unit, onRate: (Double) -> Unit, modifier: Modifier) {
     if (st.source == "esp") return
     Row(
         modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
         Text("Span", color = Dim, fontSize = 12.sp)
-        for (d in listOf(1, 2, 4, 8)) {
+        val rates = st.rates.ifEmpty { listOf(st.rate) }.sortedDescending()
+        for (r in rates) {
+            FilterChip(
+                selected = st.rate == r && st.decimation == 1, onClick = { if (st.rate == r) onDecimation(1) else onRate(r) },
+                label = { Text(if (r >= 1e6) "%.1f MHz".format(r / 1e6) else "%.0f kHz".format(r / 1e3), fontSize = 12.sp) },
+                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Accent.copy(alpha = 0.35f)),
+            )
+        }
+        for (d in listOf(2, 4, 8)) {
             val span = st.rate / d
             val label = if (span >= 1e6) "%.1f MHz".format(span / 1e6) else "%.0f kHz".format(span / 1e3)
             FilterChip(

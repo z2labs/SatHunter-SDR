@@ -52,12 +52,14 @@ pub struct Config {
     pub sstv: bool,
     /// 9600 bd G3RUH FSK decoder on the FM discriminator (needs NFM 15-25 kHz)
     pub fsk9k6: bool,
+    /// Its bit rate (9600 by default; set from the satellite's SatNOGS downlink when auto demod is on)
+    pub fsk_baud: f64,
     /// Terrestrial APRS mode: fixed frequency, no Doppler tracking, the generic APRS plugins
     /// (for testing the decoder and the map on the local APRS network)
     pub ground_aprs: bool,
     /// Its frequency: 144.800 MHz (Europe), 144.390 (North America), 145.175 (Australia) ...
     pub ground_aprs_hz: f64,
-    /// Last VFO frequency per source ("demo", "rtl", "esp", "s31")
+    /// Last VFO frequency per source ("demo", "rtl", "esp", "s31", "hackrf")
     pub freqs: std::collections::BTreeMap<String, f64>,
 }
 
@@ -95,6 +97,7 @@ impl Default for Config {
             plugins: true,
             sstv: false,
             fsk9k6: false,
+            fsk_baud: 9600.0,
             ground_aprs: false,
             ground_aprs_hz: 144.800e6,
             freqs: Default::default(),

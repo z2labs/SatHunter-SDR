@@ -157,7 +157,7 @@ for hz, rows in R2["sens"].items():
             continue
         sens_rows.append([f"{int(hz) / 1e6:.1f}", r["level"], f"{r['cn0_dbhz']:.1f}", "ok" if r.get("cw_ok") else "no",
                           f"{100 * r['g3ruh_success']:.0f} %"])
-soak_dec = [r["decode_-118"] for r in soak if r.get("decode_-118")]
+soak_dec = [r.get("decode") or r.get("decode_-118") for r in soak if r.get("decode") or r.get("decode_-118")]
 cw_ok = sum(1 for d in soak_dec if d.get("cw_ok"))
 ppms = [y for x, y in lk if x > 0.5]
 md = f"""# {a.title}

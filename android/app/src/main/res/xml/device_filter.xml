@@ -7,4 +7,8 @@
     <!-- RTL2832U dongles -->
     <usb-device vendor-id="3034" product-id="10296" />
     <usb-device vendor-id="3034" product-id="10290" />
+    <!-- HackRF One (1d50:6089), Jawbreaker (1d50:604b), rad1o (1d50:cc15) -->
+    <usb-device vendor-id="7504" product-id="24713" />
+    <usb-device vendor-id="7504" product-id="24651" />
+    <usb-device vendor-id="7504" product-id="52245" />
 </resources>

@@ -64,7 +64,11 @@ pub struct Marker {
 
 /// Downlinks of the satellites above the horizon that fall in `lo..hi` (Hz), strongest
 /// candidates first (higher elevation), at most `max`.
-pub fn markers(sats: &[Satellite], st: &Station, now: f64, lo: f64, hi: f64, selected: Option<u64>, max: usize) -> Vec<Marker> {
+/// Downlinks in [lo, hi] of satellites above the horizon, for the labels on the spectrum. The
+/// selected satellite always; others only when their downlink passes the list filter (heard,
+/// active, amateur), so dead satellites do not label local signals.
+#[allow(clippy::too_many_arguments)]
+pub fn markers(sats: &[Satellite], st: &Station, now: f64, lo: f64, hi: f64, selected: Option<u64>, max: usize, f: &db::Filter) -> Vec<Marker> {
     // Doppler at 70 cm is at most ~±10 kHz; 2.4 GHz ~±60 kHz: pre-filter with a margin
     let margin = 30e-6 * hi.abs().max(lo.abs());
     let mut out = Vec::new();
@@ -72,7 +76,7 @@ pub fn markers(sats: &[Satellite], st: &Station, now: f64, lo: f64, hi: f64, sel
         let txs: Vec<&sh_sat::Transmitter> = s
             .tx
             .iter()
-            .filter(|t| t.active() && t.centre() > 0.0)
+            .filter(|t| t.centre() > 0.0 && (selected == Some(s.norad) || (t.active() && (!f.heard_only || !f.have_stats || t.heard()))))
             .filter(|t| {
                 let (a, b) = if t.is_linear() { (t.down_low, t.down_high) } else { (t.down_low, t.down_low) };
                 b >= lo - margin && a <= hi + margin
@@ -333,17 +337,17 @@ mod tests {
         let now = find(&|el| el > 10.0).expect("no ISS pass found");
         let look = sats[0].orbit.look(&st, now).unwrap();
         // 2 m span: the APRS downlink, Doppler shifted
-        let m = markers(&sats, &st, now, 144.8e6, 146.8e6, Some(25544), 40);
+        let m = markers(&sats, &st, now, 144.8e6, 146.8e6, Some(25544), 40, &db::Filter::default());
         assert_eq!(m.len(), 1, "{m:?}");
         assert!((m[0].freq - sh_sat::doppler(145.825e6, look.range_rate_kms)).abs() < 1.0);
         assert!(m[0].selected && m[0].mode == "AFSK");
         // 70 cm span: the transponder with its passband, not the dead CW beacon
-        let m = markers(&sats, &st, now, 435.0e6, 436.0e6, None, 40);
+        let m = markers(&sats, &st, now, 435.0e6, 436.0e6, None, 40, &db::Filter::default());
         assert_eq!(m.len(), 1, "{m:?}");
         assert!(m[0].low < m[0].high && m[0].low > 435.7e6 && m[0].high < 435.9e6, "{m:?}");
         // Another band: nothing; below the horizon: nothing
-        assert!(markers(&sats, &st, now, 100e6, 101e6, None, 40).is_empty());
+        assert!(markers(&sats, &st, now, 100e6, 101e6, None, 40, &db::Filter::default()).is_empty());
         let down = find(&|el| el < -20.0).unwrap();
-        assert!(markers(&sats, &st, down, 144.8e6, 146.8e6, None, 40).is_empty());
+        assert!(markers(&sats, &st, down, 144.8e6, 146.8e6, None, 40, &db::Filter::default()).is_empty());
     }
 }

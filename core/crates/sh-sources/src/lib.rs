@@ -11,6 +11,7 @@ pub mod demo;
 pub mod esp;
 pub mod esp_flash;
 pub mod esp_s31;
+pub mod hackrf;
 pub mod rfsim;
 pub mod rtl;
 pub mod usb;

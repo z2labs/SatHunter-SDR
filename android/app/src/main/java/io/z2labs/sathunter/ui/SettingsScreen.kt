@@ -64,7 +64,7 @@ fun SettingsScreen(
         Section("Receiver")
         Text("Source", fontSize = 14.sp)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            for ((id, name) in listOf("demo" to "Demo", "rtl" to "RTL-SDR", "esp" to "ESP-SDR (ESP32)", "s31" to "ESP32-S31 stream")) {
+            for ((id, name) in listOf("demo" to "Demo", "rtl" to "RTL-SDR", "esp" to "ESP-SDR (ESP32)", "s31" to "ESP32-S31 stream", "hackrf" to "HackRF One")) {
                 FilterChip(
                     selected = st.source == id, onClick = { engine.source(id) }, enabled = id == "demo" || id in st.devices,
                     label = { Text(name) },
@@ -72,7 +72,7 @@ fun SettingsScreen(
             }
         }
         Text(
-            if (st.sourceStatus.isNotEmpty()) st.sourceStatus else "Plug in an RTL-SDR, an ESP32 with ESP-SDR firmware (its native USB port) or an ESP32-S31 with the stream firmware (its high-speed USB port) with an OTG cable. The S3 and the S31 are full receivers; the C5, C6 and other ESP32s show the spectrum and waterfall only.",
+            if (st.sourceStatus.isNotEmpty()) st.sourceStatus else "Plug in an RTL-SDR, an ESP32 with ESP-SDR firmware (its native USB port) an ESP32-S31 with the stream firmware (its high-speed USB port) or a HackRF One with an OTG cable. The S3 and the S31 are full receivers; the C5, C6 and other ESP32s show the spectrum and waterfall only.",
             color = Dim, fontSize = 12.sp,
         )
         if ("esp" in st.devices && (st.esp.chip.isNotEmpty() || st.esp.flashStage.isNotEmpty() || st.esp.offer == "install")) EspFirmwareRow(st.esp) { engine.espFlash() }
@@ -197,9 +197,9 @@ fun SettingsScreen(
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("9600 bd FSK (G3RUH)", fontSize = 14.sp)
+                Text("${st.fsk.baud.toInt()} bd FSK (G3RUH)", fontSize = 14.sp)
                 Text(
-                    "Telemetry of most 9k6 cubesats (AX.25 and other HDLC frames). Needs NFM 20 kHz or wider (set when switched on). " +
+                    "Telemetry of most FSK / GMSK cubesats (AX.25 and other HDLC frames). With auto demod the bit rate comes from the satellite's SatNOGS downlink. NFM is widened to fit when switched on. " +
                         if (st.fsk.on) "${st.fsk.count} frames" else "",
                     color = Dim, fontSize = 12.sp,
                 )

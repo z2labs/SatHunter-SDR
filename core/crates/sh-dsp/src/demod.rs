@@ -282,6 +282,11 @@ impl Demodulator {
         }
     }
 
+    /// The channel IQ (VFO-centred, at `channel_rate`) of the last `process` call
+    pub fn channel_iq(&self) -> &[Complex32] {
+        &self.base
+    }
+
     /// Rate of the channel (and of `fm_raw`).
     pub fn channel_rate(&self) -> f64 {
         self.fs_ch

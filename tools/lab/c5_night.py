@@ -33,23 +33,63 @@ ap.add_argument("--until", default="07:00", help="local time the soak stops")
 ap.add_argument("--parts", default="ppm,gain,linearity,range,passband,spurs,wifi,sens,soak")
 ap.add_argument("--gain", type=float, default=72)
 ap.add_argument("--ppm0", type=float, default=11.2, help="starting guess of the board's crystal error")
+ap.add_argument("--board", default="c5", choices=["c5", "hackrf"], help="frequency plan: ESP32-C5 or HackRF One receiver")
+ap.add_argument("--f0", type=float, help="main test frequency (Hz), overrides the board plan")
+ap.add_argument("--soak-tone", type=float, help="soak tone level (dBm)")
+ap.add_argument("--soak-decode", type=float, help="soak CW/9k6 decode level (dBm)")
+ap.add_argument("--cal", help="HackRF generator calibration JSON (P0 per frequency); default nominal -48 dBm")
 a = ap.parse_args()
 
 out = os.path.join(os.path.expanduser("~"), "measurements", time.strftime("%Y-%m-%d_%H%M") + "_c5-night")
 os.makedirs(out, exist_ok=True)
 # HackRF #1's reference error from its BB60C calibration, nominal output level (no cal above 438 MHz)
-cal = os.path.join(out, "hackrf_cal_nominal.json")
-json.dump({"method": "nominal P0 -48 dBm (no calibration at 2.4/5.8 GHz)", "p0": {}, "ppm": -0.8}, open(cal, "w"))
+cal = os.path.join(out, "hackrf_cal_used.json")
+if a.cal:
+    c0 = json.load(open(a.cal))
+    # outside the calibrated points the level is nominal (-48 dBm at txvga 0), not the edge value
+    p0 = dict(c0.get("p0", {}))
+    lo, hi = min(float(k) for k in p0), max(float(k) for k in p0)
+    p0[str(int(lo * 0.9))] = -48.0
+    p0[str(int(hi * 1.1))] = -48.0
+    p0["6000000000"] = -48.0
+    p0["1000000"] = -48.0
+    json.dump({**c0, "p0": p0, "note_c5_night": f"calibrated {lo / 1e6:.1f}-{hi / 1e6:.1f} MHz, nominal -48 dBm elsewhere"}, open(cal, "w"))
+else:
+    json.dump({"method": "nominal P0 -48 dBm (no calibration at 2.4/5.8 GHz)", "p0": {}, "ppm": -0.8}, open(cal, "w"))
+HR = a.board == "hackrf"
+# Frequency plan per board
+PLAN = {
+    "c5": {"f0": 2440.3e6, "f_hi": 5800.3e6, "gains": range(0, 83, 4), "lin_gains": (a.gain, 40), "rates": (250e3, 125e3, 62.5e3),
+           "sens": ((2440.3e6, range(-90, -141, -4)), (2405.3e6, range(-94, -137, -6)), (5800.3e6, range(-90, -141, -6))),
+           "spurs": [x * 1e6 for x in range(2400, 2501, 5)] + [5180e6, 5500e6, 5800e6, 5900e6],
+           "wifi": (2412e6, 2437e6, 2440.3e6, 2462e6, 2484e6)},
+    "hackrf": {"f0": 436.1e6, "f_hi": 2440.3e6, "gains": range(0, 117, 4), "lin_gains": (a.gain, 40), "rates": (2e6, 8e6),
+               "sens": ((436.1e6, range(-100, -151, -4)), (145.9e6, range(-100, -151, -6)), (2440.3e6, range(-100, -151, -6))),
+               "spurs": [x * 1e6 for x in (100, 144, 145, 146, 200, 400, 433, 435, 436, 437, 438, 450, 900, 1000, 1575, 2400, 2440, 2480, 5800)],
+               "wifi": ()},
+}[a.board]
 ph = Phone(a.phone, a.pin); a_atten = a.atten; gen = HackRfGen(a.atten, cal=cal)
 R = {"atten": a.atten, "gain": a.gain, "started": time.strftime("%Y-%m-%d %H:%M:%S"),
      "note": "conducted, HackRF nominal levels at the C5 input (2.4 GHz about right, 5 GHz reads high)"}
 LOG = open(os.path.join(out, "night.log"), "a", buffering=1)
-F0 = 2440.3e6
+F0 = a.f0 or PLAN["f0"]
 EPPM = a.ppm0  # the C5's crystal error against the HackRF; the generator is offset by it (app ppm stays 0)
 
 
 def g(hz):
-    return hz * (1 - EPPM * 1e-6)
+    return hz * (1 - eppm(hz) * 1e-6)
+
+
+# Per-frequency error: a HackRF receiver's tuning error is not one ppm figure (2026-12-24: -7.9 ppm
+# at 436 MHz, +2 ppm at 2440 MHz), so each band keeps its own lock
+EPPMS = {}
+
+
+def eppm(hz):
+    if not EPPMS:
+        return EPPM
+    k = min(EPPMS, key=lambda f: abs(f - hz))
+    return EPPMS[k] if abs(k - hz) < 0.05 * hz else EPPM
 
 
 def gen_alive():
@@ -87,6 +127,7 @@ def lock(hz, dbm=-90):
     2026-12-21), more than a 2 kHz measurement window allows."""
     global EPPM
     gen_alive()
+    EPPM = eppm(hz)
     ph.cmd(cmd="tune", hz=hz); time.sleep(2.0)
     for _ in range(2):
         gen.cw(g(hz), dbm); time.sleep(1.6)
@@ -94,10 +135,11 @@ def lock(hz, dbm=-90):
         if m["peak_snr_db"] < 15:
             log(f"lock {hz / 1e6:.1f}: weak ({m['peak_snr_db']:.1f} dB), error kept at {EPPM:+.3f} ppm"); break
         new = EPPM + m["offset_hz"] / hz * 1e6
-        if abs(new - EPPM) > 2.5 and R.get("locks"):
+        if abs(new - EPPM) > 2.5 and any(abs(f - hz) < 0.05 * hz for f in EPPMS):
             # more than 2.5 ppm in one step: a spur, not our tone (2026-12-22 22:31, generator dead)
             log(f"lock {hz / 1e6:.1f}: jump to {new:+.3f} ppm rejected (spur?)"); break
         EPPM = new
+    EPPMS[hz] = EPPM
     R.setdefault("locks", []).append({"t": time.strftime("%H:%M:%S"), "mhz": hz / 1e6, "ppm": round(EPPM, 3)})
     log(f"lock {hz / 1e6:.1f} MHz: C5 error {EPPM:+.3f} ppm")
 
@@ -140,7 +182,8 @@ def meas(hz, bw=2000, secs=2):
             if k in ("peak_dbfs", "noise_dbfs_per_bin", "peak_snr_db", "cn0_dbhz", "offset_hz", "offset_ppm", "center_hz", "rate")}
 
 
-def setup(hz=F0, rate=250e3, gain=None):
+def setup(hz=F0, rate=None, gain=None):
+    rate = rate or PLAN["rates"][0]
     ph.cmd(cmd="rate", hz=rate); ph.cmd(cmd="gain", db=a.gain if gain is None else gain)
     ph.cmd(cmd="mode", mode="CW", bw=500.0); ph.cmd(cmd="tune", hz=hz); time.sleep(2.5)
 
@@ -156,7 +199,7 @@ def p_ppm():
     global EPPM
     ph.cmd(cmd="ppm", ppm=0.0); setup()
     rows = []
-    for hz in (F0, 5800.3e6):
+    for hz in (F0, PLAN["f_hi"]):
         ph.cmd(cmd="tune", hz=hz); time.sleep(2.5)
         tone(hz, -90); m = meas(hz, bw=150e3); rows.append({"hz": hz, **m})
         log(f"{hz / 1e6:.1f} MHz raw offset {m['offset_hz']:+.0f} Hz ({m['offset_ppm']:+.2f} ppm), SNR {m['peak_snr_db']} dB")
@@ -168,10 +211,10 @@ def p_ppm():
 
 def p_gain():
     R["gain_sweep"] = {}
-    for hz in (F0, 5800e6):
+    for hz in (F0, PLAN["f_hi"]):
         rows = []; R["gain_sweep"][str(int(hz))] = rows
         setup(hz); lock(hz)
-        for gi in range(0, 83, 4):
+        for gi in PLAN["gains"]:
             ph.cmd(cmd="gain", db=gi); gen.off(); time.sleep(1.6)
             fl = meas(hz)
             err = tone(hz, -90)
@@ -183,7 +226,7 @@ def p_gain():
 
 def p_linearity():
     R["linearity"] = {}
-    for gg in (a.gain, 40):
+    for gg in PLAN["lin_gains"]:
         rows = []; R["linearity"][str(int(gg))] = rows
         setup(gain=gg); lock(F0, -80 if gg < 60 else -90)
         for lv in range(-135, -14, 5):
@@ -197,7 +240,8 @@ def p_linearity():
 
 def p_range():
     rows = []; R["range"] = rows
-    fl = list(np.arange(2000e6, 2300e6, 50e6)) + list(np.arange(2300e6, 2610e6, 10e6)) + list(np.arange(2650e6, 3001e6, 50e6)) \
+    fl = [x * 1e6 for x in (1, 3, 10, 30, 50, 100, 145, 200, 300, 436, 500, 700, 900, 1000, 1200, 1500, 1800, 2000, 2200, 2440, 2600, 3000, 3500,
+                            4000, 4500, 5000, 5500, 5800, 6000)] if HR else list(np.arange(2000e6, 2300e6, 50e6)) + list(np.arange(2300e6, 2610e6, 10e6)) + list(np.arange(2650e6, 3001e6, 50e6)) \
         + list(np.arange(4000e6, 4800e6, 100e6)) + list(np.arange(4800e6, 6001e6, 25e6))
     setup()
     for hz in fl:
@@ -217,7 +261,7 @@ def p_range():
 
 def p_passband():
     R["passband"] = {}
-    for rate in (250e3, 125e3, 62.5e3):
+    for rate in PLAN["rates"]:
         rows = []; R["passband"][str(int(rate))] = rows
         setup(rate=rate); lock(F0); ph.cmd(cmd="tune", hz=F0); time.sleep(2)
         c = ph.status().get("center_hz") or F0
@@ -248,7 +292,7 @@ def p_passband():
 def p_spurs():
     rows = []; R["spurs"] = rows
     gen.off()
-    centres = list(np.arange(2400e6, 2501e6, 5e6)) + [5180e6, 5500e6, 5800e6, 5900e6]
+    centres = PLAN["spurs"]
     setup()
     for c in centres:
         ph.cmd(cmd="tune", hz=float(c)); time.sleep(2.5)
@@ -287,7 +331,7 @@ def bursts(hz, secs=3):
 
 def p_wifi():
     gen.off(); setup(); rows = []; R["wifi"] = rows
-    for hz in (2412e6, 2437e6, 2440.3e6, 2462e6, 2484e6):
+    for hz in PLAN["wifi"]:
         b = bursts(hz); rows.append(b); save(); log(f"Wi-Fi bursts {b}")
 
 
@@ -322,7 +366,7 @@ def decode_row(hz, lv, g3_secs=12):
 
 def p_sens():
     R["sens"] = {}
-    for hz, levels in ((F0, range(-90, -141, -4)), (2405.3e6, range(-94, -137, -6)), (5800.3e6, range(-90, -141, -6))):
+    for hz, levels in PLAN["sens"]:
         rows = []; R["sens"][str(int(hz))] = rows
         setup(hz)
         for i, lv in enumerate(levels):
@@ -346,12 +390,12 @@ def p_soak():
         try:
             setup(); lock(F0); gen.off(); time.sleep(1.4)
             row["floor"] = meas(F0)["noise_dbfs_per_bin"]
-            tone(F0, -110); row["tone"] = meas(F0, bw=4000)
+            tone(F0, a.soak_tone if a.soak_tone is not None else (-120 if HR else -110)); row["tone"] = meas(F0, bw=4000)
             row["status"] = status()
             if k % 3 == 0:
-                d = decode_row(F0, -118, g3_secs=10)
-                row["decode_-118"] = {x: d.get(x) for x in ("cn0_dbhz", "cw_ok", "g3ruh_success")}
-            if k % 6 == 0:
+                d = decode_row(F0, a.soak_decode if a.soak_decode is not None else (-124 if HR else -118), g3_secs=10)
+                row["decode"] = {x: d.get(x) for x in ("cn0_dbhz", "cw_ok", "g3ruh_success")}
+            if k % 6 == 0 and PLAN["wifi"]:
                 gen.off(); row["wifi"] = [bursts(h) for h in (2412e6, 2440.3e6)]
         except BaseException as e:
             if isinstance(e, KeyboardInterrupt):
@@ -359,7 +403,7 @@ def p_soak():
             row["error"] = repr(e)
         gen.off(); rows.append(row); save()
         log(f"soak {k}: floor {row.get('floor')}, tone {row.get('tone', {}).get('offset_hz')} Hz SNR {row.get('tone', {}).get('peak_snr_db')}, "
-            f"dropped {row.get('status', {}).get('dropped')}, decode {row.get('decode_-118')}, err {row.get('error')}")
+            f"dropped {row.get('status', {}).get('dropped')}, decode {row.get('decode')}, err {row.get('error')}")
         k += 1
         time.sleep(max(5, 600 - (time.time() - t0)))
 
