@@ -37,3 +37,14 @@ Tests: [tests/usp.rs](../../tests/usp.rs), the format: [docs/USP.md](../../../..
 | `usp_cubesx_hse3_2k4.wav` | CubeSX-HSE-3 (57178), 12.5 kHz, 2.4 s | 2400 bd (SatNOGS: 4k8) | 1 frame, RS42S-1>R2ANF, 103 B |
 | `usp_umka1_9k6.wav` | UmKA-1 (57172), 50 kHz, 0.9 s | 9600 bd | 1 frame, RS40S-1>R3DDF, 103 B |
 | `usp_vizard_meteo_9k6.wav` | VIZARD-meteo (57189), 50 kHz, 0.9 s | 9600 bd (SatNOGS: 2k4) | 1 frame, RS38S-1>R4UAB, 105 B, weak: ~100 bits fixed by Viterbi |
+
+## Geoscan 9k6 bursts (SatHunterSDR IQ)
+
+Unattended reception on 2026-12-26 (RTL-SDR + LNA + 70 cm Moxon lying outside, locator JN97), Doppler removed,
+50 kS/s, 2 x 16-bit IQ WAV. Weak on purpose: only the sequence detector (`gfsk.rs`) decodes them.
+Test: [tests/sathunter_rx.rs](../../tests/sathunter_rx.rs).
+
+| File | Satellite | SatHunterSDR |
+|---|---|---|
+| `geoscan6_9k6.wav` | Geoscan-6, two bursts | 2 frames, 72 B |
+| `innosat16_9k6.wav` | InnoSat16, one burst | 1 frame, 72 B |
