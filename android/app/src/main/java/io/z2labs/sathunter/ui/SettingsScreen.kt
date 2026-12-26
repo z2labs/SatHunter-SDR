@@ -272,13 +272,32 @@ fun SettingsScreen(
             Column(Modifier.weight(1f)) {
                 Text("${st.ax100.label} (ASM + Golay, Reed-Solomon)", fontSize = 14.sp)
                 Text(
-                    "GomSpace AX100 bursts: FORESAIL-1p (Skylink, 9k6 GMSK). Each burst is found, centred and filtered on its own, " +
-                        "so a few kHz of Doppler error do not matter. Auto demod picks it for FORESAIL-1p. " +
+                    "GomSpace AX100 bursts: FORESAIL-1p (Skylink, 9k6 GMSK). Each burst is found within +-5 kHz of the VFO, centred and filtered " +
+                        "on its own, so a few kHz of Doppler error do not matter. Auto demod picks it for FORESAIL-1p. " +
                         if (st.ax100.on) "${st.ax100.bursts} bursts, ${st.ax100.count} frames" else "",
                     color = Dim, fontSize = 12.sp,
                 )
             }
             Switch(checked = st.ax100.on, onCheckedChange = { engine.ax100(it) })
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("${st.geoscan.label} (Geoscan bursts)", fontSize = 14.sp)
+                Text(
+                    "9k6: the CC1125 framing of Geoscan-built cubesats (GEOSCAN-EDELVEIS, Geoscan-1 .. -6, TUSUR-GO, VIZARD-ION ...: sync word, PN9, CRC). " +
+                        "38k4: Hors 1's fast downlink (convolutional code, ASM, CRC). Bursts are searched around the VFO; auto demod picks it for these satellites. " +
+                        if (st.geoscan.on) "${st.geoscan.bursts} bursts, ${st.geoscan.count} frames" else "",
+                    color = Dim, fontSize = 12.sp,
+                )
+            }
+            Switch(checked = st.geoscan.on, onCheckedChange = { engine.geoscan(it) })
+        }
+        if (st.geoscan.on) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for ((b, name) in listOf(9600.0 to "9k6 Geoscan", 38400.0 to "38k4 Hors 1")) {
+                    FilterChip(selected = kotlin.math.abs(st.geoscan.baud - b) < 1.0, onClick = { engine.geoscan(true, baud = b) }, label = { Text(name) })
+                }
+            }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {

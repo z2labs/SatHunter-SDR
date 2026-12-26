@@ -62,11 +62,11 @@ fn asrtu1_bpsk_ccsds() {
 
 #[test]
 fn foresail1p_ax100_bursts() {
-    // three bursts (four frames) 3 kHz below where the Doppler prediction put the VFO
-    // through the receiver's NFM channel filter (25.2 kHz, as the app had it)
+    // three bursts (four frames) 3 kHz below where the Doppler prediction put the VFO, through
+    // the channel the app opens for the AX100 receiver (FskIqDecoder::channel_bw)
     let (fs, x) = iq("foresail1p_ax100_9k6.wav");
-    let mut ch = sh_dsp::channel::Channel::new(fs, 0.0, 25_200.0, fs);
-    let mut d = FskIqDecoder::new(ch.rate(), 9600.0, G3ruhDecoder::ax100_asm(ch.rate(), 9600.0));
+    let mut ch = sh_dsp::channel::Channel::new(fs, 0.0, FskIqDecoder::channel_bw(9600.0), fs);
+    let mut d = FskIqDecoder::build(ch.rate(), 9600.0, G3ruhDecoder::ax100_asm);
     let (mut tmp, mut out) = (Vec::new(), Vec::new());
     for c in x.chunks(4096) {
         out.clear();
@@ -75,12 +75,33 @@ fn foresail1p_ax100_bursts() {
     }
     // the last burst ends with the clip: a quiet tail lets the receiver close it
     d.process_iq(&vec![Complex32::new(0.0, 0.0); (0.05 * fs) as usize]);
-    // the bursts are near the noise floor: 2 of the 4 frames here (3 - 4 from the full
-    // recording at the app's 50 kS/s channel rate, examples/fsk_iq.rs)
-    assert_eq!(d.bursts, 3);
+    // the bursts are near the noise floor (examples/burst_iq.rs on the full recording: 4 of 4);
+    // the power gate may open once more on noise
+    assert!((3..=4).contains(&d.bursts), "{} bursts", d.bursts);
+    // (2 of the 4 frames from this clip, as before; the full recording: 4 of 4 at the VFO)
     assert!(d.frames.len() >= 2, "{} frames in {} bursts", d.frames.len(), d.bursts);
     for f in &d.frames {
         // the frames start with the satellite's callsign
         assert_eq!(&f.data[1..7], b"OH2F1S");
     }
+}
+
+#[test]
+fn hors1_38k4_frames() {
+    // 0.9 s of Hors 1's 38k4 downlink, ~8.5 kHz below the VFO: back-to-back coded frames of
+    // 97 bytes, CRC-16/ARC (sh_dsp::geoscan), in a 100 kS/s channel (2.6 samples per bit, the
+    // receiver interpolates)
+    let (fs, x) = iq("hors1_38k4.wav");
+    let mut d = FskIqDecoder::build(fs, 38_400.0, G3ruhDecoder::hors38k4);
+    for c in x.chunks(4096) {
+        d.process_iq(c);
+    }
+    d.process_iq(&vec![Complex32::new(0.0, 0.0); (0.05 * fs) as usize]);
+    assert!(d.frames.len() >= 6, "{} frames in {} bursts, {} bad", d.frames.len(), d.bursts, d.dec.bad_crc);
+    for f in &d.frames {
+        assert_eq!(f.data.len(), 97);
+        // header 0x02 0x11 (several sub-packets: 0x04 / 0x06 ...), then 0x72 0x2F 0x54 0x72
+        assert_eq!(&f.data[5..9], &[0x72, 0x2f, 0x54, 0x72]);
+    }
+    assert!((-10_000.0..-7_000.0).contains(&d.offset_hz()), "{}", d.offset_hz());
 }

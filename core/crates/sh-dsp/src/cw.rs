@@ -11,6 +11,9 @@ const FRAME_N: usize = 2048; // FFT size (~43 ms at 48 kHz, ~23 Hz bins)
 const HOP_S: f64 = 0.005; // envelope resolution
 /// Fastest tone drift the tracker looks for, Hz/s (uncorrected Doppler on 70 cm reaches ~170 Hz/s)
 const MAX_RATE: f64 = 400.0;
+/// A block may hold a tone when its bin stands this far (dB) over the bins around it (noise
+/// alone reaches 7 - 12 dB as the best of ~130 bins x 35 drift lines: a neighbour has to agree)
+const PROM_DB: f64 = 8.0;
 
 #[derive(Debug, Clone, Default)]
 pub struct CwReport {
@@ -110,6 +113,32 @@ fn kmeans2(v: &[f64]) -> (f64, f64) {
     (c1.min(c2), c1.max(c2))
 }
 
+/// The bin whose power stands out most against its neighbourhood (4 - 12 bins away on both
+/// sides), and that ratio
+fn narrowest(acc: &[f64]) -> (usize, f64) {
+    let n = acc.len();
+    let mut c = vec![0.0f64; n + 1];
+    for (k, v) in acc.iter().enumerate() {
+        c[k + 1] = c[k] + v;
+    }
+    let sum = |a: usize, b: usize| c[b.min(n)] - c[a.min(n)];
+    let mut best = (0usize, 0.0f64);
+    for k in 0..n {
+        let (l0, l1) = (k.saturating_sub(12), k.saturating_sub(3));
+        let (r0, r1) = (k + 4, k + 13);
+        let cnt = (l1 - l0) + (r1.min(n) - r0.min(n));
+        if cnt < 4 {
+            continue;
+        }
+        let side = (sum(l0, l1) + sum(r0, r1)) / cnt as f64;
+        let r = acc[k] / side.max(1e-30);
+        if r > best.1 {
+            best = (k, r);
+        }
+    }
+    best
+}
+
 /// Decode `audio` (mono, `fs` Hz); the tone is looked for in `band` (Hz).
 pub fn decode(audio: &[f32], fs: f64, band: (f64, f64)) -> CwReport {
     let hop = (fs * HOP_S).round() as usize;
@@ -119,7 +148,6 @@ pub fn decode(audio: &[f32], fs: f64, band: (f64, f64)) -> CwReport {
     let bin_hz = fs / FRAME_N as f64;
     let b0 = (band.0 / bin_hz).floor().max(1.0) as usize;
     let b1 = ((band.1 / bin_hz).ceil() as usize).min(FRAME_N / 2 - 1);
-    let nb = b1 - b0 + 1;
     // Short-time spectrum of the band
     let fft = FftPlanner::<f32>::new().plan_fft_forward(FRAME_N);
     let win: Vec<f32> = (0..FRAME_N).map(|i| (0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / FRAME_N as f64).cos()) as f32).collect();
@@ -134,8 +162,48 @@ pub fn decode(audio: &[f32], fs: f64, band: (f64, f64)) -> CwReport {
         frames.push((b0..=b1).map(|k| buf[k].norm_sqr()).collect());
         i += hop;
     }
+    analyse(&frames, bin_hz, b0 as f64 * bin_hz, FRAME_N as f64 / 2.0 / fs)
+}
+
+/// Decode a CW carrier in complex baseband `iq` (`fs` S/s), looked for within +-`span` Hz of
+/// 0 Hz. Unlike the audio of a CW receiver, the carrier keeps its sign: one drifting through
+/// zero beat (uncorrected Doppler, 70 cm: up to ~-80 Hz/s near the pass's middle) is not folded
+/// back on itself, and the whole +-span is searched without a receiver filter in the way.
+pub fn decode_iq(iq: &[Complex32], fs: f64, span: f64) -> CwReport {
+    let hop = (fs * HOP_S).round() as usize;
+    // the same bin width as the audio decoder (its thresholds are in bins)
+    let n = ((fs * FRAME_N as f64 / 48_000.0).round() as usize).max(64);
+    if iq.len() < n + hop {
+        return CwReport::default();
+    }
+    let bin_hz = fs / n as f64;
+    let half = ((span / bin_hz).ceil() as usize).min(n / 2 - 1);
+    let fft = FftPlanner::<f32>::new().plan_fft_forward(n);
+    let win: Vec<f32> = (0..n).map(|i| (0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n as f64).cos()) as f32).collect();
+    let mut frames: Vec<Vec<f32>> = Vec::new();
+    let mut buf = vec![Complex32::new(0.0, 0.0); n];
+    let mut i = 0;
+    while i + n <= iq.len() {
+        for k in 0..n {
+            buf[k] = iq[i + k] * win[k];
+        }
+        fft.process(&mut buf);
+        // bins -half ..= +half (negative frequencies at the top of the FFT)
+        frames.push((0..=2 * half).map(|j| buf[(j + n - half) % n].norm_sqr()).collect());
+        i += hop;
+    }
+    analyse(&frames, bin_hz, -(half as f64) * bin_hz, n as f64 / 2.0 / fs)
+}
+
+/// The decoder proper on short-time power spectra (`frames`, one per HOP_S, bins `bin_hz`
+/// apart, the first at `f0` Hz; `t0`: time of frame 0's centre)
+fn analyse(frames: &[Vec<f32>], bin_hz: f64, f0: f64, t0: f64) -> CwReport {
     let nf = frames.len();
-    let t_of = |f: usize| (f * hop + FRAME_N / 2) as f64 / fs;
+    if nf == 0 {
+        return CwReport::default();
+    }
+    let nb = frames[0].len();
+    let t_of = |f: usize| t0 + f as f64 * HOP_S;
 
     // Tone: strongest bin of each 0.5 s block, kept where it stands out, smoothed, then
     // interpolated to every frame
@@ -143,6 +211,17 @@ pub fn decode(audio: &[f32], fs: f64, band: (f64, f64)) -> CwReport {
     // +-MAX_RATE Hz/s), so a tone that moves several bins within the block (uncorrected Doppler)
     // still adds up in one bin instead of smearing; the best line wins.
     let blk = (0.5 / HOP_S) as usize;
+    // Each bin's level most of the time (30th percentile over the recording): a steady
+    // whistle or carrier (a phone's or receiver's own tone, an unkeyed spur) is mostly taken
+    // out of the tone search, a keyed tone (off about half the time, or drifting through the
+    // bin) is not (ITUPSAT-1 on a phone microphone: a steady 3.4 kHz tone beat the 1.27 kHz
+    // beacon)
+    let steady: Vec<f64> = (0..nb)
+        .map(|k| {
+            let mut v: Vec<f64> = frames.iter().step_by(4).map(|f| f[k] as f64).collect();
+            percentile(&mut v, 0.3)
+        })
+        .collect();
     let rate_step = 0.5 * bin_hz / 0.5; // half a bin of error over a block
     let n_rates = (MAX_RATE / rate_step).ceil() as i64;
     let mut tones: Vec<(usize, f64, f64, f64)> = Vec::new(); // (frame, bin (fractional), prominence dB, slope bins/frame)
@@ -159,19 +238,23 @@ pub fn decode(audio: &[f32], fs: f64, band: (f64, f64)) -> CwReport {
                 // acc[k] collects the bin where a tone at k (at the block centre) is in this frame
                 let (k0, k1) = ((-sh).max(0) as usize, ((nb as i64 - sh).min(nb as i64)).max(0) as usize);
                 for k in k0..k1 {
-                    acc[k] += f[(k as i64 + sh) as usize] as f64;
+                    let j = (k as i64 + sh) as usize;
+                    acc[k] += (f[j] as f64 - steady[j]).max(0.0) + 0.05 * steady[j];
                 }
             }
-            let pk = acc.iter().cloned().fold(0.0, f64::max);
-            if pk > best.0 {
-                best = (pk, acc.clone(), bins_per_frame);
+            // a narrow tone, not the top of a broad noise hump (NFM audio: the FM noise rises
+            // towards the top of the band and moves with the signal level): each bin against
+            // the bins 4 - 12 away on both sides
+            let (_, sc) = narrowest(&acc);
+            if sc > best.0 {
+                best = (sc, acc.clone(), bins_per_frame);
             }
         }
         let (acc, slope) = (best.1, best.2);
-        let (k, pk) = acc.iter().enumerate().fold((0, 0.0), |m, (k, v)| if *v > m.1 { (k, *v) } else { m });
-        let mut sorted = acc.clone();
-        let med = percentile(&mut sorted, 0.5).max(1e-30);
-        let prom = 10.0 * (pk / med).log10();
+        let (k, _) = narrowest(&acc);
+        // prominence: against the bins around it (a noise hump's top is not a tone)
+        let (_, contrast) = narrowest(&acc[k.saturating_sub(13)..(k + 14).min(nb)]);
+        let prom = 10.0 * contrast.max(1e-30).log10();
         // parabolic peak interpolation
         let frac = if k > 0 && k + 1 < nb {
             let (a, b, c) = (acc[k - 1].max(1e-30).ln(), acc[k].max(1e-30).ln(), acc[k + 1].max(1e-30).ln());
@@ -182,18 +265,22 @@ pub fn decode(audio: &[f32], fs: f64, band: (f64, f64)) -> CwReport {
         };
         tones.push(((s + e) / 2, k as f64 + frac, prom, slope));
     }
-    // Keep blocks with a clear tone, reject jumps against the neighbours (median of 3)
-    let good: Vec<(usize, f64, f64)> = tones.iter().filter(|t| t.2 > 8.0).map(|t| (t.0, t.1, t.3)).collect();
-    let mut track: Vec<(usize, f64, f64)> = Vec::new();
-    for j in 0..good.len() {
-        let lo = j.saturating_sub(1);
-        let hi = (j + 1).min(good.len() - 1);
-        let mut w: Vec<f64> = good[lo..=hi].iter().map(|g| g.1).collect();
-        let m = percentile(&mut w, 0.5);
-        if (good[j].1 - m).abs() <= 3.0 {
-            track.push(good[j]);
-        }
+    if std::env::var("CW_DEBUG").is_ok() {
+        eprintln!("tones: {:?}", tones.iter().map(|t| format!("{:.1}s {:.0}Hz {:.1}dB", t0 + t.0 as f64 * HOP_S, f0 + t.1 * bin_hz, t.2)).collect::<Vec<_>>());
     }
+    // Keep blocks with a clear tone that a neighbouring block confirms (its reading within 2
+    // bins of where this block's drift line puts it): a noise peak (7 - 12 dB as the best of
+    // all bins and drift lines) lands somewhere else each block, a tone does not
+    let track: Vec<(usize, f64, f64)> = (0..tones.len())
+        .filter(|&j| {
+            let t = tones[j];
+            t.2 > PROM_DB
+                && [j.wrapping_sub(1), j + 1].iter().any(|&i| {
+                    tones.get(i).is_some_and(|u| u.2 > PROM_DB - 3.0 && (u.1 - (t.1 + t.3 * (u.0 as f64 - t.0 as f64))).abs() <= 2.0)
+                })
+        })
+        .map(|j| (tones[j].0, tones[j].1, tones[j].3))
+        .collect();
     let mut rep = CwReport::default();
     if track.is_empty() {
         return rep;
@@ -209,6 +296,31 @@ pub fn decode(audio: &[f32], fs: f64, band: (f64, f64)) -> CwReport {
         }
         p.1 + (q.1 - p.1) * (f as f64 - p.0 as f64) / (q.0 as f64 - p.0 as f64)
     };
+    // Where a jump between two readings happened: the frame that splits the stretch so that
+    // the power on the first line before it plus on the second after it is largest
+    let near = |f: usize, x: f64| -> f64 {
+        let c = x.round() as i64;
+        (c - 1..=c + 1).filter(|k| *k >= 0 && (*k as usize) < nb).map(|k| frames[f][k as usize] as f64).sum()
+    };
+    let switch: Vec<usize> = (0..track.len())
+        .map(|p| {
+            if p == 0 {
+                return 0;
+            }
+            let (a, b) = (track[p - 1], track[p]);
+            let gain: Vec<f64> = (a.0..b.0).map(|f| near(f, line(b, f)) - near(f, line(a, f))).collect();
+            // split at s: sum of gain[s..] largest
+            let (mut best, mut at, mut acc) = (0.0, b.0, 0.0);
+            for (k, g) in gain.iter().enumerate().rev() {
+                acc += g;
+                if acc > best {
+                    best = acc;
+                    at = a.0 + k;
+                }
+            }
+            at
+        })
+        .collect();
     let tone_at = |f: usize| -> f64 {
         match track.iter().position(|t| t.0 >= f) {
             // past the ends: the chord of the two outer readings (one block's own line is noisy there)
@@ -216,13 +328,21 @@ pub fn decode(audio: &[f32], fs: f64, band: (f64, f64)) -> CwReport {
             None => chord(track.len() - 1, track.len().saturating_sub(2), f),
             Some(p) => {
                 let (a, b) = (track[p - 1], track[p]);
-                let w = (f - a.0) as f64 / (b.0 - a.0).max(1) as f64;
-                (1.0 - w) * line(a, f) + w * line(b, f)
+                let (la, lb) = (line(a, f), line(b, f));
+                if (la - lb).abs() > 4.0 && b.0 - a.0 <= 2 * blk {
+                    // a jump between neighbouring readings (the tuner stepped: Doppler correction in
+                    // steps, a retune): one line up to the step, the other after it, not a
+                    // blend that would sit between the two for half a block
+                    if f < switch[p] { la } else { lb }
+                } else {
+                    let w = (f - a.0) as f64 / (b.0 - a.0).max(1) as f64;
+                    (1.0 - w) * la + w * lb
+                }
             }
         }
         .clamp(0.0, (nb - 1) as f64)
     };
-    rep.tone = track.iter().map(|t| (t_of(t.0), (b0 as f64 + t.1) * bin_hz)).collect();
+    rep.tone = track.iter().map(|t| (t_of(t.0), f0 + t.1 * bin_hz)).collect();
     if rep.tone.len() >= 2 {
         let n = rep.tone.len() as f64;
         let (mt, mf) = (rep.tone.iter().map(|t| t.0).sum::<f64>() / n, rep.tone.iter().map(|t| t.1).sum::<f64>() / n);
@@ -266,7 +386,9 @@ pub fn decode(audio: &[f32], fs: f64, band: (f64, f64)) -> CwReport {
         let mut win: Vec<f64> = db[lo..hi].to_vec();
         let floor = percentile(&mut win, 0.25);
         let top = percentile(&mut win, 0.92);
-        if top - floor < 6.0 {
+        // keyed signal: a clear tone reading within 1.5 s, and marks well over the gaps
+        let near_track = track.iter().any(|t| (t.0 as i64 - f as i64).abs() as f64 * HOP_S <= 1.5);
+        if top - floor < 6.0 || !near_track {
             state = false; // nothing keyed here
             continue;
         }
@@ -419,7 +541,7 @@ mod tests {
         let r = decode(&x, fs, (300.0, 3500.0));
         assert_eq!(r.text, "CQ CQ DE ITUPSAT1 ITUPSAT1 K", "{r:?}");
         assert!((r.wpm - 20.0).abs() < 2.0, "{} wpm", r.wpm);
-        assert!((r.drift_hz_s + 4.0).abs() < 1.0, "drift {}", r.drift_hz_s);
+        assert!((r.drift_hz_s + 4.0).abs() < 1.0, "drift {} {:?}", r.drift_hz_s, r.tone);
         assert!((r.tone[0].1 - 2300.0).abs() < 20.0, "{:?}", r.tone[0]);
     }
 
@@ -456,6 +578,45 @@ mod tests {
             let r = decode(&x, fs, (300.0, 3500.0));
             assert_eq!(r.text, "VVV DE HG0DEMO 73", "{wpm} wpm: {r:?}");
         }
+    }
+
+    /// Keyed carrier in complex baseband at `freq(t)` Hz, `snr_db` in 100 Hz
+    fn synth_iq(text: &str, wpm: f64, freq: impl Fn(f64) -> f64, snr_db: f64, fs: f64) -> Vec<Complex32> {
+        let dot = 1.2 / wpm;
+        let mut pat = vec![false; 10];
+        pat.extend(key_pattern(text));
+        pat.extend([false; 10]);
+        let n = (pat.len() as f64 * dot * fs) as usize;
+        let sigma = (1.0f64 / 10f64.powf(snr_db / 10.0) * fs / 100.0 / 2.0).sqrt();
+        let mut seed = 7u64;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            ((seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5) * 12f64.sqrt()
+        };
+        let (mut ph, mut env) = (0.0f64, 0.0f64);
+        (0..n)
+            .map(|i| {
+                let t = i as f64 / fs;
+                let on = pat[((t / dot) as usize).min(pat.len() - 1)];
+                env += ((if on { 1.0 } else { 0.0 }) - env) * 0.02;
+                ph += 2.0 * std::f64::consts::PI * freq(t) / fs;
+                Complex32::new((env * ph.cos() + sigma * rnd()) as f32, (env * ph.sin() + sigma * rnd()) as f32)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn iq_follows_a_carrier_through_zero_beat_and_a_retune() {
+        // KKS-1, 2026-11-01: the carrier drifts -65 Hz/s through 0 Hz (the CW receiver's audio
+        // folds it back there) and jumps +1.7 kHz where the tuner was stepped
+        let fs = 12_000.0;
+        let text = "VVV DE JQ1YYY 1234567890 TEST";
+        let x = synth_iq(text, 14.0, |t| 1200.0 - 65.0 * t + if t > 12.0 { 1700.0 } else { 0.0 } - if t > 24.0 { 1700.0 } else { 0.0 }, 12.0, fs);
+        let r = decode_iq(&x, fs, 5000.0);
+        assert_eq!(r.text, text, "{r:?}");
+        assert!(r.tone.iter().any(|t| t.1 < -200.0), "{:?}", r.tone);
     }
 
     #[test]

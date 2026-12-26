@@ -79,6 +79,11 @@ pub struct Config {
     pub ax100_baud: f64,
     /// USP decoder (SPUTNIX / Geoscan GMSK telemetry, all four bit rates at once) on the channel IQ
     pub usp: bool,
+    /// Geoscan burst decoder on the channel IQ: 9k6 CC1125 framing (GEOSCAN-EDELVEIS,
+    /// Geoscan-1 .. -6 ...) or, at 38k4, Hors 1's convolutionally coded frames
+    pub geoscan: bool,
+    /// Its bit rate (38 400: the Hors 1 framing)
+    pub geoscan_baud: f64,
     /// Terrestrial APRS mode: fixed frequency, no Doppler tracking, the generic APRS plugins
     /// (for testing the decoder and the map on the local APRS network)
     pub ground_aprs: bool,
@@ -145,6 +150,8 @@ impl Default for Config {
             ax100: false,
             ax100_baud: 9600.0,
             usp: false,
+            geoscan: false,
+            geoscan_baud: 9600.0,
             ground_aprs: false,
             ground_aprs_hz: 144.800e6,
             nb: true,

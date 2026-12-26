@@ -524,18 +524,19 @@ fun ReceiverScreen(
                     Modifier.align(Alignment.CenterEnd).padding(end = 6.dp), alignEnd = true,
                 ) { SstvPanel(st.sstv, sstvPic) }
             }
-            if (st.aprs.on || st.fsk.on || st.lora.on || st.smog.on || st.bpsk.on || st.ax100.on || st.usp.on) {
+            if (st.aprs.on || st.fsk.on || st.lora.on || st.smog.on || st.bpsk.on || st.ax100.on || st.usp.on || st.geoscan.on) {
                 val others = st.aprs.on || st.fsk.on
-                val loraOnly = st.lora.on && !others && !st.smog.on && !st.bpsk.on && !st.ax100.on && !st.usp.on
-                val smogOnly = st.smog.on && !others && !st.lora.on && !st.bpsk.on && !st.ax100.on && !st.usp.on
-                val uspOnly = st.usp.on && !others && !st.lora.on && !st.smog.on && !st.bpsk.on && !st.ax100.on
-                // BPSK / AX100 alone: their own title and "listening" line
-                val satOnly = (st.bpsk.on || st.ax100.on) && !others && !st.lora.on && !st.smog.on && !st.usp.on
+                val burst = st.ax100.on || st.geoscan.on
+                val loraOnly = st.lora.on && !others && !st.smog.on && !st.bpsk.on && !burst && !st.usp.on
+                val smogOnly = st.smog.on && !others && !st.lora.on && !st.bpsk.on && !burst && !st.usp.on
+                val uspOnly = st.usp.on && !others && !st.lora.on && !st.smog.on && !st.bpsk.on && !burst
+                // BPSK / AX100 / Geoscan alone: their own title and "listening" line
+                val satOnly = (st.bpsk.on || burst) && !others && !st.lora.on && !st.smog.on && !st.usp.on
                 // Only the selected satellite's frames: the last one's must not show under this one
                 val sel = detail?.norad ?: 0L
                 val hereFrames = if (st.groundAprs) st.aprs.copy(countSat = st.aprs.count)
                     else st.aprs.copy(count = st.aprs.countSat, frames = st.aprs.frames.filter { it.sat == sel })
-                val satLabel = listOfNotNull(st.bpsk.takeIf { it.on }?.label, st.ax100.takeIf { it.on }?.label).joinToString("+")
+                val satLabel = listOfNotNull(st.bpsk.takeIf { it.on }?.label, st.ax100.takeIf { it.on }?.label, st.geoscan.takeIf { it.on }?.label).joinToString("+")
                 Fold(
                     "aprs",
                     when {
@@ -543,7 +544,7 @@ fun ReceiverScreen(
                         loraOnly -> "LoRa ${st.lora.label}"
                         smogOnly -> st.smog.label
                         satOnly -> satLabel
-                        st.bpsk.on || st.ax100.on -> "AX.25+$satLabel"
+                        st.bpsk.on || burst -> "AX.25+$satLabel"
                         uspOnly -> st.usp.label
                         st.usp.on -> "AX.25+${st.usp.label}"
                         st.lora.on -> "AX.25+LoRa"
@@ -565,7 +566,7 @@ fun ReceiverScreen(
                     Modifier.align(Alignment.BottomEnd).padding(end = 6.dp, bottom = if (overlay) 64.dp else 6.dp), alignEnd = true,
                 ) {
                     AprsPanel(
-                        hereFrames, plugin = if (st.pluginsOn && !smogOnly && !uspOnly && !st.ax100.on) st.plugins else emptyList(), pins = mapPins(st).size, onMap = { mapOpen = true },
+                        hereFrames, plugin = if (st.pluginsOn && !smogOnly && !uspOnly && !burst) st.plugins else emptyList(), pins = mapPins(st).size, onMap = { mapOpen = true },
                         groundHz = if (st.groundAprs) st.groundAprsHz else null,
                         title = if (loraOnly) "LoRa ${st.lora.label}" else if (smogOnly) st.smog.label else if (uspOnly) st.usp.label else if (satOnly) satLabel else if (st.fsk.on && !st.aprs.on) "${st.fsk.label} FSK" else "APRS",
                         listening = when {
@@ -576,6 +577,7 @@ fun ReceiverScreen(
                             st.fsk.on && !st.aprs.on -> "listening (${st.fsk.label} FSK, G3RUH AX.25)..."
                             satOnly && st.bpsk.on -> "listening (${st.bpsk.label}, ${st.bpsk.framingName})" +
                                 (if (st.bpsk.locked) " · carrier %+.0f Hz".format(st.bpsk.carrierHz) else "") + "..."
+                            satOnly && st.geoscan.on -> "listening (${st.geoscan.label} bursts, CRC)..."
                             satOnly -> "listening (${st.ax100.label} bursts, ASM + Golay, RS)..."
                             else -> "listening (NFM, AFSK 1200)..."
                         },
@@ -586,6 +588,7 @@ fun ReceiverScreen(
                             st.bpsk.on && (st.bpsk.bad > 0 || st.bpsk.locked) ->
                                 "${st.bpsk.label}: ${st.bpsk.count} ok, ${st.bpsk.bad} failed" + (if (st.bpsk.locked) " · carrier %+.0f Hz".format(st.bpsk.carrierHz) else "")
                             st.ax100.on && st.ax100.bursts > 0 -> "${st.ax100.label}: ${st.ax100.bursts} bursts, ${st.ax100.count} frames, ${st.ax100.bad} failed"
+                            st.geoscan.on && st.geoscan.bursts > 0 -> "${st.geoscan.label}: ${st.geoscan.bursts} bursts, ${st.geoscan.count} frames, ${st.geoscan.bad} failed"
                             else -> null
                         },
                     )

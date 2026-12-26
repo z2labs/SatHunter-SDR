@@ -8,7 +8,8 @@ RECORDINGS_DIR holds the app's IQ WAVs (2 x int16, JSON metadata after the data 
 2026-12-25 Budapest set (Zoltan's laptop: C:\\Measurement\\SatHunter_Android\\SatHunter, plus the
 cut/decimated copies made from the big ones). Missing files are reported and skipped, not failed.
 The decoders run through the example binaries in core/ (built here in release mode).
-Baseline: tools/lab/iq_regression.json (frames per case). --update raises baselines that improved.
+Baseline: tools/lab/iq_regression.json (frames per case; for CW cases: characters of the
+reference text decoded in order). --update raises baselines that improved.
 """
 import json, os, re, struct, subprocess, sys
 import numpy as np
@@ -24,7 +25,12 @@ def frames(out, kind):
     pats = {
         "smog": r"^frames (\d+)", "usp": r"^frames (\d+)", "bpsk": r"^frames (\d+)",
         "fsk": r"^frames (\d+)", "lora": r"^(\d+) good", "aprs": r"^(\d+) frames",
+        "burst": r"^frames (\d+)",
     }
+    if kind == "cw":
+        # CW: characters of the expected text found in order in the decoded text (see main)
+        m = re.findall(r"^text\s+: (.*)$", out, re.M)
+        return m[-1] if m else ""
     m = re.findall(pats[kind], out, re.M)
     return int(m[-1]) if m else 0
 
@@ -73,11 +79,19 @@ def main():
             else:
                 cmd = [os.path.join(EX, "lora_decode"), cf] + [str(a) for a in c["args"]]
         else:
-            ex = {"smog": "smog_iq", "usp": "usp_iq", "bpsk": "bpsk_iq", "fsk": "fsk_iq"}[c["kind"]]
+            ex = {"smog": "smog_iq", "usp": "usp_iq", "bpsk": "bpsk_iq", "fsk": "fsk_iq", "burst": "burst_iq", "cw": "cw_iq"}[c["kind"]]
             cmd = [os.path.join(EX, ex), f, str(c["offset"])] + [str(a) for a in c.get("args", [])]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
         out = r.stdout + r.stderr
         n = frames(out, c["kind"])
+        if c["kind"] == "cw":
+            # CW: the number of characters of the reference text matched in order (LCS)
+            ref, got = c["text"], n
+            L = [[0] * (len(got) + 1) for _ in range(len(ref) + 1)]
+            for i in range(len(ref)):
+                for j in range(len(got)):
+                    L[i + 1][j + 1] = L[i][j] + 1 if ref[i] == got[j] else max(L[i][j + 1], L[i + 1][j])
+            n = L[len(ref)][len(got)]
         ok = n >= c["min_frames"]
         fails += not ok
         rows.append((c["name"], "ok" if ok else "FAIL", c["min_frames"], n))
