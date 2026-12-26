@@ -3,7 +3,7 @@
 //! and a waterfall image.
 //!
 //! `cargo run --release -p sh-engine --example iq_analyze -- rec.wav [vfo_hz] [waterfall.pgm]`
-use sh_dsp::demod::{Demodulator, Mode, AUDIO_RATE};
+
 use sh_dsp::spectrum::Spectrum;
 use sh_engine::record::read_wav;
 use std::io::Write;
@@ -67,18 +67,20 @@ fn main() {
             println!("            {:.6} MHz  {:+.1} kHz from the VFO  {:5.1} dB over the noise", f / 1e6, (f - vfo) / 1e3, d);
         }
     }
-    // CW around the VFO: USB with the dial 1 kHz below it, so a carrier from 0.8 kHz below to
-    // 2 kHz above the VFO gives an audible tone
-    const DIAL: f64 = 1000.0;
-    let mut d = Demodulator::new(Mode::Usb, fs, vfo - DIAL - center, 3000.0);
-    let mut audio = Vec::new();
+    // CW around the VFO: the carrier looked for within +-6 kHz on the complex baseband (no
+    // receiver filter in the way, no folding where it drifts through zero beat)
+    const SPAN: f64 = 6000.0;
+    let mut ch = sh_dsp::channel::Channel::new(fs, vfo - center, 2.0 * SPAN + 1000.0, 2.0 * SPAN + 1000.0);
+    let (mut tmp, mut out, mut bb) = (Vec::new(), Vec::new(), Vec::new());
     for c in iq.chunks(16384) {
-        d.process(c, &mut audio);
+        out.clear();
+        ch.process(c, &mut tmp, &mut out);
+        bb.extend_from_slice(&out);
     }
-    let r = sh_dsp::cw::decode(&audio, AUDIO_RATE, (200.0, 3000.0));
+    let r = sh_dsp::cw::decode_iq(&bb, ch.rate(), SPAN);
     println!("CW at VFO : {:?}", r.text);
-    if !r.tone.is_empty() {
-        println!("            {:.1} WPM, C/N0 {:.1} dB-Hz, carrier {:+.0} Hz from the VFO, drift {:+.2} Hz/s", r.wpm, r.cn0_dbhz, r.tone[0].1 - DIAL, r.drift_hz_s);
+    if let (Some(a), Some(b)) = (r.tone.first(), r.tone.last()) {
+        println!("            {:.1} WPM, C/N0 {:.1} dB-Hz, carrier {:+.0} -> {:+.0} Hz from the VFO, drift {:+.2} Hz/s", r.wpm, r.cn0_dbhz, a.1, b.1, r.drift_hz_s);
     }
     if let Some(out) = a.get(3) {
         // 8-bit greyscale waterfall, newest at the bottom, 10 rows/s
