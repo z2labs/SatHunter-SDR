@@ -470,7 +470,13 @@ fun ReceiverScreen(
                                 }
                             }
                         }
-                        st.recording?.let { RecLine(it) }
+                        // Field test in landscape / full screen too (portrait has it in the top bar)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            FieldButton(st, onField)
+                            Box(Modifier.weight(1f)) {
+                                st.field?.let { FieldLine(it) } ?: st.recording?.let { RecLine(it) }
+                            }
+                        }
                         PassClock(detail, Modifier.padding(bottom = 2.dp))
                     }
                 }
