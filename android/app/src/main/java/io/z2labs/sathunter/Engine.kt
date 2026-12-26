@@ -110,7 +110,7 @@ data class RfiState(
 
 /** 1250 -> "1k25", 2500 -> "2k5", 5000 -> "5k", 12500 -> "12k5" */
 fun rateLabel(baud: Double): String {
-    val k = java.math.BigDecimal(baud / 1000).stripTrailingZeros().toPlainString()
+    val k = java.math.BigDecimal.valueOf(baud / 1000).stripTrailingZeros().toPlainString()
     return if (k.contains('.')) k.replace('.', 'k') else "${k}k"
 }
 
