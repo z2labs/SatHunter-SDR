@@ -156,6 +156,8 @@ struct Inner {
     sstv: Mutex<Option<sh_dsp::sstv::SstvDecoder>>,
     /// 9600 bd G3RUH decoder (its frames join the AX.25 list and the plugins)
     fsk: Mutex<Option<sh_dsp::fsk9600::G3ruhDecoder>>,
+    /// Non-AX.25 frames waiting for a second one of their kind (confirm_raw)
+    fsk_unsure: Mutex<VecDeque<sh_dsp::fsk9600::RawFrame>>,
     /// LoRa decoder with its own mixer (frames join the same list)
     lora: Mutex<Option<LoraRx>>,
     /// the receiver's rate is below the LoRa bandwidth (ESP boards): the decoder cannot run
@@ -381,6 +383,7 @@ impl Engine {
             plugins: Mutex::new(None),
             sstv: Mutex::new(None),
             fsk: Mutex::new(None),
+            fsk_unsure: Mutex::new(VecDeque::new()),
             lora: Mutex::new(None),
             lora_low: AtomicBool::new(false),
             lora_rf: Mutex::new((0.0, 0.0)),
@@ -1209,6 +1212,9 @@ fn dsp(i: Arc<Inner>, rx: Receiver<sh_sources::Block>) {
     let mut p = lock(&i.params).clone();
     let mut spec: Option<(Spectrum, f64, usize)> = None;
     let mut demod: Option<(Demodulator, f64, Mode, f64)> = None;
+    // The data decoders' own FM channel while the user listens in another mode (USB, CW ...)
+    let mut data: Option<(Demodulator, f64, f64)> = None;
+    let mut data_audio: Vec<f32> = Vec::new();
     let mut audio = Vec::with_capacity(4096);
     // interference suppression: blanker, notcher, the rate they were made for; the cleaned block
     let mut rfi: Option<(sh_dsp::rfi::NoiseBlanker, sh_dsp::rfi::CarrierNotcher, f64)> = None;
@@ -1278,8 +1284,23 @@ fn dsp(i: Arc<Inner>, rx: Receiver<sh_sources::Block>) {
         }
         let glide = if p.vfo_rate != 0.0 { p.vfo_rate * p.vfo_at.elapsed().as_secs_f64().min(1.0) } else { 0.0 };
         let offset = p.vfo_hz + glide - b.center_hz;
+        let fm = matches!(p.mode, Mode::Nfm | Mode::Wfm);
+        // Listening and decoding are separate: outside FM the decoders keep their own channel
+        let (data_bw, beat) = {
+            let c = lock(&i.cfg);
+            (if fm { None } else { data_channel_bw(&c) }, bpsk_beat(&c, p.mode))
+        };
+        let listen = offset - beat;
         if !matches!(&demod, Some((_, r, m, bw)) if *r == b.rate && *m == p.mode && *bw == p.bw) {
-            demod = Some((Demodulator::new(p.mode, b.rate, offset, p.bw), b.rate, p.mode, p.bw));
+            demod = Some((Demodulator::new(p.mode, b.rate, listen, p.bw), b.rate, p.mode, p.bw));
+        }
+        match data_bw {
+            None => data = None,
+            Some(bw) => {
+                if !matches!(&data, Some((_, r, w)) if *r == b.rate && *w == bw) {
+                    data = Some((Demodulator::new(Mode::Nfm, b.rate, offset, bw), b.rate, bw));
+                }
+            }
         }
         let mut new_rows = Vec::new();
         if let Some((s, _, _)) = spec.as_mut() {
@@ -1327,7 +1348,7 @@ fn dsp(i: Arc<Inner>, rx: Receiver<sh_sources::Block>) {
                 let c = lock(&i.cfg);
                 c.lora.then_some(c.lora_bw)
             };
-            let zones = notch_zones(p.vfo_hz + glide, p.bw, lora_bw, p.vfo_rate);
+            let zones = notch_zones(p.vfo_hz + glide, data_bw.unwrap_or(0.0).max(p.bw), lora_bw, p.vfo_rate);
             nt.process(&mut clean, b.center_hz, zones);
             let dt = rfi_mark.0.elapsed().as_secs_f64();
             if dt >= 0.5 {
@@ -1353,8 +1374,8 @@ fn dsp(i: Arc<Inner>, rx: Receiver<sh_sources::Block>) {
             &b.samples
         };
         if let Some((d, _, _, _)) = demod.as_mut() {
-            if (d.offset() - offset).abs() > 0.5 {
-                d.set_offset(offset);
+            if (d.offset() - listen).abs() > 0.5 {
+                d.set_offset(listen);
             }
             d.squelch_db = p.squelch;
             audio.clear();
@@ -1363,8 +1384,22 @@ fn dsp(i: Arc<Inner>, rx: Receiver<sh_sources::Block>) {
                 lab::feed(&i, b.center_hz, b.rate, &[], &audio);
                 lab::feed_fm(&i, d.fm_raw(), d.channel_rate());
             }
-            aprs_feed(&i, &audio, p.vfo_hz);
+            // The channel the decoders read: their own FM one, or the one being listened to
+            let own = data.is_some();
+            if let Some((dd, _, _)) = data.as_mut() {
+                if (dd.offset() - offset).abs() > 0.5 {
+                    dd.set_offset(offset);
+                }
+                data_audio.clear();
+                dd.process(x, &mut data_audio);
+            }
+            aprs_feed(&i, if own { &data_audio } else { &audio }, p.vfo_hz);
             sstv_feed(&i, &audio);
+            let heard_db = d.level_db();
+            let d = match data.as_ref() {
+                Some((dd, _, _)) => dd,
+                None => &*d,
+            };
             fsk_feed(&i, d.fm_raw(), d.channel_rate(), p.vfo_hz);
             lora_feed(&i, x, b.rate, offset, p.vfo_hz);
             if !d.fm_raw().is_empty() {
@@ -1374,6 +1409,7 @@ fn dsp(i: Arc<Inner>, rx: Receiver<sh_sources::Block>) {
                 geoscan_feed(&i, d.channel_iq(), d.channel_rate(), p.vfo_hz);
                 usp_feed(&i, d.channel_iq(), d.channel_rate(), p.vfo_hz);
             }
+            stamp_frames(&i);
             if let Some(f) = lock(&i.field).as_mut() {
                 f.push(d.channel_iq(), d.channel_rate(), p.vfo_hz, now_unix());
             }
@@ -1383,7 +1419,7 @@ fn dsp(i: Arc<Inner>, rx: Receiver<sh_sources::Block>) {
                 q.pop_front();
             }
             let mut o = lock(&i.out);
-            o.level_db = d.level_db();
+            o.level_db = heard_db;
             o.bins = p.fft_size;
             o.center_hz = b.center_hz;
             o.rate = b.rate;
@@ -1876,6 +1912,19 @@ fn apply_auto_decoder(i: &Inner, t: &sh_sat::Transmitter) {
             lock(&i.cfg).aprs = false;
             *lock(&i.aprs) = None;
             set_bpsk(i, true, Some(baud), Some(framing));
+            // Up to 2k4 the signal fits an SSB channel: listen in USB (a tone instead of FM noise);
+            // the decoder has its own channel
+            if baud <= 2400.0 {
+                {
+                    let mut c = lock(&i.cfg);
+                    c.mode = "USB".into();
+                    c.bw = 2800.0;
+                }
+                i.bump_params(|p| {
+                    p.mode = Mode::Usb;
+                    p.bw = 2800.0;
+                });
+            }
         }
         AutoDecoder::Ax100(baud) => {
             set_fsk(i, false, None);
@@ -2375,6 +2424,37 @@ fn aprs_feed(i: &Inner, audio: &[f32], vfo_hz: f64) {
     }
 }
 
+/// Noise passes the 16-bit CRC now and then (twice in 6 minutes at 19k2 on 2026-12-26), so a frame
+/// that is not AX.25 only counts once a second one starts with the same two bytes (its protocol's
+/// header); then both are given out. AX.25 frames have callsigns to check and pass at once.
+fn confirm_raw(unsure: &mut VecDeque<sh_dsp::fsk9600::RawFrame>, frames: Vec<sh_dsp::fsk9600::RawFrame>) -> Vec<sh_dsp::fsk9600::RawFrame> {
+    let mut out = Vec::new();
+    for f in frames {
+        if f.ax25.is_some() {
+            out.push(f);
+            continue;
+        }
+        if f.data.len() < 4 {
+            continue;
+        }
+        if let Some(k) = unsure.iter().position(|u| u.data[..2] == f.data[..2]) {
+            // The earlier one stays as the pattern, emptied of its body once it was given out
+            if unsure[k].data.len() > 2 {
+                let first = unsure[k].clone();
+                unsure[k].data.truncate(2);
+                out.push(first);
+            }
+            out.push(f);
+        } else {
+            unsure.push_back(f);
+            if unsure.len() > 32 {
+                unsure.pop_front();
+            }
+        }
+    }
+    out
+}
+
 /// Run the 9600 bd G3RUH decoder on the FM discriminator. AX.25 frames join the APRS / AX.25
 /// list (and the plugins) like the AFSK ones; other frames with a good CRC (AX.100, CSP) are
 /// listed raw, as hex.
@@ -2386,6 +2466,7 @@ fn fsk_feed(i: &Inner, disc: &[f32], rate: f64, vfo_hz: f64) {
     let mut g = lock(&i.fsk);
     if g.as_ref().map(|d| (d.rate() - rate).abs() > 1.0 || (d.baud() - baud).abs() > 0.5).unwrap_or(true) {
         *g = Some(sh_dsp::fsk9600::G3ruhDecoder::with_rate(rate, baud));
+        lock(&i.fsk_unsure).clear();
     }
     let Some(d) = g.as_mut() else { return };
     d.process(disc);
@@ -2394,6 +2475,10 @@ fn fsk_feed(i: &Inner, disc: &[f32], rate: f64, vfo_hz: f64) {
     }
     let frames: Vec<sh_dsp::fsk9600::RawFrame> = d.frames.drain(..).collect();
     drop(g);
+    let frames = confirm_raw(&mut lock(&i.fsk_unsure), frames);
+    if frames.is_empty() {
+        return;
+    }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_secs_f64()).unwrap_or(0.0);
     {
         let mut q = lock(&i.aprs_frames);
@@ -2755,6 +2840,51 @@ fn smog_status(i: &Inner, on: bool) -> Value {
 /// Switch the BPSK decoder; `baud` (300 bd - 76.8 kbd) and `framing` change it. In NFM the
 /// channel is widened to the signal plus room for the carrier offset (2 x baud + 8 kHz).
 /// Returns (symbol rate, framing) in use.
+/// FM channel the data decoders that are on need (Hz); None when none of them is on
+fn data_channel_bw(c: &Config) -> Option<f64> {
+    let mut w: Option<f64> = None;
+    let mut need = |on: bool, bw: f64| {
+        if on {
+            w = Some(w.unwrap_or(0.0).max(bw));
+        }
+    };
+    need(c.aprs, 16_000.0);
+    need(c.fsk9k6, if c.fsk_baud >= 9600.0 { (2.0 * c.fsk_baud + 6000.0).max(20_000.0) } else { 2.0 * c.fsk_baud + 6000.0 });
+    need(c.smog, SMOG_BW);
+    need(c.usp, USP_BW);
+    need(c.bpsk, 2.0 * c.bpsk_baud + 8000.0);
+    // the burst receivers search +-5 kHz (more at fast rates) around the VFO for each burst
+    need(c.ax100, sh_dsp::fsk9600::FskIqDecoder::channel_bw(c.ax100_baud));
+    need(c.geoscan, sh_dsp::fsk9600::FskIqDecoder::channel_bw(c.geoscan_baud));
+    w
+}
+
+/// BPSK has its carrier in the middle of the signal: in SSB, listen with the carrier at 1.5 kHz,
+/// so the bursts are heard as a tone (at the VFO itself half of the signal would be cut off).
+fn bpsk_beat(c: &Config, mode: Mode) -> f64 {
+    match mode {
+        Mode::Usb if c.bpsk => 1500.0,
+        Mode::Lsb if c.bpsk => -1500.0,
+        _ => 0.0,
+    }
+}
+
+/// Write the selected satellite into the frames just decoded, so the panel does not show one
+/// satellite's frames under the next one
+fn stamp_frames(i: &Inner) {
+    if lock(&i.aprs_frames).1.back().is_none_or(|f| f.get("sat").is_some()) {
+        return;
+    }
+    let sel = lock(&i.cfg).selected;
+    let mut q = lock(&i.aprs_frames);
+    for f in q.1.iter_mut().rev() {
+        if f.get("sat").is_some() {
+            break;
+        }
+        f["sat"] = json!(sel);
+    }
+}
+
 fn set_bpsk(i: &Inner, on: bool, baud: Option<f64>, framing: Option<sh_dsp::bpsk::BpskFraming>) -> (f64, sh_dsp::bpsk::BpskFraming) {
     let (b, f) = {
         let mut c = lock(&i.cfg);
@@ -3260,9 +3390,11 @@ pub(crate) fn plugin_status(i: &Inner, on: bool, n: usize) -> Value {
 pub(crate) fn aprs_status(i: &Inner, on: bool, n: usize) -> Value {
     // lock order everywhere: aprs, then aprs_frames
     let bad = lock(&i.aprs).as_ref().map(|d| d.bad_crc).unwrap_or(0);
+    let sel = lock(&i.cfg).selected;
     let q = lock(&i.aprs_frames);
     let skip = q.1.len().saturating_sub(n);
-    json!({ "on": on, "count": q.0, "bad_crc": bad, "frames": q.1.iter().skip(skip).cloned().collect::<Vec<_>>() })
+    let here = q.1.iter().filter(|f| f["sat"].as_u64() == sel).count();
+    json!({ "on": on, "count": q.0, "count_sat": here, "bad_crc": bad, "frames": q.1.iter().skip(skip).cloned().collect::<Vec<_>>() })
 }
 
 /// Frames with a number above `since` (the lab link polls with the last number it saw).
@@ -3487,6 +3619,73 @@ mod tests {
         let d = dec.unwrap();
         assert_eq!(d.frames.len(), 1, "channel rate {}", dm.channel_rate());
         assert_eq!(d.frames[0].ax25.as_ref().unwrap().src, "9V1CRM");
+    }
+
+    #[test]
+    fn decoders_have_their_own_channel_outside_fm() {
+        // BPSK 2k4 is heard in USB (carrier at 1.5 kHz) while the decoder reads its own FM channel
+        let mut c = Config { bpsk: true, bpsk_baud: 2400.0, ..Config::default() };
+        assert_eq!(data_channel_bw(&c), Some(12_800.0));
+        assert_eq!(bpsk_beat(&c, Mode::Usb), 1500.0);
+        assert_eq!(bpsk_beat(&c, Mode::Nfm), 0.0);
+        c.aprs = true;
+        assert_eq!(data_channel_bw(&c), Some(16_000.0));
+        (c.aprs, c.bpsk) = (false, false);
+        assert_eq!(data_channel_bw(&c), None);
+        assert_eq!(bpsk_beat(&c, Mode::Usb), 0.0);
+        // An unmodulated carrier on the VFO comes out of the USB receiver at 1.5 kHz
+        let fs = 300_000.0;
+        let iq: Vec<_> = (0..150_000)
+            .map(|k| {
+                let a = 2.0 * std::f64::consts::PI * ((60_000.0 * k as f64 / fs) % 1.0);
+                sh_dsp::Complex32::new(0.3 * a.cos() as f32, 0.3 * a.sin() as f32)
+            })
+            .collect();
+        let mut audio = Vec::new();
+        Demodulator::new(Mode::Usb, fs, 60_000.0 - 1500.0, 2800.0).process(&iq, &mut audio);
+        let tail = &audio[audio.len() / 2..];
+        let ups = tail.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f64;
+        let hz = ups * sh_dsp::demod::AUDIO_RATE / tail.len() as f64;
+        assert!((hz - 1500.0).abs() < 20.0, "{hz}");
+    }
+
+    #[test]
+    fn single_non_ax25_frames_do_not_count() {
+        let f = |d: &[u8]| sh_dsp::fsk9600::RawFrame { data: d.to_vec(), ax25: None };
+        let mut u = VecDeque::new();
+        // The two false ones of the ITUPSAT-1 pass
+        assert!(confirm_raw(&mut u, vec![f(&[0x13, 0x2d, 0xda, 0x44, 0x31])]).is_empty());
+        assert!(confirm_raw(&mut u, vec![f(&[0x78, 0x0d, 0x52, 0x5f, 0x9b])]).is_empty());
+        // Real ones (NORAD 98914: 85 00 85 00 ...) come out from the second on, the first included
+        assert!(confirm_raw(&mut u, vec![f(&[0x85, 0, 0x85, 0, 1])]).is_empty());
+        assert_eq!(confirm_raw(&mut u, vec![f(&[0x85, 0, 0x85, 0, 2])]).len(), 2);
+        assert_eq!(confirm_raw(&mut u, vec![f(&[0x85, 0, 0x85, 0, 3])]).len(), 1);
+    }
+
+    #[test]
+    fn frames_belong_to_the_satellite_selected_when_they_came() {
+        let d = tmpdir("stamp");
+        write_iss(&d);
+        Config { update_days: 0.0, ..Config::default() }.save(&d.join("config.json"));
+        let e = Engine::new(&d);
+        let i = &e.inner;
+        let push = |n: u64| {
+            let mut q = lock(&i.aprs_frames);
+            q.0 += 1;
+            q.1.push_back(json!({ "n": n }));
+        };
+        lock(&i.cfg).selected = Some(100892);
+        push(1);
+        push(2);
+        stamp_frames(i);
+        lock(&i.cfg).selected = Some(40014);
+        assert_eq!(aprs_status(i, false, 20)["count_sat"], 0);
+        push(3);
+        stamp_frames(i);
+        let st = aprs_status(i, false, 20);
+        assert_eq!((st["count"].as_u64(), st["count_sat"].as_u64()), (Some(3), Some(1)));
+        assert_eq!(st["frames"][0]["sat"], 100892);
+        assert_eq!(st["frames"][2]["sat"], 40014);
     }
 
     #[test]
