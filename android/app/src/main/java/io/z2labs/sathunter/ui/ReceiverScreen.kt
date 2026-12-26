@@ -118,7 +118,6 @@ fun ReceiverScreen(
     onRecord: () -> Unit,
     onField: () -> Unit = {},
     onCompass: () -> Unit,
-    onDecoderOff: (String) -> Unit = {},
     /** A long press on the spectrum: a manual notch there (or remove the one next to it) */
     onNotch: (Double) -> Unit = {},
 ) {
@@ -522,7 +521,7 @@ fun ReceiverScreen(
             if (st.sstv.on) {
                 Fold(
                     "sstv", "SSTV", st.sstv.mode?.let { "$it ${st.sstv.rows}/${st.sstv.height}" } ?: "waiting · ${st.sstv.count} pictures", SatYellow,
-                    Modifier.align(Alignment.CenterEnd).padding(end = 6.dp), alignEnd = true, onClose = { onDecoderOff("sstv") },
+                    Modifier.align(Alignment.CenterEnd).padding(end = 6.dp), alignEnd = true,
                 ) { SstvPanel(st.sstv, sstvPic) }
             }
             if (st.aprs.on || st.fsk.on || st.lora.on || st.smog.on || st.bpsk.on || st.ax100.on || st.usp.on) {
@@ -532,6 +531,10 @@ fun ReceiverScreen(
                 val uspOnly = st.usp.on && !others && !st.lora.on && !st.smog.on && !st.bpsk.on && !st.ax100.on
                 // BPSK / AX100 alone: their own title and "listening" line
                 val satOnly = (st.bpsk.on || st.ax100.on) && !others && !st.lora.on && !st.smog.on && !st.usp.on
+                // Only the selected satellite's frames: the last one's must not show under this one
+                val sel = detail?.norad ?: 0L
+                val hereFrames = if (st.groundAprs) st.aprs.copy(countSat = st.aprs.count)
+                    else st.aprs.copy(count = st.aprs.countSat, frames = st.aprs.frames.filter { it.sat == sel })
                 val satLabel = listOfNotNull(st.bpsk.takeIf { it.on }?.label, st.ax100.takeIf { it.on }?.label).joinToString("+")
                 Fold(
                     "aprs",
@@ -556,21 +559,21 @@ fun ReceiverScreen(
                                 (st.lora.lastSnr?.let { " · SNR %.1f dB".format(it) } ?: "")
                         }
                     } else {
-                        "${st.aprs.count} frames" + (st.aprs.frames.lastOrNull()?.src?.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: "")
+                        "${hereFrames.countSat} frames" + (hereFrames.frames.lastOrNull()?.src?.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: "")
                     },
                     Color(0xFFFFC857),
                     Modifier.align(Alignment.BottomEnd).padding(end = 6.dp, bottom = if (overlay) 64.dp else 6.dp), alignEnd = true,
-                    onClose = { onDecoderOff("aprs") },
                 ) {
                     AprsPanel(
-                        st.aprs, plugin = if (st.pluginsOn && !smogOnly && !uspOnly && !st.ax100.on) st.plugins else emptyList(), pins = mapPins(st).size, onMap = { mapOpen = true },
+                        hereFrames, plugin = if (st.pluginsOn && !smogOnly && !uspOnly && !st.ax100.on) st.plugins else emptyList(), pins = mapPins(st).size, onMap = { mapOpen = true },
                         groundHz = if (st.groundAprs) st.groundAprsHz else null,
-                        title = if (loraOnly) "LoRa ${st.lora.label}" else if (smogOnly) st.smog.label else if (uspOnly) st.usp.label else if (satOnly) satLabel else "APRS",
+                        title = if (loraOnly) "LoRa ${st.lora.label}" else if (smogOnly) st.smog.label else if (uspOnly) st.usp.label else if (satOnly) satLabel else if (st.fsk.on && !st.aprs.on) "${st.fsk.label} FSK" else "APRS",
                         listening = when {
                             loraOnly && !st.lora.rateOk -> "the receiver's sample rate is below the LoRa bandwidth: use an RTL-SDR or a HackRF"
                             loraOnly -> "listening (LoRa ${st.lora.label}, CR 4/${st.lora.cr + 4}, sync word 0x12)..."
                             smogOnly -> "listening (NFM, ${st.smog.name}: 1k25 / 2k5 / 5k / 12k5)..."
                             uspOnly -> "listening (NFM, USP: 1k2 / 2k4 / 4k8 / 9k6)..."
+                            st.fsk.on && !st.aprs.on -> "listening (${st.fsk.label} FSK, G3RUH AX.25)..."
                             satOnly && st.bpsk.on -> "listening (${st.bpsk.label}, ${st.bpsk.framingName})" +
                                 (if (st.bpsk.locked) " · carrier %+.0f Hz".format(st.bpsk.carrierHz) else "") + "..."
                             satOnly -> "listening (${st.ax100.label} bursts, ASM + Golay, RS)..."
