@@ -77,6 +77,9 @@ data class SmogState(val on: Boolean = false, val variant: String = "MRC-100", v
     val label: String get() = if (rate <= 0) name else "$name " + rateLabel(rate)
 }
 
+/** USP decoder (SPUTNIX / Geoscan GMSK: Viterbi + RS, 1k2 .. 9k6 at once; frames in the AX.25 list).
+ *  label: "USP 9k6" (the rate of the last frame, before that the one SatNOGS lists) */
+data class UspState(val on: Boolean = false, val label: String = "USP", val count: Long = 0, val bad: Long = 0, val rate: Double = 0.0)
 /** Interference suppression: noise blanker, notches on stationary (terrestrial) carriers */
 data class Notch(val hz: Double, val manual: Boolean, val db: Double)
 data class RfiState(
@@ -171,6 +174,7 @@ data class Status(
     val fsk: FskState = FskState(),
     val lora: LoraState = LoraState(),
     val smog: SmogState = SmogState(),
+    val usp: UspState = UspState(),
     val rfi: RfiState = RfiState(),
     val groundAprsHz: Double = 144.8e6,
     val sstv: SstvState = SstvState(),
@@ -425,6 +429,7 @@ class Engine(dataDir: String) {
         if (bw != null) put("bw", bw)
     })
     fun smog(on: Boolean, variant: String? = null) = async("smog", JSONObject().put("on", on).apply { if (variant != null) put("variant", variant) })
+    fun usp(on: Boolean) = async("usp", JSONObject().put("on", on))
     fun rfi(nb: Boolean? = null, nbThresholdDb: Double? = null, autoNotch: Boolean? = null) = async("rfi", JSONObject().apply {
         if (nb != null) put("nb", nb)
         if (nbThresholdDb != null) put("nb_threshold_db", nbThresholdDb)
@@ -563,6 +568,9 @@ class Engine(dataDir: String) {
             smog = j.optJSONObject("smog")?.let {
                 SmogState(it.optBoolean("on"), it.optString("variant", "MRC-100"), it.optLong("count"), it.optLong("bad"), it.optDouble("rate", 0.0), it.optLong("signals"))
             } ?: SmogState(),
+            usp = j.optJSONObject("usp")?.let {
+                UspState(it.optBoolean("on"), it.optString("label", "USP"), it.optLong("count"), it.optLong("bad"), it.optDouble("rate", 0.0))
+            } ?: UspState(),
             rfi = j.optJSONObject("rfi")?.let { r ->
                 RfiState(
                     nb = r.optBoolean("nb", true), nbThresholdDb = r.optDouble("nb_threshold_db", 12.0), blankedPct = r.optDouble("blanked_pct", 0.0),

@@ -10,6 +10,7 @@ pub mod demod;
 pub mod filter;
 pub mod fsk9600;
 pub mod lora;
+pub mod usp;
 pub mod rfi;
 pub mod smog;
 pub mod spectrum;

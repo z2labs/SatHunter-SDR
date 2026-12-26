@@ -519,15 +519,18 @@ fun ReceiverScreen(
                     Modifier.align(Alignment.CenterEnd).padding(end = 6.dp), alignEnd = true, onClose = { onDecoderOff("sstv") },
                 ) { SstvPanel(st.sstv, sstvPic) }
             }
-            if (st.aprs.on || st.fsk.on || st.lora.on || st.smog.on) {
-                val loraOnly = st.lora.on && !st.aprs.on && !st.fsk.on && !st.smog.on
-                val smogOnly = st.smog.on && !st.aprs.on && !st.fsk.on && !st.lora.on
+            if (st.aprs.on || st.fsk.on || st.lora.on || st.smog.on || st.usp.on) {
+                val loraOnly = st.lora.on && !st.aprs.on && !st.fsk.on && !st.smog.on && !st.usp.on
+                val smogOnly = st.smog.on && !st.aprs.on && !st.fsk.on && !st.lora.on && !st.usp.on
+                val uspOnly = st.usp.on && !st.aprs.on && !st.fsk.on && !st.lora.on && !st.smog.on
                 Fold(
                     "aprs",
                     when {
                         st.groundAprs -> "APRS %.3f".format(st.groundAprsHz / 1e6)
                         loraOnly -> "LoRa ${st.lora.label}"
                         smogOnly -> st.smog.label
+                        uspOnly -> st.usp.label
+                        st.usp.on -> "AX.25+${st.usp.label}"
                         st.lora.on -> "AX.25+LoRa"
                         st.smog.on -> "AX.25+${st.smog.label}"
                         st.aprs.on && st.fsk.on -> "AX.25 1k2+${st.fsk.label}"
@@ -548,18 +551,20 @@ fun ReceiverScreen(
                     onClose = { onDecoderOff("aprs") },
                 ) {
                     AprsPanel(
-                        st.aprs, plugin = if (st.pluginsOn && !smogOnly) st.plugins else emptyList(), pins = mapPins(st).size, onMap = { mapOpen = true },
+                        st.aprs, plugin = if (st.pluginsOn && !smogOnly && !uspOnly) st.plugins else emptyList(), pins = mapPins(st).size, onMap = { mapOpen = true },
                         groundHz = if (st.groundAprs) st.groundAprsHz else null,
-                        title = if (loraOnly) "LoRa ${st.lora.label}" else if (smogOnly) st.smog.label else "APRS",
+                        title = if (loraOnly) "LoRa ${st.lora.label}" else if (smogOnly) st.smog.label else if (uspOnly) st.usp.label else "APRS",
                         listening = when {
                             loraOnly && !st.lora.rateOk -> "the receiver's sample rate is below the LoRa bandwidth: use an RTL-SDR or a HackRF"
                             loraOnly -> "listening (LoRa ${st.lora.label}, CR 4/${st.lora.cr + 4}, sync word 0x12)..."
                             smogOnly -> "listening (NFM, ${st.smog.name}: 1k25 / 2k5 / 5k / 12k5)..."
+                            uspOnly -> "listening (NFM, USP: 1k2 / 2k4 / 4k8 / 9k6)..."
                             else -> "listening (NFM, AFSK 1200)..."
                         },
                         extra = when {
                             st.lora.on && (st.lora.badCrc > 0 || st.lora.badHeader > 0) -> "LoRa: ${st.lora.badCrc} bad CRC, ${st.lora.badHeader} bad header"
                             st.smog.on && (st.smog.bad > 0 || st.smog.signals > 0) -> "${st.smog.name}: ${st.smog.count} ok, ${st.smog.bad} failed, ${st.smog.signals} signalling"
+                            st.usp.on && st.usp.bad > 0 -> "USP: ${st.usp.count} ok, ${st.usp.bad} failed (RS)"
                             else -> null
                         },
                     )

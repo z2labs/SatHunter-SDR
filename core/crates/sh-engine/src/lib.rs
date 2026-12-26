@@ -164,6 +164,10 @@ struct Inner {
     lora_rf: Mutex<(f64, f64)>,
     /// HUNITY / MRC-100 / SMOG RA decoder (its frames join the same list)
     smog: Mutex<Option<sh_dsp::smog::SmogDecoder>>,
+    /// USP decoder (SPUTNIX / Geoscan GMSK, its frames join the same list)
+    usp: Mutex<Option<sh_dsp::usp::UspDecoder>>,
+    /// bit rate SatNOGS lists for the USP downlink (the panel's label until a frame comes)
+    usp_tx_baud: Mutex<f64>,
     sstv_pics: Mutex<(u64, VecDeque<sh_dsp::sstv::SstvImage>)>,
     quit: AtomicBool,
     time_shift: Mutex<(f64, f64)>, // (seconds added to the clock, LOS of the simulated pass)
@@ -299,6 +303,8 @@ enum Cmd {
     /// HUNITY / MRC-100 / SMOG decoder on / off, optionally another framing ("MRC-100",
     /// "SMOG-1", "SMOG-P")
     Smog { on: bool, variant: Option<String> },
+    /// USP decoder (SPUTNIX / Geoscan GMSK telemetry: UmKA-1, CubeSX-HSE, VIZARD ...) on / off
+    Usp { on: bool },
     /// Field test: log, channel IQ and screenshots of a live pass into `<dir>/<name>/`
     FieldStart { dir: String, name: Option<String> },
     FieldStop,
@@ -365,6 +371,8 @@ impl Engine {
             lora_low: AtomicBool::new(false),
             lora_rf: Mutex::new((0.0, 0.0)),
             smog: Mutex::new(None),
+            usp: Mutex::new(None),
+            usp_tx_baud: Mutex::new(0.0),
             sstv_pics: Mutex::new((0, VecDeque::new())),
             quit: AtomicBool::new(false),
             time_shift: Mutex::new((0.0, 0.0)),
@@ -771,6 +779,11 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
             let v = set_smog(i, on, variant.as_deref().and_then(sh_dsp::smog::Variant::parse));
             i.save();
             Ok(json!({ "smog": on, "variant": v.name() }))
+        }
+        Cmd::Usp { on } => {
+            set_usp(i, on);
+            i.save();
+            Ok(json!({ "usp": on }))
         }
         Cmd::Rfi { nb, nb_threshold_db, auto_notch } => {
             {
@@ -1319,6 +1332,7 @@ fn dsp(i: Arc<Inner>, rx: Receiver<sh_sources::Block>) {
             lora_feed(&i, x, b.rate, offset, p.vfo_hz);
             if !d.fm_raw().is_empty() {
                 smog_feed(&i, d.channel_iq(), d.channel_rate(), p.vfo_hz);
+                usp_feed(&i, d.channel_iq(), d.channel_rate(), p.vfo_hz);
             }
             if let Some(f) = lock(&i.field).as_mut() {
                 f.push(d.channel_iq(), d.channel_rate(), p.vfo_hz, now_unix());
@@ -1585,7 +1599,7 @@ fn field_start(i: &Inner, dir: &str, name: Option<String>) -> Result<Value, Stri
         "source_status": lock(&i.source).as_ref().map(|s| s.status()).unwrap_or_default(),
         "rate": c.rate, "decimation": c.decimation, "gain_db": c.gain, "ppm": c.ppm, "bias_tee": c.bias_tee,
         "vfo_hz": c.vfo_hz, "mode": c.mode, "bandwidth_hz": c.bw, "auto_demod": c.auto_demod,
-        "decoders": { "aprs": c.aprs, "fsk": c.fsk9k6, "fsk_baud": c.fsk_baud, "sstv": c.sstv, "lora": c.lora, "lora_params": lora_params(&c).label(), "smog": c.smog, "smog_variant": c.smog_variant },
+        "decoders": { "aprs": c.aprs, "fsk": c.fsk9k6, "fsk_baud": c.fsk_baud, "sstv": c.sstv, "lora": c.lora, "lora_params": lora_params(&c).label(), "smog": c.smog, "smog_variant": c.smog_variant, "usp": c.usp },
         "station": c.station,
         "satellite": sat.as_ref().map(|(n, s)| json!({ "norad": n, "name": s })),
         "transmitter": tx,
@@ -1632,6 +1646,7 @@ fn field_tick(i: &Inner) {
         "fsk": st["fsk9k6"],
         "lora": st["lora"],
         "smog": st["smog"],
+        "usp": st["usp"],
     });
     let mut g = lock(&i.field);
     let Some(f) = g.as_mut() else { return };
@@ -1783,12 +1798,24 @@ fn set_tracking(i: &Inner, on: bool) {
 fn apply_auto_decoder(i: &Inner, t: &sh_sat::Transmitter) {
     let d = match smog_for(t) {
         Some(v) => AutoDecoder::Smog(v),
+        None if usp_for(t) => AutoDecoder::Usp,
         None => auto_decoder(&t.mode, t.baud),
     };
     if !matches!(d, AutoDecoder::Smog(_)) {
         set_smog(i, false, None);
     }
+    if d != AutoDecoder::Usp {
+        set_usp(i, false);
+    }
     match d {
+        AutoDecoder::Usp => {
+            set_fsk(i, false, None);
+            set_lora(i, false, None, None, None, None);
+            lock(&i.cfg).aprs = false;
+            *lock(&i.aprs) = None;
+            *lock(&i.usp_tx_baud) = t.baud;
+            set_usp(i, true);
+        }
         AutoDecoder::Smog(v) => {
             set_fsk(i, false, None);
             set_lora(i, false, None, None, None, None);
@@ -2217,6 +2244,7 @@ fn status(i: &Inner) -> Value {
         "fsk9k6": fsk_status(i, c.fsk9k6),
         "lora": lora_status(i, c.lora, lora_params(&c)),
         "smog": smog_status(i, c.smog),
+        "usp": usp_status(i, c.usp),
         "rfi": rfi,
         "update_prerelease": lock(&i.update_req).1,
         "field": lock(&i.field).as_ref().map(|f| f.status(now_unix())),
@@ -2362,6 +2390,8 @@ enum AutoDecoder {
     Lora,
     /// The BME satellites' RA-coded FSK (HUNITY, MRC-100, SMOG-1, SMOG-P, ATL-1)
     Smog(sh_dsp::smog::Variant),
+    /// USP (SPUTNIX / Geoscan): CCSDS-coded GMSK, all four bit rates at once
+    Usp,
     /// Voice, CW, linear: no data decoder
     None,
     /// A data mode we cannot decode yet (BPSK, LoRa ...)
@@ -2415,6 +2445,96 @@ fn smog_for(t: &sh_sat::Transmitter) -> Option<sh_dsp::smog::Variant> {
     } else {
         None
     }
+}
+
+/// A USP downlink (SPUTNIX "Unified SPUTNIX Protocol": UmKA-1, CubeSX-HSE, VIZARD, Geoscan,
+/// Monitor ...): SatNOGS writes "GMSK USP" in the mode or "(USP FEC)" / "(USP)" in the
+/// description. The satellites switch between 1k2 .. 9k6 (and SatNOGS' rate is often not the
+/// one they use: CubeSX-HSE-3 "4k8" sent 2k4, VIZARD-meteo "2k4" sent 9k6 on 2026-12-25), so
+/// the decoder listens to all four.
+fn usp_for(t: &sh_sat::Transmitter) -> bool {
+    let m = t.mode.to_uppercase();
+    if !(m.contains("FSK") || m.contains("MSK") || m.contains("USP")) {
+        return false;
+    }
+    let has = |s: &str| s.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "USP");
+    has(&m) || has(&t.description.to_uppercase())
+}
+
+/// Bandwidth USP needs in NFM: 9k6 GMSK (+-7 kHz) with room for the dongle's offset
+const USP_BW: f64 = 25_000.0;
+
+/// Switch the USP decoder. In NFM the channel is widened to fit the 9k6 mode.
+fn set_usp(i: &Inner, on: bool) {
+    let widen = {
+        let mut c = lock(&i.cfg);
+        c.usp = on;
+        on && c.mode == "NFM" && c.bw < USP_BW
+    };
+    if widen {
+        lock(&i.cfg).bw = USP_BW;
+        i.bump_params(|p| p.bw = USP_BW);
+    }
+    if !on {
+        *lock(&i.usp) = None;
+    }
+}
+
+/// Run the USP decoder on the channel IQ. Frames join the AX.25 / packet list (modem "usp"):
+/// the AX.25 frame inside as TNC2 (callsigns, printable text, hex).
+fn usp_feed(i: &Inner, iq: &[sh_dsp::Complex32], rate: f64, vfo_hz: f64) {
+    if iq.is_empty() || !lock(&i.cfg).usp {
+        return;
+    }
+    let mut g = lock(&i.usp);
+    if g.as_ref().map(|d| (d.rate() - rate).abs() > 1.0).unwrap_or(true) {
+        *g = Some(sh_dsp::usp::UspDecoder::new(rate));
+    }
+    let Some(d) = g.as_mut() else { return };
+    d.process_iq(iq);
+    if d.frames.is_empty() {
+        return;
+    }
+    let frames: Vec<sh_dsp::usp::UspFrame> = d.frames.drain(..).collect();
+    drop(g);
+    let now = now_unix();
+    let mut q = lock(&i.aprs_frames);
+    for f in &frames {
+        q.0 += 1;
+        let n = q.0;
+        let hex: String = f.payload.iter().map(|b| format!("{b:02x}")).collect();
+        let ax = f.ax25();
+        let info = ax.as_ref().map(|a| sh_dsp::smog::ascii_runs(&a.info)).unwrap_or_default();
+        q.1.push_back(json!({
+            "n": n, "time": now, "freq_hz": vfo_hz, "modem": "usp", "baud": f.baud,
+            "src": ax.as_ref().map(|a| a.src.clone()).unwrap_or_default(),
+            "dst": ax.as_ref().map(|a| a.dst.clone()).unwrap_or_default(),
+            "corrected": f.bit_errors, "rs_corrected": f.rs_errors, "snr_db": f.snr_db, "raw": hex, "info": info,
+            "tnc2": format!("[{} {} B, {} bits / {} RS fixed, SNR {:.1} dB] {}", sh_dsp::usp::label(f.baud), f.payload.len(), f.bit_errors, f.rs_errors, f.snr_db, f.text()),
+        }));
+    }
+    while q.1.len() > 200 {
+        q.1.pop_front();
+    }
+}
+
+fn usp_status(i: &Inner, on: bool) -> Value {
+    let g = lock(&i.usp);
+    let d = g.as_ref();
+    let rate = d.map(|d| d.last_baud).unwrap_or(0.0);
+    // the panel's label: the rate heard last, else the one SatNOGS lists
+    let tx_baud = *lock(&i.usp_tx_baud);
+    let label = if rate > 0.0 {
+        sh_dsp::usp::label(rate)
+    } else if tx_baud > 0.0 {
+        sh_dsp::usp::label(tx_baud)
+    } else {
+        "USP".into()
+    };
+    json!({
+        "on": on, "label": label,
+        "count": d.map(|d| d.count).unwrap_or(0), "bad": d.map(|d| d.bad).unwrap_or(0), "rate": rate,
+    })
 }
 
 /// Bandwidth the RA downlink needs in NFM: the 12.5 kbd mode (deviation 3125 Hz, ~19 kHz
@@ -2827,6 +2947,18 @@ mod tests {
             uuid: "u".into(), description: desc.into(), kind: "Transmitter".into(), mode: mode.into(), service: "Amateur".into(),
             status: "active".into(), down_low: 437.39e6, down_high: 0.0, baud, alive: true, invert: false, norad, good: 0, total: 0,
         }
+    }
+
+    #[test]
+    fn usp_downlinks_get_the_usp_decoder() {
+        // SatNOGS entries of 2026-12-25 (CubeSX-HSE-3, UmKA-1, VIZARD-meteo)
+        assert!(usp_for(&tx(57178, "GMSK USP", 4800.0, "Mode U - GMSK 4k8 (USP FEC) TLM")));
+        assert!(usp_for(&tx(57172, "GMSK USP", 9600.0, "Mode U - GMSK 9k6 (USP) TLM")));
+        assert!(usp_for(&tx(57189, "GMSK", 2400.0, "Mode U - GMSK 2k4 (USP FEC) TLM")));
+        assert!(!usp_for(&tx(57172, "GMSK", 9600.0, "Mode U - GMSK 9k6 AX.25 G3RUH")));
+        assert!(!usp_for(&tx(57172, "CW", 0.0, "Mode U - CW beacon (USP)")));
+        assert!(!usp_for(&tx(1, "GMSK", 9600.0, "Mode U - GMSK 9k6 USPEX")));
+        assert_eq!(sh_dsp::usp::label(4800.0), "USP 4k8");
     }
 
     #[test]

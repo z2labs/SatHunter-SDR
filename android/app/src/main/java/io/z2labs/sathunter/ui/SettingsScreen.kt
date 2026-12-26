@@ -246,6 +246,18 @@ fun SettingsScreen(
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
+                Text("USP (SPUTNIX / Geoscan GMSK)", fontSize = 14.sp)
+                Text(
+                    "Telemetry of ~30 Russian cubesats (UmKA-1, CubeSX-HSE, VIZARD, Monitor ...): Viterbi + Reed-Solomon, AX.25 inside. All four bit rates " +
+                        "(1k2, 2k4, 4k8, 9k6) at once. Auto demod picks it when SatNOGS says USP; NFM is widened to 25 kHz. " +
+                        if (st.usp.on) "${st.usp.count} frames" + (if (st.usp.rate > 0) ", last at ${rateLabel(st.usp.rate)}" else "") else "",
+                    color = Dim, fontSize = 12.sp,
+                )
+            }
+            Switch(checked = st.usp.on, onCheckedChange = { engine.usp(it) })
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
                 Text("Terrestrial APRS mode", fontSize = 14.sp, color = if (st.groundAprs) SatYellow else Color.Unspecified)
                 Text(
                     "For testing: the local APRS network on a fixed frequency, Doppler tracking off, all stations on the map. " +
