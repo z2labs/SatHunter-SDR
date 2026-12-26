@@ -227,6 +227,65 @@ fn query(url: &str) -> std::collections::HashMap<String, String> {
         .unwrap_or_default()
 }
 
+/// Most bytes in one `/file` answer: a request holds up the ones after it, so big files go in parts
+const FILE_PART: u64 = 16 << 20;
+
+/// Folders whose files can be downloaded: the field tests and the app's recordings. Nothing else.
+fn file_roots(dir: &std::path::Path) -> Vec<(&'static str, std::path::PathBuf)> {
+    vec![("fieldtests", dir.join("fieldtests")), ("recordings", "/storage/emulated/0/Download/SatHunter".into())]
+}
+
+/// Files under the roots (up to one folder deep), newest first
+fn files(roots: &[(&'static str, std::path::PathBuf)]) -> Vec<Value> {
+    let mut v = Vec::new();
+    let mut add = |name: String, p: &std::path::Path| {
+        if let Ok(m) = p.metadata().map(|m| (m.len(), m.modified().ok())) {
+            let t = m.1.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0.0, |d| d.as_secs_f64());
+            v.push((t, json!({ "path": name, "size": m.0, "mtime": t })));
+        }
+    };
+    let list = |d: &std::path::Path| std::fs::read_dir(d).map(|r| r.flatten().map(|e| e.path()).collect::<Vec<_>>()).unwrap_or_default();
+    let base = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    for (root, dir) in roots {
+        for p in list(dir) {
+            if p.is_dir() {
+                for f in list(&p).into_iter().filter(|f| f.is_file()) {
+                    add(format!("{root}/{}/{}", base(&p), base(&f)), &f);
+                }
+            } else {
+                add(format!("{root}/{}", base(&p)), &p);
+            }
+        }
+    }
+    v.sort_by(|a, b| b.0.total_cmp(&a.0));
+    v.into_iter().map(|x| x.1).collect()
+}
+
+/// The file a `/files` path names; None for anything outside the roots
+fn file_path(roots: &[(&'static str, std::path::PathBuf)], path: &str) -> Option<std::path::PathBuf> {
+    let (root, rest) = path.split_once('/')?;
+    let base = roots.iter().find(|r| r.0 == root)?.1.canonicalize().ok()?;
+    let p = base.join(rest).canonicalize().ok()?;
+    (p.starts_with(&base) && p.is_file()).then_some(p)
+}
+
+fn file(i: &Inner, rq: tiny_http::Request, path: &str, offset: u64, len: u64) {
+    use std::io::{Read, Seek};
+    let open = || -> Option<(std::fs::File, u64)> {
+        let mut f = std::fs::File::open(file_path(&file_roots(&i.dir), path)?).ok()?;
+        let size = f.metadata().ok()?.len();
+        f.seek(std::io::SeekFrom::Start(offset.min(size))).ok()?;
+        Some((f, size))
+    };
+    let Some((f, size)) = open() else {
+        return reply(rq, 404, &json!({ "ok": false, "error": "no such file (see /files)" }));
+    };
+    let n = len.min(FILE_PART).min(size.saturating_sub(offset));
+    let h = |k: &str, v: String| tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes()).unwrap();
+    let heads = vec![h("Content-Type", "application/octet-stream".into()), h("X-File-Size", size.to_string())];
+    let _ = rq.respond(tiny_http::Response::new(200.into(), heads, f.take(n), Some(n as usize), None));
+}
+
 fn reply(rq: tiny_http::Request, code: u16, v: &Value) {
     let h = tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..]).unwrap();
     let _ = rq.respond(tiny_http::Response::from_string(v.to_string()).with_status_code(code).with_header(h));
@@ -292,6 +351,8 @@ fn handle(i: &Arc<Inner>, mut rq: tiny_http::Request) {
         ("GET", "/aprs") => Ok(super::aprs_since(i, num("since", 0.0).max(0.0) as u64)),
         ("GET", "/plugins") => Ok(super::plugin_out(i, num("since", 0.0).max(0.0) as u64)),
         ("GET", "/sstv") => Ok(super::sstv_status(i, lock(&i.cfg).sstv)),
+        ("GET", "/files") => Ok(json!({ "ok": true, "files": files(&file_roots(&i.dir)) })),
+        ("GET", "/file") => return file(i, rq, q.get("path").map(String::as_str).unwrap_or(""), num("offset", 0.0).max(0.0) as u64, num("len", FILE_PART as f64).max(1.0) as u64),
         ("GET", "/screenshot") => {
             // the app grabs its own window (MainActivity, PixelCopy) and writes a JPEG
             let n = i.screenshot_req.fetch_add(1, Ordering::SeqCst) + 1;
@@ -558,5 +619,27 @@ fn iq(i: &Arc<Inner>, rq: tiny_http::Request, secs: f64) {
             let _ = rq.respond(tiny_http::Response::from_data(b).with_header(h));
         }
         Err(e) => reply(rq, 500, &json!({ "ok": false, "error": e.to_string() })),
+    }
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::*;
+
+    #[test]
+    fn only_field_tests_and_recordings_can_be_downloaded() {
+        let d = std::env::temp_dir().join(format!("sh_files_{}", std::process::id()));
+        std::fs::create_dir_all(d.join("fieldtests/a")).unwrap();
+        std::fs::write(d.join("fieldtests/a/channel_1.wav"), b"IQ").unwrap();
+        std::fs::write(d.join("config.json"), b"secret").unwrap();
+        let roots = vec![("fieldtests", d.join("fieldtests")), ("recordings", d.join("none"))];
+        let f = files(&roots);
+        assert_eq!(f.len(), 1);
+        assert_eq!((f[0]["path"].as_str(), f[0]["size"].as_u64()), (Some("fieldtests/a/channel_1.wav"), Some(2)));
+        assert!(file_path(&roots, "fieldtests/a/channel_1.wav").is_some());
+        for bad in ["fieldtests/../config.json", "fieldtests/a/../../config.json", "/etc/passwd", "fieldtests//etc/passwd", "config.json", "recordings/x", "fieldtests/a", ""] {
+            assert!(file_path(&roots, bad).is_none(), "{bad}");
+        }
+        std::fs::remove_dir_all(&d).ok();
     }
 }
