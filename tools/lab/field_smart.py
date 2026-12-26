@@ -111,7 +111,7 @@ def signal_in(data):
     c = (m.get("retunes") or [{"center_hz": m["center_hz"]}])[-1]["center_hz"]
     T = max(len(z) / fs, 1e-3)
     t = np.arange(len(z), dtype=np.float64) / fs
-    f0, f1 = m["vfo_hz"] - c, m["vfo_hz_at_end"] - c
+    f0, f1 = m["vfo_hz"] - c, m.get("vfo_hz_at_end", m["vfo_hz"]) - c
     if abs(f1 - f0) > 3000:
         f0 = f1
     z = z * np.exp(-2j * np.pi * (f0 * t + (f1 - f0) * t * t / (2 * T))).astype(np.complex64)
