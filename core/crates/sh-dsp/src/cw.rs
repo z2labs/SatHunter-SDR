@@ -11,6 +11,9 @@ const FRAME_N: usize = 2048; // FFT size (~43 ms at 48 kHz, ~23 Hz bins)
 const HOP_S: f64 = 0.005; // envelope resolution
 /// Fastest tone drift the tracker looks for, Hz/s (uncorrected Doppler on 70 cm reaches ~170 Hz/s)
 const MAX_RATE: f64 = 400.0;
+/// A block may hold a tone when its bin stands this far (dB) over the bins around it (noise
+/// alone reaches 7 - 12 dB as the best of ~130 bins x 35 drift lines: a neighbour has to agree)
+const PROM_DB: f64 = 8.0;
 
 #[derive(Debug, Clone, Default)]
 pub struct CwReport {
@@ -110,6 +113,32 @@ fn kmeans2(v: &[f64]) -> (f64, f64) {
     (c1.min(c2), c1.max(c2))
 }
 
+/// The bin whose power stands out most against its neighbourhood (4 - 12 bins away on both
+/// sides), and that ratio
+fn narrowest(acc: &[f64]) -> (usize, f64) {
+    let n = acc.len();
+    let mut c = vec![0.0f64; n + 1];
+    for (k, v) in acc.iter().enumerate() {
+        c[k + 1] = c[k] + v;
+    }
+    let sum = |a: usize, b: usize| c[b.min(n)] - c[a.min(n)];
+    let mut best = (0usize, 0.0f64);
+    for k in 0..n {
+        let (l0, l1) = (k.saturating_sub(12), k.saturating_sub(3));
+        let (r0, r1) = (k + 4, k + 13);
+        let cnt = (l1 - l0) + (r1.min(n) - r0.min(n));
+        if cnt < 4 {
+            continue;
+        }
+        let side = (sum(l0, l1) + sum(r0, r1)) / cnt as f64;
+        let r = acc[k] / side.max(1e-30);
+        if r > best.1 {
+            best = (k, r);
+        }
+    }
+    best
+}
+
 /// Decode `audio` (mono, `fs` Hz); the tone is looked for in `band` (Hz).
 pub fn decode(audio: &[f32], fs: f64, band: (f64, f64)) -> CwReport {
     let hop = (fs * HOP_S).round() as usize;
@@ -182,6 +211,17 @@ fn analyse(frames: &[Vec<f32>], bin_hz: f64, f0: f64, t0: f64) -> CwReport {
     // +-MAX_RATE Hz/s), so a tone that moves several bins within the block (uncorrected Doppler)
     // still adds up in one bin instead of smearing; the best line wins.
     let blk = (0.5 / HOP_S) as usize;
+    // Each bin's level most of the time (30th percentile over the recording): a steady
+    // whistle or carrier (a phone's or receiver's own tone, an unkeyed spur) is mostly taken
+    // out of the tone search, a keyed tone (off about half the time, or drifting through the
+    // bin) is not (ITUPSAT-1 on a phone microphone: a steady 3.4 kHz tone beat the 1.27 kHz
+    // beacon)
+    let steady: Vec<f64> = (0..nb)
+        .map(|k| {
+            let mut v: Vec<f64> = frames.iter().step_by(4).map(|f| f[k] as f64).collect();
+            percentile(&mut v, 0.3)
+        })
+        .collect();
     let rate_step = 0.5 * bin_hz / 0.5; // half a bin of error over a block
     let n_rates = (MAX_RATE / rate_step).ceil() as i64;
     let mut tones: Vec<(usize, f64, f64, f64)> = Vec::new(); // (frame, bin (fractional), prominence dB, slope bins/frame)
@@ -198,19 +238,23 @@ fn analyse(frames: &[Vec<f32>], bin_hz: f64, f0: f64, t0: f64) -> CwReport {
                 // acc[k] collects the bin where a tone at k (at the block centre) is in this frame
                 let (k0, k1) = ((-sh).max(0) as usize, ((nb as i64 - sh).min(nb as i64)).max(0) as usize);
                 for k in k0..k1 {
-                    acc[k] += f[(k as i64 + sh) as usize] as f64;
+                    let j = (k as i64 + sh) as usize;
+                    acc[k] += (f[j] as f64 - steady[j]).max(0.0) + 0.05 * steady[j];
                 }
             }
-            let pk = acc.iter().cloned().fold(0.0, f64::max);
-            if pk > best.0 {
-                best = (pk, acc.clone(), bins_per_frame);
+            // a narrow tone, not the top of a broad noise hump (NFM audio: the FM noise rises
+            // towards the top of the band and moves with the signal level): each bin against
+            // the bins 4 - 12 away on both sides
+            let (_, sc) = narrowest(&acc);
+            if sc > best.0 {
+                best = (sc, acc.clone(), bins_per_frame);
             }
         }
         let (acc, slope) = (best.1, best.2);
-        let (k, pk) = acc.iter().enumerate().fold((0, 0.0), |m, (k, v)| if *v > m.1 { (k, *v) } else { m });
-        let mut sorted = acc.clone();
-        let med = percentile(&mut sorted, 0.5).max(1e-30);
-        let prom = 10.0 * (pk / med).log10();
+        let (k, _) = narrowest(&acc);
+        // prominence: against the bins around it (a noise hump's top is not a tone)
+        let (_, contrast) = narrowest(&acc[k.saturating_sub(13)..(k + 14).min(nb)]);
+        let prom = 10.0 * contrast.max(1e-30).log10();
         // parabolic peak interpolation
         let frac = if k > 0 && k + 1 < nb {
             let (a, b, c) = (acc[k - 1].max(1e-30).ln(), acc[k].max(1e-30).ln(), acc[k + 1].max(1e-30).ln());
@@ -221,18 +265,22 @@ fn analyse(frames: &[Vec<f32>], bin_hz: f64, f0: f64, t0: f64) -> CwReport {
         };
         tones.push(((s + e) / 2, k as f64 + frac, prom, slope));
     }
-    // Keep blocks with a clear tone, reject jumps against the neighbours (median of 3)
-    let good: Vec<(usize, f64, f64)> = tones.iter().filter(|t| t.2 > 8.0).map(|t| (t.0, t.1, t.3)).collect();
-    let mut track: Vec<(usize, f64, f64)> = Vec::new();
-    for j in 0..good.len() {
-        let lo = j.saturating_sub(1);
-        let hi = (j + 1).min(good.len() - 1);
-        let mut w: Vec<f64> = good[lo..=hi].iter().map(|g| g.1).collect();
-        let m = percentile(&mut w, 0.5);
-        if (good[j].1 - m).abs() <= 3.0 {
-            track.push(good[j]);
-        }
+    if std::env::var("CW_DEBUG").is_ok() {
+        eprintln!("tones: {:?}", tones.iter().map(|t| format!("{:.1}s {:.0}Hz {:.1}dB", t0 + t.0 as f64 * HOP_S, f0 + t.1 * bin_hz, t.2)).collect::<Vec<_>>());
     }
+    // Keep blocks with a clear tone that a neighbouring block confirms (its reading within 2
+    // bins of where this block's drift line puts it): a noise peak (7 - 12 dB as the best of
+    // all bins and drift lines) lands somewhere else each block, a tone does not
+    let track: Vec<(usize, f64, f64)> = (0..tones.len())
+        .filter(|&j| {
+            let t = tones[j];
+            t.2 > PROM_DB
+                && [j.wrapping_sub(1), j + 1].iter().any(|&i| {
+                    tones.get(i).is_some_and(|u| u.2 > PROM_DB - 3.0 && (u.1 - (t.1 + t.3 * (u.0 as f64 - t.0 as f64))).abs() <= 2.0)
+                })
+        })
+        .map(|j| (tones[j].0, tones[j].1, tones[j].3))
+        .collect();
     let mut rep = CwReport::default();
     if track.is_empty() {
         return rep;
@@ -338,7 +386,9 @@ fn analyse(frames: &[Vec<f32>], bin_hz: f64, f0: f64, t0: f64) -> CwReport {
         let mut win: Vec<f64> = db[lo..hi].to_vec();
         let floor = percentile(&mut win, 0.25);
         let top = percentile(&mut win, 0.92);
-        if top - floor < 6.0 {
+        // keyed signal: a clear tone reading within 1.5 s, and marks well over the gaps
+        let near_track = track.iter().any(|t| (t.0 as i64 - f as i64).abs() as f64 * HOP_S <= 1.5);
+        if top - floor < 6.0 || !near_track {
             state = false; // nothing keyed here
             continue;
         }
@@ -491,7 +541,7 @@ mod tests {
         let r = decode(&x, fs, (300.0, 3500.0));
         assert_eq!(r.text, "CQ CQ DE ITUPSAT1 ITUPSAT1 K", "{r:?}");
         assert!((r.wpm - 20.0).abs() < 2.0, "{} wpm", r.wpm);
-        assert!((r.drift_hz_s + 4.0).abs() < 1.0, "drift {}", r.drift_hz_s);
+        assert!((r.drift_hz_s + 4.0).abs() < 1.0, "drift {} {:?}", r.drift_hz_s, r.tone);
         assert!((r.tone[0].1 - 2300.0).abs() < 20.0, "{:?}", r.tone[0]);
     }
 
