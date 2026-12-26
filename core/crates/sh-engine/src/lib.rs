@@ -57,6 +57,24 @@ struct DspParams {
     fft_size: usize,
     fps: f64,
     squelch: Option<f32>,
+    /// Interference suppression (see sh_dsp::rfi)
+    nb: bool,
+    nb_threshold_db: f32,
+    auto_notch: bool,
+    notches: Vec<f64>,
+}
+
+/// What the interference suppression is doing (for the status)
+#[derive(Debug, Default, Clone)]
+struct RfiOut {
+    /// share of the samples blanked over the last second, %
+    blanked_pct: f64,
+    blanked: u64,
+    impulses: u64,
+    /// active notches: (absolute Hz, manual, dB over the floor)
+    notches: Vec<(f64, bool, f32)>,
+    /// stationary carriers seen near the channel (notched or protected)
+    carriers: Vec<(f64, f32)>,
 }
 
 #[derive(Debug, Default)]
@@ -67,6 +85,7 @@ struct DspOut {
     rate: f64,
     /// the source sends separate snapshots (ESP32 bursts): spectrum only, no audio
     gapped: bool,
+    rfi: RfiOut,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -287,6 +306,15 @@ enum Cmd {
     FieldScreen,
     /// A picture as base64 RGB: the one being received (`current`) or the last finished one
     SstvImage { current: Option<bool> },
+    /// Interference suppression: noise blanker on / off and its threshold (dB over the average
+    /// power), automatic notches on stationary carriers on / off (remembered)
+    Rfi { nb: Option<bool>, nb_threshold_db: Option<f32>, auto_notch: Option<bool> },
+    /// A manual notch at this absolute frequency (Hz)
+    NotchAdd { hz: f64 },
+    /// Remove the manual notch nearest to `hz` (within 2 kHz)
+    NotchRemove { hz: f64 },
+    /// Remove all manual notches
+    NotchClear,
     /// Ask the app to look for a newer release on GitHub and offer it (the app shows the
     /// system install dialog; Android does not allow a silent install)
     Update { prerelease: Option<bool> },
@@ -310,6 +338,10 @@ impl Engine {
                 fft_size: cfg.fft_size,
                 fps: cfg.fps,
                 squelch: cfg.squelch,
+                nb: cfg.nb,
+                nb_threshold_db: cfg.nb_threshold_db,
+                auto_notch: cfg.auto_notch,
+                notches: cfg.notches.clone(),
             }),
             out: Mutex::new(DspOut::default()),
             rows: Mutex::new(VecDeque::new()),
@@ -740,6 +772,51 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
             i.save();
             Ok(json!({ "smog": on, "variant": v.name() }))
         }
+        Cmd::Rfi { nb, nb_threshold_db, auto_notch } => {
+            {
+                let mut c = lock(&i.cfg);
+                if let Some(v) = nb {
+                    c.nb = v;
+                }
+                if let Some(v) = nb_threshold_db {
+                    c.nb_threshold_db = v.clamp(6.0, 30.0);
+                }
+                if let Some(v) = auto_notch {
+                    c.auto_notch = v;
+                }
+            }
+            push_rfi(i);
+            Ok(rfi_status(i))
+        }
+        Cmd::NotchAdd { hz } => {
+            {
+                let mut c = lock(&i.cfg);
+                if !c.notches.iter().any(|n| (n - hz).abs() < 100.0) {
+                    c.notches.push(hz);
+                    // a handful at most: each one costs a filter on the full-rate stream
+                    while c.notches.len() > 8 {
+                        c.notches.remove(0);
+                    }
+                }
+            }
+            push_rfi(i);
+            Ok(rfi_status(i))
+        }
+        Cmd::NotchRemove { hz } => {
+            {
+                let mut c = lock(&i.cfg);
+                if let Some(k) = c.notches.iter().enumerate().filter(|(_, n)| (*n - hz).abs() < 2_000.0).min_by(|a, b| (a.1 - hz).abs().partial_cmp(&(b.1 - hz).abs()).unwrap()).map(|(k, _)| k) {
+                    c.notches.remove(k);
+                }
+            }
+            push_rfi(i);
+            Ok(rfi_status(i))
+        }
+        Cmd::NotchClear => {
+            lock(&i.cfg).notches.clear();
+            push_rfi(i);
+            Ok(rfi_status(i))
+        }
         Cmd::SstvImage { current } => sstv_image(i, current.unwrap_or(false)).map(|(img, n)| {
             json!({ "n": n, "mode": img.mode.name(), "width": img.width, "height": img.height, "rows": img.rows, "rgb": base64(&img.rgb) })
         }).ok_or_else(|| "no picture yet".to_string()),
@@ -1083,6 +1160,11 @@ fn dsp(i: Arc<Inner>, rx: Receiver<sh_sources::Block>) {
     let mut spec: Option<(Spectrum, f64, usize)> = None;
     let mut demod: Option<(Demodulator, f64, Mode, f64)> = None;
     let mut audio = Vec::with_capacity(4096);
+    // interference suppression: blanker, notcher, the rate they were made for; the cleaned block
+    let mut rfi: Option<(sh_dsp::rfi::NoiseBlanker, sh_dsp::rfi::CarrierNotcher, f64)> = None;
+    let mut manual: Vec<f64> = Vec::new();
+    let mut clean: Vec<sh_dsp::Complex32> = Vec::new();
+    let mut rfi_mark = (Instant::now(), 0u64, 0u64);
     while i.running.load(Ordering::SeqCst) {
         let b = match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(b) => b,
@@ -1165,13 +1247,68 @@ fn dsp(i: Arc<Inner>, rx: Receiver<sh_sources::Block>) {
                 }
             }
         }
+        // Interference suppression on the wideband IQ: after the recorder (recordings stay raw)
+        // and the spectrum, before the channel filter and the decoders
+        let use_rfi = p.nb || p.auto_notch || !p.notches.is_empty();
+        if !use_rfi {
+            rfi = None;
+        }
+        let x: &[sh_dsp::Complex32] = if use_rfi {
+            use sh_dsp::rfi::{BlankerConfig, CarrierNotcher, NoiseBlanker, NotchConfig};
+            if !matches!(&rfi, Some((_, _, r)) if *r == b.rate) {
+                let nb = NoiseBlanker::new(b.rate, BlankerConfig { threshold_db: p.nb_threshold_db, ..Default::default() });
+                rfi = Some((nb, CarrierNotcher::new(b.rate, NotchConfig::default()), b.rate));
+                manual.clear();
+                rfi_mark = (Instant::now(), 0, 0);
+            }
+            let (nb, nt, _) = rfi.as_mut().unwrap();
+            nb.set_threshold_db(p.nb_threshold_db);
+            nt.cfg.auto = p.auto_notch;
+            if manual != p.notches {
+                nt.set_manual(&p.notches);
+                manual = p.notches.clone();
+            }
+            clean.clear();
+            clean.extend_from_slice(&b.samples);
+            if p.nb {
+                nb.process(&mut clean);
+            }
+            let lora_bw = {
+                let c = lock(&i.cfg);
+                c.lora.then_some(c.lora_bw)
+            };
+            let zones = notch_zones(p.vfo_hz + glide, p.bw, lora_bw, p.vfo_rate);
+            nt.process(&mut clean, b.center_hz, zones);
+            let dt = rfi_mark.0.elapsed().as_secs_f64();
+            if dt >= 0.5 {
+                let (db, dn) = (nb.blanked - rfi_mark.1, nb.total - rfi_mark.2);
+                let r = RfiOut {
+                    blanked_pct: if p.nb && dn > 0 { db as f64 / dn as f64 * 100.0 } else { 0.0 },
+                    blanked: nb.blanked,
+                    impulses: nb.events,
+                    notches: nt.notches().iter().map(|n| (n.hz, n.manual, n.db)).collect(),
+                    carriers: nt
+                        .carriers()
+                        .iter()
+                        .filter(|c| nt.stationary(c) && c.hz > zones.region.0 && c.hz < zones.region.1)
+                        .map(|c| (c.hz, c.db))
+                        .collect(),
+                };
+                rfi_mark = (Instant::now(), nb.blanked, nb.total);
+                lock(&i.out).rfi = r;
+            }
+            &clean
+        } else {
+            lock(&i.out).rfi = RfiOut::default();
+            &b.samples
+        };
         if let Some((d, _, _, _)) = demod.as_mut() {
             if (d.offset() - offset).abs() > 0.5 {
                 d.set_offset(offset);
             }
             d.squelch_db = p.squelch;
             audio.clear();
-            d.process(&b.samples, &mut audio);
+            d.process(x, &mut audio);
             if i.lab_on.load(Ordering::Relaxed) {
                 lab::feed(&i, b.center_hz, b.rate, &[], &audio);
                 lab::feed_fm(&i, d.fm_raw(), d.channel_rate());
@@ -1179,7 +1316,7 @@ fn dsp(i: Arc<Inner>, rx: Receiver<sh_sources::Block>) {
             aprs_feed(&i, &audio, p.vfo_hz);
             sstv_feed(&i, &audio);
             fsk_feed(&i, d.fm_raw(), d.channel_rate(), p.vfo_hz);
-            lora_feed(&i, &b.samples, b.rate, offset, p.vfo_hz);
+            lora_feed(&i, x, b.rate, offset, p.vfo_hz);
             if !d.fm_raw().is_empty() {
                 smog_feed(&i, d.channel_iq(), d.channel_rate(), p.vfo_hz);
             }
@@ -1988,7 +2125,50 @@ fn control(i: Arc<Inner>) {
 // ---------------------------------------------------------------------------------------------
 // Reports for the UI
 
+/// Settings -> DSP thread, and remember them
+fn push_rfi(i: &Inner) {
+    let c = lock(&i.cfg).clone();
+    i.bump_params(|p| {
+        p.nb = c.nb;
+        p.nb_threshold_db = c.nb_threshold_db;
+        p.auto_notch = c.auto_notch;
+        p.notches = c.notches.clone();
+    });
+    i.save();
+}
+
+fn rfi_status(i: &Inner) -> Value {
+    let c = lock(&i.cfg).clone();
+    let r = lock(&i.out).rfi.clone();
+    json!({
+        "nb": c.nb,
+        "nb_threshold_db": c.nb_threshold_db,
+        "blanked_pct": r.blanked_pct,
+        "blanked": r.blanked,
+        "impulses": r.impulses,
+        "auto_notch": c.auto_notch,
+        "manual": c.notches,
+        "notches": r.notches.iter().map(|(hz, m, db)| json!({ "hz": hz, "manual": m, "db": db })).collect::<Vec<_>>(),
+        "carriers": r.carriers.iter().map(|(hz, db)| json!({ "hz": hz, "db": db })).collect::<Vec<_>>(),
+    })
+}
+
+/// Where the notcher may act: the channel and a margin around it (the LoRa channel too when
+/// that decoder runs). Never automatically on the satellite's signal: the VFO (Doppler-corrected
+/// prediction while tracking) ± its signal, taken as 40 % of the channel bandwidth (at least
+/// 2.5 kHz, the LoRa bandwidth when LoRa is on).
+fn notch_zones(vfo: f64, bw: f64, lora_bw: Option<f64>, rate: f64) -> sh_dsp::rfi::NotchZones {
+    let mut half = (0.4 * bw).max(2_500.0);
+    let mut reach = bw / 2.0 + (bw / 4.0).max(5_000.0);
+    if let Some(l) = lora_bw {
+        half = half.max(l / 2.0);
+        reach = reach.max(l / 2.0 + 5_000.0);
+    }
+    sh_dsp::rfi::NotchZones { region: (vfo - reach, vfo + reach), protect: (vfo - half, vfo + half), doppler_rate: rate }
+}
+
 fn status(i: &Inner) -> Value {
+    let rfi = rfi_status(i);
     let c = lock(&i.cfg).clone();
     let o = lock(&i.out);
     let dropped = lock(&i.dropped).as_ref().map(|d| d.load(Ordering::Relaxed)).unwrap_or(0);
@@ -2037,6 +2217,7 @@ fn status(i: &Inner) -> Value {
         "fsk9k6": fsk_status(i, c.fsk9k6),
         "lora": lora_status(i, c.lora, lora_params(&c)),
         "smog": smog_status(i, c.smog),
+        "rfi": rfi,
         "update_prerelease": lock(&i.update_req).1,
         "field": lock(&i.field).as_ref().map(|f| f.status(now_unix())),
         "recording": lock(&i.recorder).as_ref().map(|r| json!({ "name": r.name, "secs": r.seconds(), "bytes": r.bytes(), "dropped": r.dropped })),
@@ -2806,6 +2987,50 @@ mod tests {
         assert_eq!(cmd(&e, r#"{"cmd":"status"}"#)["lora"]["rate_ok"], false);
         assert_eq!(cmd(&e, r#"{"cmd":"lora","on":false}"#)["ok"], true);
         assert_eq!(cmd(&e, r#"{"cmd":"status"}"#)["lora"]["on"], false);
+    }
+
+    #[test]
+    fn interference_settings_status_and_manual_notch() {
+        let d = tmpdir("rfi");
+        write_iss(&d);
+        Config { update_days: 0.0, rate: 1_024_000.0, fft_size: 2048, ..Config::default() }.save(&d.join("config.json"));
+        let e = Engine::new(&d);
+        // defaults: blanker on at 12 dB, automatic notches on
+        let st = cmd(&e, r#"{"cmd":"status"}"#);
+        assert_eq!(st["rfi"]["nb"], true);
+        assert_eq!(st["rfi"]["nb_threshold_db"], 12.0);
+        assert_eq!(st["rfi"]["auto_notch"], true);
+        assert_eq!(cmd(&e, r#"{"cmd":"start"}"#)["ok"], true);
+        let r = cmd(&e, r#"{"cmd":"rfi","nb_threshold_db":15}"#);
+        assert_eq!(r["ok"], true, "{r}");
+        let vfo = cmd(&e, r#"{"cmd":"status"}"#)["vfo_hz"].as_f64().unwrap();
+        let add = format!(r#"{{"cmd":"notch_add","hz":{}}}"#, vfo + 20_000.0);
+        assert_eq!(cmd(&e, &add)["ok"], true);
+        // the DSP thread picks it up and reports it, the audio keeps coming through the cleaners
+        let mut a = vec![0.0f32; 48_000];
+        let mut got = 0;
+        let mut seen = false;
+        for _ in 0..40 {
+            got += e.audio(&mut a);
+            let st = cmd(&e, r#"{"cmd":"status"}"#);
+            if let Some(n) = st["rfi"]["notches"].as_array() {
+                seen |= n.iter().any(|n| n["manual"] == true && (n["hz"].as_f64().unwrap() - vfo - 20_000.0).abs() < 1.0);
+            }
+            if seen && got > 10_000 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(seen, "{}", cmd(&e, r#"{"cmd":"status"}"#)["rfi"]);
+        assert!(got > 10_000, "audio {got}");
+        // remembered
+        let c = Config::load(&d.join("config.json"));
+        assert_eq!((c.nb, c.nb_threshold_db, c.notches.len()), (true, 15.0, 1));
+        assert_eq!(cmd(&e, &format!(r#"{{"cmd":"notch_remove","hz":{}}}"#, vfo + 20_500.0))["manual"].as_array().unwrap().len(), 0);
+        cmd(&e, r#"{"cmd":"rfi","nb":false,"auto_notch":false}"#);
+        let st = cmd(&e, r#"{"cmd":"status"}"#);
+        assert_eq!((st["rfi"]["nb"].clone(), st["rfi"]["auto_notch"].clone()), (json!(false), json!(false)));
+        cmd(&e, r#"{"cmd":"stop"}"#);
     }
 
     #[test]

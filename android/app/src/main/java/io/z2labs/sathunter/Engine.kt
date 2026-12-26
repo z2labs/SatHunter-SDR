@@ -77,6 +77,13 @@ data class SmogState(val on: Boolean = false, val variant: String = "MRC-100", v
     val label: String get() = if (rate <= 0) name else "$name " + rateLabel(rate)
 }
 
+/** Interference suppression: noise blanker, notches on stationary (terrestrial) carriers */
+data class Notch(val hz: Double, val manual: Boolean, val db: Double)
+data class RfiState(
+    val nb: Boolean = true, val nbThresholdDb: Double = 12.0, val blankedPct: Double = 0.0, val impulses: Long = 0,
+    val autoNotch: Boolean = true, val manual: List<Double> = emptyList(), val notches: List<Notch> = emptyList(), val carriers: Int = 0,
+)
+
 /** 1250 -> "1k25", 2500 -> "2k5", 5000 -> "5k", 12500 -> "12k5" */
 fun rateLabel(baud: Double): String {
     val k = java.math.BigDecimal(baud / 1000).stripTrailingZeros().toPlainString()
@@ -164,6 +171,7 @@ data class Status(
     val fsk: FskState = FskState(),
     val lora: LoraState = LoraState(),
     val smog: SmogState = SmogState(),
+    val rfi: RfiState = RfiState(),
     val groundAprsHz: Double = 144.8e6,
     val sstv: SstvState = SstvState(),
     /** null when the lab link is off */
@@ -417,6 +425,14 @@ class Engine(dataDir: String) {
         if (bw != null) put("bw", bw)
     })
     fun smog(on: Boolean, variant: String? = null) = async("smog", JSONObject().put("on", on).apply { if (variant != null) put("variant", variant) })
+    fun rfi(nb: Boolean? = null, nbThresholdDb: Double? = null, autoNotch: Boolean? = null) = async("rfi", JSONObject().apply {
+        if (nb != null) put("nb", nb)
+        if (nbThresholdDb != null) put("nb_threshold_db", nbThresholdDb)
+        if (autoNotch != null) put("auto_notch", autoNotch)
+    })
+    fun notchAdd(hz: Double) = async("notch_add", JSONObject().put("hz", hz))
+    fun notchRemove(hz: Double) = async("notch_remove", JSONObject().put("hz", hz))
+    fun notchClear() = async("notch_clear")
     fun groundAprs(on: Boolean, hz: Double? = null) = async("ground_aprs", JSONObject().put("on", on).apply { if (hz != null) put("hz", hz) })
 
     /** The SSTV picture being received (or the last one), refreshed by the poller while SSTV is on. */
@@ -547,6 +563,17 @@ class Engine(dataDir: String) {
             smog = j.optJSONObject("smog")?.let {
                 SmogState(it.optBoolean("on"), it.optString("variant", "MRC-100"), it.optLong("count"), it.optLong("bad"), it.optDouble("rate", 0.0), it.optLong("signals"))
             } ?: SmogState(),
+            rfi = j.optJSONObject("rfi")?.let { r ->
+                RfiState(
+                    nb = r.optBoolean("nb", true), nbThresholdDb = r.optDouble("nb_threshold_db", 12.0), blankedPct = r.optDouble("blanked_pct", 0.0),
+                    impulses = r.optLong("impulses"), autoNotch = r.optBoolean("auto_notch", true),
+                    manual = r.optJSONArray("manual")?.let { a -> (0 until a.length()).map { a.optDouble(it) } } ?: emptyList(),
+                    notches = r.optJSONArray("notches")?.let { a ->
+                        (0 until a.length()).mapNotNull { k -> a.optJSONObject(k)?.let { n -> Notch(n.optDouble("hz"), n.optBoolean("manual"), n.optDouble("db")) } }
+                    } ?: emptyList(),
+                    carriers = r.optJSONArray("carriers")?.length() ?: 0,
+                )
+            } ?: RfiState(),
             groundAprsHz = j.optJSONObject("ground_aprs")?.optDouble("hz", 144.8e6) ?: 144.8e6,
             pins = j.optJSONObject("plugins")?.optJSONArray("pins")?.let { a ->
                 (0 until a.length()).mapNotNull { k ->

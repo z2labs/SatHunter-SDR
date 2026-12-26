@@ -119,6 +119,8 @@ fun ReceiverScreen(
     onField: () -> Unit = {},
     onCompass: () -> Unit,
     onDecoderOff: (String) -> Unit = {},
+    /** A long press on the spectrum: a manual notch there (or remove the one next to it) */
+    onNotch: (Double) -> Unit = {},
 ) {
     var viewLo by remember { mutableFloatStateOf(0f) }
     var viewHi by remember { mutableFloatStateOf(1f) }
@@ -199,10 +201,16 @@ fun ReceiverScreen(
                     .pointerInput(Unit) {
                         detectTapGestures(
                             onLongPress = { p ->
-                                // Long press on the spectrum: level readout only, no tuning
                                 val u = viewLo + p.x / size.width * (viewHi - viewLo)
-                                probeHz = shownCenterNow + (u - 0.5) * stNow.specRate
-                                probeAt = System.currentTimeMillis()
+                                val f = shownCenterNow + (u - 0.5) * stNow.specRate
+                                if (p.y < size.height * split) {
+                                    // Long press on the spectrum: level readout only, no tuning
+                                    probeHz = f
+                                    probeAt = System.currentTimeMillis()
+                                } else {
+                                    // Long press on the waterfall: add (or remove) a notch there
+                                    onNotch(f)
+                                }
                             },
                         ) { p ->
                             val s = stNow
@@ -684,6 +692,7 @@ private fun TopBar(
                 st.field?.let { FieldLine(it) } ?: st.recording?.let { RecLine(it) } ?: run {
                     if (src.isNotEmpty()) Text(src, color = Dim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                RfiLine(st)
             }
             Volume(muted, onMute, volume, onVolume, Modifier.width(110.dp))
             FieldButton(st, onField)
@@ -694,6 +703,17 @@ private fun TopBar(
         // The selected satellite's pass: where now is between AOS and LOS
         PassClock(detail, Modifier.padding(start = 4.dp, bottom = 2.dp))
     }
+}
+
+/** Interference suppression at work: the notches (terrestrial carriers) and the blanked share. */
+@Composable
+private fun RfiLine(st: Status) {
+    val r = st.rfi
+    if (!st.running || (r.notches.isEmpty() && r.blankedPct < 0.01)) return
+    val parts = mutableListOf<String>()
+    if (r.notches.isNotEmpty()) parts += "⊘ " + r.notches.joinToString(", ") { "%.3f".format(it.hz / 1e6) + if (it.manual) " (manual)" else "" } + " MHz"
+    if (r.blankedPct >= 0.01) parts += "NB %.2f %%".format(r.blankedPct)
+    Text(parts.joinToString(" · "), color = SatYellow, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 /** Speaker button (mute) and a volume slider. */
