@@ -56,7 +56,10 @@ data class Rec(val name: String, val secs: Double, val bytes: Long, val dropped:
 data class FieldRun(val name: String, val secs: Double, val iqBytes: Long, val frames: Long, val maxEl: Double)
 
 /** One decoded APRS / AX.25 frame */
-data class AprsFrame(val n: Long, val time: Double, val tnc2: String, val src: String, val info: String, val lat: Double?, val lon: Double?)
+data class AprsFrame(val n: Long, val time: Double, val tnc2: String, val src: String, val info: String, val lat: Double?, val lon: Double?,
+    /** NORAD number of the satellite selected when the frame came (0 = none) */
+    val sat: Long = 0,
+)
 /** SSTV decoder: on, the picture being received, how many finished */
 /** 9600 bd G3RUH FSK decoder (its frames are in the AX.25 list with the APRS ones) */
 data class FskState(val on: Boolean = false, val count: Long = 0, val badCrc: Long = 0, val baud: Double = 9600.0) {
@@ -116,7 +119,10 @@ data class SstvState(val on: Boolean = false, val mode: String? = null, val rows
 /** A station on the map (from a decoder plugin or a decoded APRS position) */
 data class Pin(val lat: Double, val lon: Double, val label: String, val time: Double)
 
-data class AprsState(val on: Boolean = false, val count: Long = 0, val badCrc: Long = 0, val frames: List<AprsFrame> = emptyList())
+data class AprsState(val on: Boolean = false, val count: Long = 0, val badCrc: Long = 0, val frames: List<AprsFrame> = emptyList(),
+    /** Frames of the satellite selected now (among the last 200) */
+    val countSat: Long = 0,
+)
 
 data class EspState(
     val chip: String = "",
@@ -552,13 +558,14 @@ class Engine(dataDir: String) {
             } ?: EspState(),
             aprs = j.optJSONObject("aprs")?.let { a ->
                 AprsState(
-                    on = a.optBoolean("on"), count = a.optLong("count"), badCrc = a.optLong("bad_crc"),
+                    on = a.optBoolean("on"), count = a.optLong("count"), badCrc = a.optLong("bad_crc"), countSat = a.optLong("count_sat"),
                     frames = a.optJSONArray("frames")?.let { fa ->
                         (0 until fa.length()).mapNotNull { k ->
                             fa.optJSONObject(k)?.let { f ->
                                 AprsFrame(
                                     f.optLong("n"), f.optDouble("time"), f.optString("tnc2"), f.optString("src"), f.optString("info"),
                                     if (f.isNull("lat")) null else f.optDouble("lat"), if (f.isNull("lon")) null else f.optDouble("lon"),
+                                    sat = f.optLong("sat", 0),
                                 )
                             }
                         }
