@@ -23,6 +23,8 @@ T_END = time.mktime(time.strptime(end, "%Y-%m-%dT%H:%M"))
 CLIP, MAX_GB = 20, 60.0
 CENTRES = (435.85e6, 437.45e6)
 PIN_SATS = {57188}  # Hors 1: its telemetry is being worked out
+# decoder to switch on after selecting (Hors 1 is listed at 9k6 first, but was heard at 38k4)
+DECODER = {57188: {"cmd": "geoscan", "on": True, "baud": 38400}}
 FAMILY = ("GEOSCAN", "INNOSAT", "HORS", "YARILO", "ALFEROV", "HORIZON", "COLIBRI", "STRATOSAT", "TUSUR", "VIZARD", "HADES")
 if os.name == "nt":
     import ctypes
@@ -159,6 +161,9 @@ def listen(m, until, pinned, why):
     if m.get("tx"):
         sel["tx"] = m["tx"]
     cmd(**sel)
+    if m["norad"] in DECODER:
+        time.sleep(1.5)
+        cmd(**DECODER[m["norad"]])
     time.sleep(2.5)  # the source restarts after the sweep
     seen = json.loads(get("/aprs?since=0")).get("count", 0)
     log("%s selected (%s), el %.0f, until %s" % (m["name"], why, m.get("el", 0), time.strftime("%H:%M:%S", time.localtime(until))))
