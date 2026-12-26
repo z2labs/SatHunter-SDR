@@ -10,5 +10,8 @@
   {"name": "ASRTU-1 in AIST-2T-2 file", "file": "baseband_435200877Hz_20-37-00_25-12-2026.wav", "kind": "bpsk", "offset": 200797, "args": [9600, "asrtu"], "min_frames": 3, "why": "ASRTU-1 was not the tracked satellite here: its Doppler is ~2 kHz off the file centre offset used for the other ASRTU files"},
   {"name": "Foresail-1p AX100 at VFO", "file": "baseband_437007718Hz_20-19-24_25-12-2026.wav", "kind": "fsk", "offset": 114556, "args": [9600, "ax100"], "min_frames": 0},
   {"name": "Hors 1 (channel cut, 100 kS/s)", "file": "hors1_435309631Hz_20-08-52_100k.wav", "kind": "usp", "offset": 0, "min_frames": 0},
-  {"name": "CUBEBUG-2 AFSK 1k2", "file": "baseband_437246965Hz_11-44-52_01-11-2026_dec2.wav", "kind": "aprs", "offset": 204436, "rate": 128000, "min_frames": 1}
+  {"name": "Foresail-1p AX100 burst receiver at VFO", "file": "baseband_437007718Hz_20-19-24_25-12-2026.wav", "kind": "burst", "offset": 114556, "args": ["ax100"], "min_frames": 4, "why": "the app's path (FskIqDecoder through channel_bw): bursts ~3.3 kHz below the VFO"},
+  {"name": "Hors 1 38k4 burst receiver", "file": "hors1_435309631Hz_20-08-52_100k.wav", "kind": "burst", "offset": 0, "args": ["hors"], "min_frames": 75},
+  {"name": "KKS-1 CW (chars in order)", "file": "baseband_437337442Hz_11-27-41_01-11-2026.wav", "kind": "cw", "offset": 50955, "text": "U99492000005025000 000 3499 492 0000E O50250", "min_frames": 44, "why": "reference = the decode of 2026-12-26 (cw::decode_iq); the beacon's telemetry digits are not published"},
+ {"name": "CUBEBUG-2 AFSK 1k2", "file": "baseband_437246965Hz_11-44-52_01-11-2026_dec2.wav", "kind": "aprs", "offset": 204436, "rate": 128000, "min_frames": 1}
  ]}
