@@ -2593,6 +2593,10 @@ fn auto_decoder(mode: &str, baud: f64) -> AutoDecoder {
     if m.contains("LORA") {
         return AutoDecoder::Lora;
     }
+    // "MSK AX.100 Mode 5", "FSK AX.100 Mode 5" (InnoCube, SNIPE, InnoSat-2 ...): ASM + Golay, no AX.25
+    if (m.contains("AX.100") || m.contains("AX100")) && m.contains("MODE 5") {
+        return AutoDecoder::Ax100(if baud > 0.0 { baud } else { 9600.0 });
+    }
     if m.contains("FSK") || m.contains("MSK") {
         // SatNOGS: FSK, GFSK, GMSK, "FSK AX.25 G3RUH", "GFSK/BPSK" ...; no bit rate = 9k6
         return AutoDecoder::Fsk(if baud > 0.0 { baud } else { 9600.0 });
@@ -3613,6 +3617,8 @@ mod tests {
 
     #[test]
     fn bpsk_and_ax100_satellites_get_their_framing() {
+        assert_eq!(auto_decoder("MSK AX.100 Mode 5", 9600.0), AutoDecoder::Ax100(9600.0));
+        assert_eq!(auto_decoder("FSK AX.100 Mode 5", 4800.0), AutoDecoder::Ax100(4800.0));
         use sh_dsp::bpsk::BpskFraming;
         // SatNOGS DB entries of the 2026-12-25 recordings; framings from gr-satellites' satyaml
         match special_decoder(&tx(100892, "BPSK", 0.0, "Mode U - Transmitter")) {
