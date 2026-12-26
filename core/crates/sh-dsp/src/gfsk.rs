@@ -323,6 +323,34 @@ pub fn decode_ax100(x: &[Complex32], fs: f64, baud: f64, hint: f64, max_hz: f64)
     out
 }
 
+/// AX.25 frames (G3RUH scrambler, NRZI, HDLC) in a piece of channel IQ centred on `hint` to
+/// within a few percent of the bit rate, for the frames the discriminator loses. The check is the
+/// frame's CRC-16; each frame comes once. (With 36 tries per piece a noise frame passes the CRC now
+/// and then: the caller should want a known header or a second check.)
+/// `h`: modulation index.
+pub fn decode_g3ruh(x: &[Complex32], fs: f64, baud: f64, hint: f64, h: f64) -> Vec<crate::fsk9600::RawFrame> {
+    let mut out: Vec<crate::fsk9600::RawFrame> = Vec::new();
+    if x.len() < (150.0 * fs / baud) as usize || fs < 2.0 * baud {
+        return out;
+    }
+    let t = Templates::new(h, 0.5);
+    let y = resample(x, fs, baud, hint, 0.73 * baud);
+    for df in DF {
+        for ph in (0..N.min(y.len())).step_by(2) {
+            let (bits, _) = viterbi(&y[ph..], &t, 0.9, (2.0 * PI * df) as f32);
+            let mut d = crate::fsk9600::G3ruhDecoder::with_rate(fs.max(2.0 * baud), baud);
+            bits.iter().for_each(|&b| d.push_line_bit(b));
+            for fr in d.frames.drain(..) {
+                if !out.iter().any(|o| o.data == fr.data) {
+                    out.push(fr);
+                }
+            }
+        }
+    }
+    out
+}
+const DF: [f64; 9] = [0.0, -0.005, 0.005, -0.01, 0.01, -0.015, 0.015, -0.02, 0.02];
+
 /// Look for sync words and frames in detected bits; true if a sync word was there
 fn deframe(bits: &[u8], rel: &[f32], pk: &Packet, syn: &[Vec<u16>], cand: &mut Vec<(usize, Vec<u8>, usize, usize)>) -> bool {
     let mut reg = 0u32;
