@@ -169,6 +169,12 @@ impl GeoscanDeframer {
     }
 }
 
+/// Geoscan packets in a burst of channel IQ, with the sequence detector (`gfsk`)
+pub fn detect_9k6(x: &[crate::Complex32], fs: f64, baud: f64, hint: f64, max_hz: f64) -> Vec<crate::gfsk::Found> {
+    let white = pn9_sequence(GEOSCAN_SIZES[1]);
+    crate::gfsk::decode(x, fs, baud, hint, max_hz, &crate::gfsk::Packet { sync: GEOSCAN_SYNC, sizes: &GEOSCAN_SIZES, white: &white, crc: crc16_cc11xx })
+}
+
 struct Branch {
     vit: Viterbi,
     sync: SyncCollector,

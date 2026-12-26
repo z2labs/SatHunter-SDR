@@ -219,3 +219,11 @@ recordings before a release (Zoltan's rule, 2026-12-26):
 The cases and their baselines (frames per recording) are in `tools/lab/iq_regression.json`:
 HUNITY, CubeSX-HSE-3, UmKA-1, VIZARD-meteo, CRIMSON-1, ASRTU-1, CUBEBUG-2, plus Foresail-1p and
 Hors 1 at 0 until their decoders improve. Add every new real recording that decodes as a case.
+
+## Unattended reception: `tools/lab/field_smart.py`
+
+`python tools/lab/field_smart.py PHONE_IP PIN 2026-12-27T08:00 OUTDIR` leaves the phone receiving on its own. It sweeps
+434.8 - 438.5 MHz, compares the spectrum with the Doppler-corrected frequency of every satellite overhead,
+goes to one that is transmitting (or, if none is heard, waits on the most promising one for a minute), and
+keeps the IQ clips that hold a signal. `tools/lab/pass_archive.py` then makes the publishable files.
+Stop it with a file `OUTDIR/STOP`.

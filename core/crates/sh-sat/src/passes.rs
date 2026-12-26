@@ -67,7 +67,8 @@ pub fn next_pass(o: &Orbit, st: &Station, now: f64, hours: f64, min_el: f64) -> 
             aos = a;
         }
         // Walk the pass: maximum and LOS
-        let mut tm = aos.max(now);
+        // (from AOS also when the pass is already running: its maximum may be behind us)
+        let mut tm = aos;
         let mut em = el(o, st, tm);
         let mut tt = tm;
         let mut los = None;

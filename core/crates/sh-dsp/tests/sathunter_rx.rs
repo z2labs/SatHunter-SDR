@@ -105,3 +105,61 @@ fn hors1_38k4_frames() {
     }
     assert!((-10_000.0..-7_000.0).contains(&d.offset_hz()), "{}", d.offset_hz());
 }
+
+fn geoscan_frames(x: &[Complex32], fs: f64) -> Vec<Vec<u8>> {
+    // through the app's channel; the clip's own noise first, for the burst gate's floor
+    let mut ch = sh_dsp::channel::Channel::new(fs, 0.0, FskIqDecoder::channel_bw(9600.0), 48_000.0);
+    let mut d = FskIqDecoder::build(ch.rate(), 9600.0, G3ruhDecoder::geoscan);
+    let (mut tmp, mut out) = (Vec::new(), Vec::new());
+    let mut lead: Vec<Complex32> = x[..4000].iter().cycle().take(40_000).cloned().collect();
+    lead.extend_from_slice(x);
+    lead.extend(vec![Complex32::new(0.0, 0.0); 4000]);
+    for c in lead.chunks(2048) {
+        out.clear();
+        ch.process(c, &mut tmp, &mut out);
+        d.process_iq(&out);
+    }
+    d.frames.iter().map(|f| f.data.clone()).collect()
+}
+
+#[test]
+fn geoscan6_9k6_weak_bursts() {
+    // Geoscan-6, 2026-12-26 13:28 UTC: two packets around 8 dB Eb/N0 (the discriminator leaves
+    // 4 - 6 wrong bits in each). The second is right at the limit: it decodes from the whole
+    // recording, not always from this clip.
+    let (fs, x) = iq("geoscan6_9k6.wav");
+    let f = geoscan_frames(&x, fs);
+    assert!(!f.is_empty(), "{f:02x?}");
+    let mut idle = vec![0x10, 0x98, 0x04, 0x08, 0x16, 0xf0];
+    idle.resize(72, 0);
+    assert_eq!(f[0], idle);
+}
+
+#[test]
+fn innosat16_9k6_weak_burst() {
+    let (fs, x) = iq("innosat16_9k6.wav");
+    let f = geoscan_frames(&x, fs);
+    assert_eq!(f.len(), 1, "{f:02x?}");
+    assert_eq!(f[0][..6], [0x11, 0x98, 0x32, 0x64, 0x21, 0xc3]);
+}
+
+#[test]
+fn geoscan_detector_makes_no_frames_from_noise() {
+    // 300 noise bursts of 0.1 s through the sequence detector
+    let mut s = 0x1234_5678_9abc_def1u64;
+    let mut u = || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        (s >> 11) as f64 / (1u64 << 53) as f64
+    };
+    for _ in 0..300 {
+        let x: Vec<Complex32> = (0..5000)
+            .map(|_| {
+                let (r, a) = ((-2.0 * (u() + 1e-12).ln()).sqrt(), 2.0 * std::f64::consts::PI * u());
+                Complex32::new((r * a.cos()) as f32, (r * a.sin()) as f32)
+            })
+            .collect();
+        assert!(sh_dsp::geoscan::detect_9k6(&x, 50_000.0, 9600.0, 300.0, 5760.0).is_empty());
+    }
+}

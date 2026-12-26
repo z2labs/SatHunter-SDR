@@ -657,6 +657,20 @@ impl FskIqDecoder {
                 self.frames.push_back(fr);
             }
         }
+        // Geoscan packets: the sequence detector finds the weak ones the discriminator loses
+        if self.dec.geo.is_some() {
+            for g in crate::geoscan::detect_9k6(&self.burst, self.fs, self.baud, f, self.max_hz) {
+                if self.recent.contains(&g.data) {
+                    continue;
+                }
+                self.recent.push_back(g.data.clone());
+                if self.recent.len() > 16 {
+                    self.recent.pop_front();
+                }
+                self.count += 1;
+                self.frames.push_back(RawFrame { data: g.data, ax25: None });
+            }
+        }
         while self.frames.len() > 100 {
             self.frames.pop_front();
         }

@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""Unattended satellite reception over the lab link: listens to what is really transmitting.
+
+    python field_smart.py PHONE_IP PIN END(YYYY-MM-DDTHH:MM) OUTDIR
+
+The phone and the antenna are left outside. This program, on a PC in the same network:
+1. sweeps 434.8 - 438.5 MHz in two tunings (about 12 s) and looks at the Doppler-corrected frequency of
+   every satellite above the horizon; lines that stand still from sweep to sweep are local interference;
+2. selects the strongest satellite heard, or, when none is, the most promising one overhead (many
+   satellites send only a short burst every 30 - 60 s, which a sweep misses);
+3. records IQ clips and looks for a signal in each: stays while there is one, otherwise sweeps again;
+4. pins the satellites in PIN_SATS for their whole pass.
+Clips without any signal are deleted (not for pinned satellites). Stop it with a file OUTDIR/STOP.
+"""
+import json, os, struct, sys, time, urllib.request
+import numpy as np
+
+ip, pin, end, out = sys.argv[1:5]
+os.makedirs(out, exist_ok=True)
+BASE = "http://%s:8765" % ip
+STOP = os.path.join(out, "STOP")
+T_END = time.mktime(time.strptime(end, "%Y-%m-%dT%H:%M"))
+CLIP, MAX_GB = 20, 60.0
+CENTRES = (435.85e6, 437.45e6)
+PIN_SATS = {57188}  # Hors 1: its telemetry is being worked out
+FAMILY = ("GEOSCAN", "INNOSAT", "HORS", "YARILO", "ALFEROV", "HORIZON", "COLIBRI", "STRATOSAT", "TUSUR", "VIZARD", "HADES")
+if os.name == "nt":
+    import ctypes
+    ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)  # no idle sleep while this runs
+
+saved = 0
+seen = 0
+total, tried, heard = {}, {}, {}
+hot_history = []  # per sweep: set of 1.5 kHz cells that were hot
+
+
+def get(path, timeout=20):
+    return urllib.request.urlopen("%s%s%spin=%s" % (BASE, path, "&" if "?" in path else "?", pin), timeout=timeout).read()
+
+
+def cmd(**k):
+    r = urllib.request.Request("%s/cmd?pin=%s" % (BASE, pin), data=json.dumps(k).encode(), method="POST")
+    return json.load(urllib.request.urlopen(r, timeout=25))
+
+
+def log(s):
+    line = time.strftime("%m-%d %H:%M:%S ") + s
+    print(line, flush=True)
+    open(os.path.join(out, "field_smart.log"), "a", encoding="utf-8").write(line + "\n")
+
+
+def running():
+    return time.time() < T_END and not os.path.exists(STOP)
+
+
+def weight(name, norad):
+    w = 1.5 if any(f in name.upper() for f in FAMILY) else 1.0
+    return w / (1 + 0.5 * total.get(norad, 0) ** 0.5)
+
+
+def sweep():
+    """[(score, marker, snr dB)] of the satellites heard now, and all markers above the horizon"""
+    cmd(cmd="sat_track", on=False)
+    cmd(cmd="decimation", factor=1)
+    found, up, cells, keep = [], {}, set(), {}
+    for c in CENTRES:
+        cmd(cmd="center", hz=c)
+        time.sleep(1.6)  # retune, and the markers' once-a-second refresh
+        hold, f = None, None
+        for _ in range(9):
+            s = json.loads(get("/spectrum?secs=0.4"))
+            if abs(s["center_hz"] - c) > 50e3:
+                continue
+            p = np.array(s["db"])
+            hold = p if hold is None else np.maximum(hold, p)
+            f = s["center_hz"] + (np.arange(s["bins"]) - s["bins"] / 2) * s["rate"] / s["bins"]
+        if hold is None:
+            continue
+        w = len(f) // 24
+        floor = np.array([np.median(hold[max(0, k - w):k + w]) for k in range(0, len(f), 32)]).repeat(32)[: len(f)]
+        snr = hold - floor
+        keep["f%d" % len(keep)], keep["p%d" % len(keep)] = f, hold.astype(np.float32)
+        cells |= {int(x // 1500) for x in f[snr > 2.5]}
+        marks = json.loads(get("/status"))["markers"]
+        keep["m%d" % len(keep)] = json.dumps([{k: m[k] for k in ("name", "norad", "freq", "el")} for m in marks if m["el"] >= 5])
+        for m in marks:
+            if m["el"] < 5 or m["freq"] > 438.05e6 or abs(m["freq"] - c) > 1.05e6 or abs(m["freq"] - c) < 3e3:
+                continue
+            up.setdefault(m["norad"], m)
+            # linear transponders: the whole passband
+            lo, hi = (m["low"], m["high"]) if m["high"] > m["low"] > 0 else (m["freq"], m["freq"])
+            k = np.where((f > lo - 4500) & (f < hi + 4500))[0]
+            still = {x for h in hot_history[-6:] for x in h if sum(x in g or x - 1 in g or x + 1 in g for g in hot_history[-6:]) >= 3}
+            k = [i for i in k if not still & {int(f[i] // 1500) - 1, int(f[i] // 1500), int(f[i] // 1500) + 1}]
+            if len(k) and snr[k].max() > 3:
+                top = snr[k].max()
+                wide = sum(snr[i] > max(2.5, top - 8) for i in k) * s["rate"] / s["bins"] > 2200
+                # a wide signal belongs to the data transmitter, a line to the CW beacon
+                fits = wide != (m["mode"] == "CW")
+                found.append((float(top), dict(m, fits=fits)))
+    hot_history.append(cells)
+    np.savez_compressed(os.path.join(out, "sweep_%s.npz" % time.strftime("%m%d-%H%M%S")), t=time.time(), **keep)
+    found = [(s * weight(m["name"], m["norad"]) * (0.3 if time.time() - tried.get(m["norad"], 0) < 240 else 1), m, s) for s, m in found]
+    found.sort(key=lambda x: (-round(x[0], 3), not x[1]["fits"]))
+    cmd(cmd="decimation", factor=8)
+    return found, list(up.values())
+
+
+def signal_in(data):
+    """(burst dB, line dB) of the strongest signal within +-12 kHz of the tracked frequency"""
+    n = struct.unpack("<I", data[40:44])[0]
+    fs = struct.unpack("<I", data[24:28])[0]
+    tail = data[44 + n:]
+    m = json.loads(tail[tail.index(b"{"):tail.rindex(b"}") + 1])
+    x = np.frombuffer(data, "<i2", n // 2, 44).astype(np.float32)
+    z = x[0::2] + 1j * x[1::2]
+    if len(m.get("retunes") or []) > 1:
+        z = z[int((m["retunes"][-1]["t_s"] + 0.5) * fs):]
+    c = (m.get("retunes") or [{"center_hz": m["center_hz"]}])[-1]["center_hz"]
+    T = max(len(z) / fs, 1e-3)
+    t = np.arange(len(z), dtype=np.float64) / fs
+    f0, f1 = m["vfo_hz"] - c, m.get("vfo_hz_at_end", m["vfo_hz"]) - c
+    if abs(f1 - f0) > 3000:
+        f0 = f1
+    z = z * np.exp(-2j * np.pi * (f0 * t + (f1 - f0) * t * t / (2 * T))).astype(np.complex64)
+    N = 1024
+    k = len(z) // N
+    if k < 100:
+        return 0.0, 0.0
+    P = np.abs(np.fft.fftshift(np.fft.fft(z[: k * N].reshape(k, N) * np.hanning(N).astype(np.float32), axis=1), axes=1)) ** 2
+    f = (np.arange(N) - N / 2) * fs / N
+    near, far = np.abs(f) < 12e3, (np.abs(f) > 15e3) & (np.abs(f) < 60e3)
+    b = k // 15
+    B = P[: b * 15].reshape(b, 15, N).mean(1)
+    noise = np.median(B[:, far], axis=1) + 1e-9
+    band = np.stack([B[:, (f > c0 - 4e3) & (f < c0 + 4e3)].mean(1) for c0 in (-8e3, -4e3, 0, 4e3, 8e3)], 1) / noise[:, None]
+    ref = np.median(B[:, far].mean(1) / noise)
+    A = P.mean(0)
+    return float(10 * np.log10(band.max() / ref)), float(10 * np.log10(A[near].max() / np.median(A[far])))
+
+
+def listen(m, until, pinned, why):
+    """Record and decode one satellite; returns when it goes quiet or sets"""
+    global saved, seen
+    name = m["name"].replace(" ", "_").replace("/", "_")
+    sel = {"cmd": "sat_select", "norad": m["norad"]}
+    if m.get("tx"):
+        sel["tx"] = m["tx"]
+    cmd(**sel)
+    time.sleep(2.5)  # the source restarts after the sweep
+    seen = json.loads(get("/aprs?since=0")).get("count", 0)
+    log("%s selected (%s), el %.0f, until %s" % (m["name"], why, m.get("el", 0), time.strftime("%H:%M:%S", time.localtime(until))))
+    quiet, shot = 0, 0
+    while running() and time.time() < until:
+        d = get("/iq?secs=%d" % CLIP, CLIP + 60)
+        burst, line = signal_in(d)
+        st = json.loads(get("/status"))
+        new = json.loads(get("/aprs?since=%d" % seen)).get("frames", [])
+        for f in new:
+            seen = max(seen, f.get("n", seen))
+            log("  FRAME %s %s>%s raw %s" % (f.get("modem"), f.get("src"), f.get("dst"), f.get("raw") or f.get("tnc2")))
+        total[m["norad"]] = total.get(m["norad"], 0) + len(new)
+        on = burst > 1.8 or line > 4.0 or bool(new)
+        if on:
+            heard[m["name"]] = max(heard.get(m["name"], 0), round(max(burst, line), 1))
+        quiet = 0 if on else quiet + 1
+        b = st.get("battery") or {}
+        log("%s %s burst %.1f line %.1f dB | vfo %.4f %s | batt %s%% %s V %s C%s" % (
+            m["name"], "SIGNAL" if on else "quiet", burst, line, st["vfo_hz"] / 1e6, st["mode"], b.get("pct"), b.get("volts"), b.get("temp_c"), " charging" if b.get("charging") else ""))
+        if (on or pinned) and saved < MAX_GB * 1e9:
+            open(os.path.join(out, "%s_%s.wav" % (name, time.strftime("%m%d-%H%M%S", time.localtime(time.time() - CLIP)))), "wb").write(d)
+            saved += len(d)
+        if on and time.time() - shot > 180:
+            shot = time.time()
+            try:
+                open(os.path.join(out, "%s_%s.jpg" % (name, time.strftime("%m%d-%H%M%S"))), "wb").write(get("/screenshot", 25))
+            except Exception as e:  # noqa: BLE001
+                log("  screenshot: %s" % e)
+        if not pinned and quiet >= 3:
+            break
+        if not pinned and pinned_now()[0]:
+            break
+    tried[m["norad"]] = time.time()
+
+
+_list = [0, []]
+
+
+def pinned_now():
+    """(satellite of PIN_SATS that is up now, its LOS)"""
+    if time.time() - _list[0] > 600:
+        _list[1] = cmd(cmd="sat_list")["rows"]
+        _list[0] = time.time()
+    for r in _list[1]:
+        p = r["pass"]
+        if r["norad"] in PIN_SATS and p["aos"] - 5 < time.time() < p["los"] - 20 and p["max_el"] > 5:
+            return r, p["los"]
+    return None, 0
+
+
+log("start, until %s" % end)
+while running():
+    try:
+        r, los = pinned_now()
+        if r:
+            listen({"name": r["name"], "norad": r["norad"]}, los, True, "pinned")
+            _list[0] = 0
+            continue
+        found, up = sweep()
+        log("sweep: %d satellites up, heard: %s" % (len(up), ", ".join("%s %s %.1f dB" % (m["name"], m["mode"], s) for _, m, s in found[:6]) or "none"))
+        if found:
+            m, why = found[0][1], "heard %.1f dB" % found[0][2]
+        else:
+            up = [m for m in up if time.time() - tried.get(m["norad"], 0) > 420 and m["el"] > 12]
+            if not up:
+                time.sleep(20)
+                continue
+            m, why = max(up, key=lambda m: weight(m["name"], m["norad"]) * min(m["el"], 60)), "overhead"
+        listen(m, m["los"] - 10 if m["los"] else time.time() + 600, False, why)
+    except Exception as e:  # noqa: BLE001
+        log("  error: %r" % e)
+        time.sleep(10)
+log("END heard: %s" % json.dumps(heard))
+log("END frames by NORAD id: %s" % json.dumps({k: v for k, v in total.items() if v}))
