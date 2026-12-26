@@ -18,6 +18,8 @@ decoder panel in the UI.
 | `smog` (RA FEC) | HUNITY (437.390 MHz), MRC-100, SMOG-1, SMOG-P, ATL-1 (BME) | headline telemetry fields (format not public for HUNITY) | **done 2026-12-25**: four rates side by side, sync search, RA decoder, CRC, signalling packets ([HUNITY.md](HUNITY.md)) |
 | `gmsk` | GRBAlpha and others at 4k8 / 9k6 | easy per satellite | GMSK demod, sync words, often RS / CCSDS; **AX100 ASM + Golay done 2026-12-25** (FORESAIL-1p, see below) |
 | `bpsk` + AX.25 G3RUH / CCSDS | CRIMSON-1 (2k4), ASRTU-1 (9k6 CCSDS concatenated) and other amateur BPSK | per satellite (telemetry layout) | **done 2026-12-25**: Costas loop, Gardner clock, G3RUH HDLC or Viterbi + RS (see below) |
+| `usp` (CCSDS FEC) | UmKA-1, CubeSX-HSE(-2/-3), VIZARD(-meteo), Monitor, Geoscan / SPUTNIX buses (31 in gr-satellites) | per satellite (binary telemetry) | **done 2026-12-26**: four rates side by side, differential detector, PLS, Viterbi, CCSDS PN, RS (255, 223) ([USP.md](USP.md)) |
+| `gmsk` | GRBAlpha and others at 4k8 / 9k6 | easy per satellite | GMSK demod, sync words, often RS / CCSDS |
 | `bpsk` 1200 (FUNcube) | AO-73, EO-88, JO-97 and other FUNcube-family | medium: telemetry layout | BPSK demod, Viterbi + RS (FUNcube FEC) |
 | Fox DUV | AO-91, AO-92 (low-speed telemetry under the FM voice) | medium | 200 bps FSK under voice, 8b/10b |
 | `iq` → LRPT | Meteor-M2-3 / M2-4 images (137.9 MHz) | advanced | QPSK 72k, Viterbi, RS, JPEG (heavy: maybe desktop first) |

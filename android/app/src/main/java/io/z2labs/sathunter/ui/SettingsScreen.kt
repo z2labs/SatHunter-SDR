@@ -282,6 +282,18 @@ fun SettingsScreen(
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
+                Text("USP (SPUTNIX / Geoscan GMSK)", fontSize = 14.sp)
+                Text(
+                    "Telemetry of ~30 Russian cubesats (UmKA-1, CubeSX-HSE, VIZARD, Monitor ...): Viterbi + Reed-Solomon, AX.25 inside. All four bit rates " +
+                        "(1k2, 2k4, 4k8, 9k6) at once. Auto demod picks it when SatNOGS says USP; NFM is widened to 25 kHz. " +
+                        if (st.usp.on) "${st.usp.count} frames" + (if (st.usp.rate > 0) ", last at ${rateLabel(st.usp.rate)}" else "") else "",
+                    color = Dim, fontSize = 12.sp,
+                )
+            }
+            Switch(checked = st.usp.on, onCheckedChange = { engine.usp(it) })
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
                 Text("Terrestrial APRS mode", fontSize = 14.sp, color = if (st.groundAprs) SatYellow else Color.Unspecified)
                 Text(
                     "For testing: the local APRS network on a fixed frequency, Doppler tracking off, all stations on the map. " +
@@ -297,6 +309,47 @@ fun SettingsScreen(
                     FilterChip(selected = kotlin.math.abs(st.groundAprsHz - hz) < 1.0, onClick = { engine.groundAprs(true, hz) }, label = { Text(name) })
                 }
             }
+        }
+
+        HorizontalDivider(Modifier.padding(top = 12.dp))
+        Section("Interference")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Noise blanker", fontSize = 14.sp)
+                Text(
+                    "Zeroes short impulses (sparks, switching transients) that jump well above the average level, before the channel filter. " +
+                        "Packets, chirps and key-downs are longer than an impulse and are left alone. Broadband noise that just raises the floor cannot be blanked. " +
+                        if (st.rfi.nb && st.running) "%.3f %% of the samples blanked".format(st.rfi.blankedPct) else "",
+                    color = Dim, fontSize = 12.sp,
+                )
+            }
+            Switch(checked = st.rfi.nb, onCheckedChange = { engine.rfi(nb = it) })
+        }
+        if (st.rfi.nb) {
+            var thr by remember(st.rfi.nbThresholdDb) { mutableFloatStateOf(st.rfi.nbThresholdDb.toFloat()) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("%.0f dB".format(thr), Modifier.width(70.dp), fontSize = 14.sp)
+                Slider(value = thr, onValueChange = { thr = it }, valueRange = 6f..24f, steps = 17, onValueChangeFinished = { engine.rfi(nbThresholdDb = thr.toDouble()) })
+            }
+            Text("Threshold over the average power. Lower blanks more (below about 10 dB it starts to cut the noise itself and costs frames).", color = Dim, fontSize = 12.sp)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text("Automatic notches (terrestrial carriers)", fontSize = 14.sp)
+                Text(
+                    "A narrow strong carrier that stays on one frequency for seconds while the satellite drifts with Doppler is a local transmitter: " +
+                        "it gets a 250 Hz notch when it is in or near the channel (4 at most). The satellite's own frequency is never notched. " +
+                        "Long press on the spectrum for a manual notch there (again to remove it).",
+                    color = Dim, fontSize = 12.sp,
+                )
+            }
+            Switch(checked = st.rfi.autoNotch, onCheckedChange = { engine.rfi(autoNotch = it) })
+        }
+        if (st.rfi.notches.isNotEmpty() || st.rfi.manual.isNotEmpty()) {
+            val active = st.rfi.notches.joinToString(", ") { "%.4f".format(it.hz / 1e6) + if (it.manual) " (manual)" else " (%.0f dB)".format(it.db) }
+            Text(if (active.isNotEmpty()) "Notches: $active MHz" else "Manual notches: " + st.rfi.manual.joinToString(", ") { "%.4f".format(it / 1e6) } + " MHz",
+                color = SatYellow, fontSize = 12.sp)
+            if (st.rfi.manual.isNotEmpty()) TextButton(onClick = { engine.notchClear() }) { Text("Remove the manual notches") }
         }
 
         HorizontalDivider(Modifier.padding(top = 12.dp))

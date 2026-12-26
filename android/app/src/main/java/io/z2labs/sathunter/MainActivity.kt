@@ -270,11 +270,12 @@ class MainActivity : ComponentActivity() {
                         onRecord = { recorder.toggle(st.recording != null) },
                         onField = { field.toggle(st.field != null) },
                         onCompass = { setCompass(!compassOn) },
+                        onNotch = { f -> if (st.rfi.manual.any { kotlin.math.abs(it - f) < 2_000.0 }) engine.notchRemove(f) else engine.notchAdd(f) },
                         onDecoderOff = { k ->
                             when (k) {
                                 "sstv" -> engine.sstv(false)
                                 // closing the APRS panel in the terrestrial mode ends that mode too
-                                "aprs" -> { if (st.groundAprs) engine.groundAprs(false); engine.aprs(false); engine.fsk9k6(false); engine.lora(false); engine.smog(false); engine.bpsk(false); engine.ax100(false) }
+                                "aprs" -> { if (st.groundAprs) engine.groundAprs(false); engine.aprs(false); engine.fsk9k6(false); engine.lora(false); engine.smog(false); engine.bpsk(false); engine.ax100(false); engine.usp(false) }
                             }
                         },
                     )

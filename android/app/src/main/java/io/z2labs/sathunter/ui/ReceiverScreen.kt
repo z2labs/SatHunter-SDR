@@ -116,6 +116,8 @@ fun ReceiverScreen(
     onField: () -> Unit = {},
     onCompass: () -> Unit,
     onDecoderOff: (String) -> Unit = {},
+    /** A long press on the spectrum: a manual notch there (or remove the one next to it) */
+    onNotch: (Double) -> Unit = {},
 ) {
     var viewLo by remember { mutableFloatStateOf(0f) }
     var viewHi by remember { mutableFloatStateOf(1f) }
@@ -186,7 +188,11 @@ fun ReceiverScreen(
             Canvas(
                 Modifier.fillMaxSize()
                     .pointerInput(Unit) {
-                        detectTapGestures { p ->
+                        detectTapGestures(onLongPress = { p ->
+                            val s = stNow
+                            val u = viewLo + p.x / size.width * (viewHi - viewLo)
+                            onNotch(shownCenterNow + (u - 0.5) * s.specRate)
+                        }) { p ->
                             val s = stNow
                             val u = viewLo + p.x / size.width * (viewHi - viewLo)
                             var f = shownCenterNow + (u - 0.5) * s.specRate
@@ -407,12 +413,13 @@ fun ReceiverScreen(
                     Modifier.align(Alignment.CenterEnd).padding(end = 6.dp), alignEnd = true, onClose = { onDecoderOff("sstv") },
                 ) { SstvPanel(st.sstv, sstvPic) }
             }
-            if (st.aprs.on || st.fsk.on || st.lora.on || st.smog.on || st.bpsk.on || st.ax100.on) {
+            if (st.aprs.on || st.fsk.on || st.lora.on || st.smog.on || st.bpsk.on || st.ax100.on || st.usp.on) {
                 val others = st.aprs.on || st.fsk.on
-                val loraOnly = st.lora.on && !others && !st.smog.on && !st.bpsk.on && !st.ax100.on
-                val smogOnly = st.smog.on && !others && !st.lora.on && !st.bpsk.on && !st.ax100.on
+                val loraOnly = st.lora.on && !others && !st.smog.on && !st.bpsk.on && !st.ax100.on && !st.usp.on
+                val smogOnly = st.smog.on && !others && !st.lora.on && !st.bpsk.on && !st.ax100.on && !st.usp.on
+                val uspOnly = st.usp.on && !others && !st.lora.on && !st.smog.on && !st.bpsk.on && !st.ax100.on
                 // BPSK / AX100 alone: their own title and "listening" line
-                val satOnly = (st.bpsk.on || st.ax100.on) && !others && !st.lora.on && !st.smog.on
+                val satOnly = (st.bpsk.on || st.ax100.on) && !others && !st.lora.on && !st.smog.on && !st.usp.on
                 val satLabel = listOfNotNull(st.bpsk.takeIf { it.on }?.label, st.ax100.takeIf { it.on }?.label).joinToString("+")
                 Fold(
                     "aprs",
@@ -422,6 +429,8 @@ fun ReceiverScreen(
                         smogOnly -> st.smog.label
                         satOnly -> satLabel
                         st.bpsk.on || st.ax100.on -> "AX.25+$satLabel"
+                        uspOnly -> st.usp.label
+                        st.usp.on -> "AX.25+${st.usp.label}"
                         st.lora.on -> "AX.25+LoRa"
                         st.smog.on -> "AX.25+${st.smog.label}"
                         st.aprs.on && st.fsk.on -> "AX.25 1k2+${st.fsk.label}"
@@ -442,13 +451,14 @@ fun ReceiverScreen(
                     onClose = { onDecoderOff("aprs") },
                 ) {
                     AprsPanel(
-                        st.aprs, plugin = if (st.pluginsOn && !smogOnly && !st.ax100.on) st.plugins else emptyList(), pins = mapPins(st).size, onMap = { mapOpen = true },
+                        st.aprs, plugin = if (st.pluginsOn && !smogOnly && !uspOnly && !st.ax100.on) st.plugins else emptyList(), pins = mapPins(st).size, onMap = { mapOpen = true },
                         groundHz = if (st.groundAprs) st.groundAprsHz else null,
-                        title = if (loraOnly) "LoRa ${st.lora.label}" else if (smogOnly) st.smog.label else if (satOnly) satLabel else "APRS",
+                        title = if (loraOnly) "LoRa ${st.lora.label}" else if (smogOnly) st.smog.label else if (uspOnly) st.usp.label else if (satOnly) satLabel else "APRS",
                         listening = when {
                             loraOnly && !st.lora.rateOk -> "the receiver's sample rate is below the LoRa bandwidth: use an RTL-SDR or a HackRF"
                             loraOnly -> "listening (LoRa ${st.lora.label}, CR 4/${st.lora.cr + 4}, sync word 0x12)..."
                             smogOnly -> "listening (NFM, ${st.smog.name}: 1k25 / 2k5 / 5k / 12k5)..."
+                            uspOnly -> "listening (NFM, USP: 1k2 / 2k4 / 4k8 / 9k6)..."
                             satOnly && st.bpsk.on -> "listening (${st.bpsk.label}, ${st.bpsk.framingName})" +
                                 (if (st.bpsk.locked) " · carrier %+.0f Hz".format(st.bpsk.carrierHz) else "") + "..."
                             satOnly -> "listening (${st.ax100.label} bursts, ASM + Golay, RS)..."
@@ -457,6 +467,7 @@ fun ReceiverScreen(
                         extra = when {
                             st.lora.on && (st.lora.badCrc > 0 || st.lora.badHeader > 0) -> "LoRa: ${st.lora.badCrc} bad CRC, ${st.lora.badHeader} bad header"
                             st.smog.on && (st.smog.bad > 0 || st.smog.signals > 0) -> "${st.smog.name}: ${st.smog.count} ok, ${st.smog.bad} failed, ${st.smog.signals} signalling"
+                            st.usp.on && st.usp.bad > 0 -> "USP: ${st.usp.count} ok, ${st.usp.bad} failed (RS)"
                             st.bpsk.on && (st.bpsk.bad > 0 || st.bpsk.locked) ->
                                 "${st.bpsk.label}: ${st.bpsk.count} ok, ${st.bpsk.bad} failed" + (if (st.bpsk.locked) " · carrier %+.0f Hz".format(st.bpsk.carrierHz) else "")
                             st.ax100.on && st.ax100.bursts > 0 -> "${st.ax100.label}: ${st.ax100.bursts} bursts, ${st.ax100.count} frames, ${st.ax100.bad} failed"
@@ -592,6 +603,7 @@ private fun TopBar(
                 st.field?.let { FieldLine(it) } ?: st.recording?.let { RecLine(it) } ?: run {
                     if (src.isNotEmpty()) Text(src, color = Dim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                RfiLine(st)
             }
             Volume(muted, onMute, volume, onVolume, Modifier.width(110.dp))
             FieldButton(st, onField)
@@ -600,6 +612,17 @@ private fun TopBar(
             IconButton(onClick = onFullscreen) { Icon(Icons.Filled.Fullscreen, contentDescription = "Full screen") }
         }
     }
+}
+
+/** Interference suppression at work: the notches (terrestrial carriers) and the blanked share. */
+@Composable
+private fun RfiLine(st: Status) {
+    val r = st.rfi
+    if (!st.running || (r.notches.isEmpty() && r.blankedPct < 0.01)) return
+    val parts = mutableListOf<String>()
+    if (r.notches.isNotEmpty()) parts += "⊘ " + r.notches.joinToString(", ") { "%.3f".format(it.hz / 1e6) + if (it.manual) " (manual)" else "" } + " MHz"
+    if (r.blankedPct >= 0.01) parts += "NB %.2f %%".format(r.blankedPct)
+    Text(parts.joinToString(" · "), color = SatYellow, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 /** Speaker button (mute) and a volume slider. */

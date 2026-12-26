@@ -86,6 +86,15 @@ data class BpskState(
 data class Ax100State(val on: Boolean = false, val baud: Double = 9600.0, val count: Long = 0, val bad: Long = 0, val bursts: Long = 0) {
     val label: String get() = "AX100 " + rateLabel(baud)
 }
+/** USP decoder (SPUTNIX / Geoscan GMSK: Viterbi + RS, 1k2 .. 9k6 at once; frames in the AX.25 list).
+ *  label: "USP 9k6" (the rate of the last frame, before that the one SatNOGS lists) */
+data class UspState(val on: Boolean = false, val label: String = "USP", val count: Long = 0, val bad: Long = 0, val rate: Double = 0.0)
+/** Interference suppression: noise blanker, notches on stationary (terrestrial) carriers */
+data class Notch(val hz: Double, val manual: Boolean, val db: Double)
+data class RfiState(
+    val nb: Boolean = true, val nbThresholdDb: Double = 12.0, val blankedPct: Double = 0.0, val impulses: Long = 0,
+    val autoNotch: Boolean = true, val manual: List<Double> = emptyList(), val notches: List<Notch> = emptyList(), val carriers: Int = 0,
+)
 
 /** 1250 -> "1k25", 2500 -> "2k5", 5000 -> "5k", 12500 -> "12k5" */
 fun rateLabel(baud: Double): String {
@@ -176,6 +185,8 @@ data class Status(
     val smog: SmogState = SmogState(),
     val bpsk: BpskState = BpskState(),
     val ax100: Ax100State = Ax100State(),
+    val usp: UspState = UspState(),
+    val rfi: RfiState = RfiState(),
     val groundAprsHz: Double = 144.8e6,
     val sstv: SstvState = SstvState(),
     /** null when the lab link is off */
@@ -434,6 +445,15 @@ class Engine(dataDir: String) {
         if (framing != null) put("framing", framing)
     })
     fun ax100(on: Boolean, baud: Double? = null) = async("ax100", JSONObject().put("on", on).apply { if (baud != null) put("baud", baud) })
+    fun usp(on: Boolean) = async("usp", JSONObject().put("on", on))
+    fun rfi(nb: Boolean? = null, nbThresholdDb: Double? = null, autoNotch: Boolean? = null) = async("rfi", JSONObject().apply {
+        if (nb != null) put("nb", nb)
+        if (nbThresholdDb != null) put("nb_threshold_db", nbThresholdDb)
+        if (autoNotch != null) put("auto_notch", autoNotch)
+    })
+    fun notchAdd(hz: Double) = async("notch_add", JSONObject().put("hz", hz))
+    fun notchRemove(hz: Double) = async("notch_remove", JSONObject().put("hz", hz))
+    fun notchClear() = async("notch_clear")
     fun groundAprs(on: Boolean, hz: Double? = null) = async("ground_aprs", JSONObject().put("on", on).apply { if (hz != null) put("hz", hz) })
 
     /** The SSTV picture being received (or the last one), refreshed by the poller while SSTV is on. */
@@ -573,6 +593,20 @@ class Engine(dataDir: String) {
             ax100 = j.optJSONObject("ax100")?.let {
                 Ax100State(it.optBoolean("on"), it.optDouble("baud", 9600.0), it.optLong("count"), it.optLong("bad"), it.optLong("bursts"))
             } ?: Ax100State(),
+            usp = j.optJSONObject("usp")?.let {
+                UspState(it.optBoolean("on"), it.optString("label", "USP"), it.optLong("count"), it.optLong("bad"), it.optDouble("rate", 0.0))
+            } ?: UspState(),
+            rfi = j.optJSONObject("rfi")?.let { r ->
+                RfiState(
+                    nb = r.optBoolean("nb", true), nbThresholdDb = r.optDouble("nb_threshold_db", 12.0), blankedPct = r.optDouble("blanked_pct", 0.0),
+                    impulses = r.optLong("impulses"), autoNotch = r.optBoolean("auto_notch", true),
+                    manual = r.optJSONArray("manual")?.let { a -> (0 until a.length()).map { a.optDouble(it) } } ?: emptyList(),
+                    notches = r.optJSONArray("notches")?.let { a ->
+                        (0 until a.length()).mapNotNull { k -> a.optJSONObject(k)?.let { n -> Notch(n.optDouble("hz"), n.optBoolean("manual"), n.optDouble("db")) } }
+                    } ?: emptyList(),
+                    carriers = r.optJSONArray("carriers")?.length() ?: 0,
+                )
+            } ?: RfiState(),
             groundAprsHz = j.optJSONObject("ground_aprs")?.optDouble("hz", 144.8e6) ?: 144.8e6,
             pins = j.optJSONObject("plugins")?.optJSONArray("pins")?.let { a ->
                 (0 until a.length()).mapNotNull { k ->
