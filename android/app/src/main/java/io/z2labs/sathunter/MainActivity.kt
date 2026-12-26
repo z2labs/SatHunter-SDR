@@ -172,6 +172,13 @@ class MainActivity : ComponentActivity() {
             val n = st.screenshotReq
             if (n > 0) grabScreen(java.io.File(filesDir, "lab_screen.jpg")) { engine.screenshotDone(n) }
         }
+        // Battery level and voltage into the status and the field test log
+        LaunchedEffect(Unit) {
+            while (true) {
+                io.z2labs.sathunter.ui.readBattery(this@MainActivity)?.let { engine.battery(it) }
+                kotlinx.coroutines.delay(10_000)
+            }
+        }
         LaunchedEffect(st.updateReq) {
             if (BuildConfig.SELF_UPDATE && st.updateReq > 0) { updDismissed = false; updater.check(st.updatePrerelease, thenInstall = true) }
         }
