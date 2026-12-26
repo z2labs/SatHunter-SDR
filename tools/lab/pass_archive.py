@@ -50,6 +50,11 @@ def main():
         f0, f1 = m["vfo_hz"] - m["center_hz"], m["vfo_hz_at_end"] - m["center_hz"]
         T = len(z) / fs
         z = z * np.exp(-2j * np.pi * (f0 * t + (f1 - f0) * t * t / (2 * T)))
+        # Started before the receiver had moved to this satellite: blank it up to the last retune
+        rt = m.get("retunes") or []
+        if len(rt) > 1:
+            z = z * np.exp(-2j * np.pi * (rt[0]["center_hz"] - rt[-1]["center_hz"]) * t)
+            z[: int(min(rt[-1]["t_s"] + 0.5, T) * fs)] = 0
         y = signal.resample_poly(z, a.rate, fs)
         parts.append((m["start_unix"], y))
         clips.append({"file": os.path.basename(p), "t_s": m["start_unix"], "secs": round(T, 2), "vfo_hz": round(m["vfo_hz"])})
