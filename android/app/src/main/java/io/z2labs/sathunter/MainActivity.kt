@@ -269,7 +269,8 @@ class MainActivity : ComponentActivity() {
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 when (tab) {
                     0 -> ReceiverScreen(
-                        st = st, sstvPic = sstvPic, detail = detail, pose = pose, compassOn = compassOn, radarOn = radarOn, muted = muted,
+                        // no lab console (PIN, addresses) in screenshots: they go into public reports
+                        st = if (shot) st.copy(lab = null) else st, sstvPic = sstvPic, detail = detail, pose = pose, compassOn = compassOn, radarOn = radarOn, muted = muted,
                         volume = volume,
                         onVolume = { volume = it; muted = false; prefs.edit().putFloat("volume", it).apply() },
                         fullscreen = full,
@@ -317,27 +318,59 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Copy the window to a JPEG for the lab link (API 26+ PixelCopy), then call [done] */
+    /** The spectrum and waterfall are a SurfaceView: a separate layer that a copy of the window lacks */
+    private fun findSurface(v: android.view.View): android.view.SurfaceView? = when {
+        v is android.view.SurfaceView && v.isShown && v.width > 0 && v.holder.surface.isValid -> v
+        v is android.view.ViewGroup -> (0 until v.childCount).firstNotNullOfOrNull { findSurface(v.getChildAt(it)) }
+        else -> null
+    }
+
+    /**
+     * Copy the screen to a JPEG for the lab link and the field test (API 26+ PixelCopy), then call
+     * [done]: the plot's surface first, then the window over it (transparent where the plot shows).
+     */
     private fun grabScreen(out: java.io.File, done: () -> Unit) {
         val v = window.decorView
         if (v.width <= 0 || v.height <= 0) { done(); return }
-        val bmp = android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888)
+        val argb = android.graphics.Bitmap.Config.ARGB_8888
+        val win = android.graphics.Bitmap.createBitmap(v.width, v.height, argb)
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        val ok = android.view.PixelCopy.SUCCESS
+
+        fun save(plot: android.graphics.Bitmap?, x: Float, y: Float) {
+            Thread {
+                try {
+                    val all = android.graphics.Bitmap.createBitmap(win.width, win.height, argb)
+                    val c = android.graphics.Canvas(all)
+                    c.drawColor(android.graphics.Color.BLACK)
+                    plot?.let { c.drawBitmap(it, x, y, null) }
+                    c.drawBitmap(win, 0f, 0f, null)
+                    val tmp = java.io.File(out.parentFile, out.name + ".tmp")
+                    tmp.outputStream().use { all.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, it) }
+                    tmp.renameTo(out)
+                    all.recycle()
+                } catch (_: Exception) {
+                } finally {
+                    plot?.recycle()
+                    win.recycle()
+                    done()
+                }
+            }.start()
+        }
+
+        fun plotThenSave() {
+            val sv = findSurface(v) ?: return save(null, 0f, 0f)
+            val plot = android.graphics.Bitmap.createBitmap(sv.width, sv.height, argb)
+            val at = IntArray(2).also { sv.getLocationInWindow(it) }
+            try {
+                android.view.PixelCopy.request(sv, plot, { r -> save(if (r == ok) plot else null, at[0].toFloat(), at[1].toFloat()) }, main)
+            } catch (_: Exception) {
+                save(null, 0f, 0f)
+            }
+        }
+
         try {
-            android.view.PixelCopy.request(window, bmp, { res ->
-                Thread {
-                    try {
-                        if (res == android.view.PixelCopy.SUCCESS) {
-                            val tmp = java.io.File(out.parentFile, out.name + ".tmp")
-                            tmp.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, it) }
-                            tmp.renameTo(out)
-                        }
-                    } catch (_: Exception) {
-                    } finally {
-                        bmp.recycle()
-                        done()
-                    }
-                }.start()
-            }, android.os.Handler(android.os.Looper.getMainLooper()))
+            android.view.PixelCopy.request(window, win, { r -> if (r == ok) plotThenSave() else { win.recycle(); done() } }, main)
         } catch (_: Exception) {
             done()
         }
