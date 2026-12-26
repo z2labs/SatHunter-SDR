@@ -30,11 +30,23 @@ if os.name == "nt":
 
 saved = 0
 seen = 0
+light_until = 0.0  # no IQ transfers before this time (weak link)
 total, tried, heard = {}, {}, {}
 hot_history = []  # per sweep: set of 1.5 kHz cells that were hot
 
 
 def get(path, timeout=20):
+    """One retry: a status or spectrum request may be lost on a busy Wi-Fi"""
+    try:
+        return fetch(path, timeout)
+    except Exception:  # noqa: BLE001
+        if path.startswith("/iq"):
+            raise
+        time.sleep(1)
+        return fetch(path, timeout + 15)
+
+
+def fetch(path, timeout):
     return urllib.request.urlopen("%s%s%spin=%s" % (BASE, path, "&" if "?" in path else "?", pin), timeout=timeout).read()
 
 
@@ -141,7 +153,7 @@ def signal_in(data):
 
 def listen(m, until, pinned, why):
     """Record and decode one satellite; returns when it goes quiet or sets"""
-    global saved, seen
+    global saved, seen, light_until
     name = m["name"].replace(" ", "_").replace("/", "_")
     sel = {"cmd": "sat_select", "norad": m["norad"]}
     if m.get("tx"):
@@ -152,8 +164,20 @@ def listen(m, until, pinned, why):
     log("%s selected (%s), el %.0f, until %s" % (m["name"], why, m.get("el", 0), time.strftime("%H:%M:%S", time.localtime(until))))
     quiet, shot = 0, 0
     while running() and time.time() < until:
-        d = get("/iq?secs=%d" % CLIP, CLIP + 60)
-        burst, line = signal_in(d)
+        d, burst, line = None, 0.0, 0.0
+        if time.time() > light_until:
+            t = time.time()
+            try:
+                d = get("/iq?secs=%d" % CLIP, CLIP + 45)
+                burst, line = signal_in(d)
+                if time.time() - t > CLIP + 35:
+                    raise TimeoutError("slow link")
+            except Exception as e:  # noqa: BLE001
+                # weak Wi-Fi: no IQ for a while, the phone goes on decoding by itself
+                light_until = time.time() + 300
+                log("  no IQ for 5 min: %r" % e)
+        else:
+            time.sleep(CLIP)
         st = json.loads(get("/status"))
         new = json.loads(get("/aprs?since=%d" % seen)).get("frames", [])
         for f in new:
@@ -163,11 +187,11 @@ def listen(m, until, pinned, why):
         on = burst > 1.8 or line > 4.0 or bool(new)
         if on:
             heard[m["name"]] = max(heard.get(m["name"], 0), round(max(burst, line), 1))
-        quiet = 0 if on else quiet + 1
+        quiet = 0 if on else quiet + (1 if d is not None else 0.4)
         b = st.get("battery") or {}
         log("%s %s burst %.1f line %.1f dB | vfo %.4f %s | batt %s%% %s V %s C%s" % (
-            m["name"], "SIGNAL" if on else "quiet", burst, line, st["vfo_hz"] / 1e6, st["mode"], b.get("pct"), b.get("volts"), b.get("temp_c"), " charging" if b.get("charging") else ""))
-        if (on or pinned) and saved < MAX_GB * 1e9:
+            m["name"], "SIGNAL" if on else "quiet" if d is not None else "no IQ", burst, line, st["vfo_hz"] / 1e6, st["mode"], b.get("pct"), b.get("volts"), b.get("temp_c"), " charging" if b.get("charging") else ""))
+        if d is not None and (on or pinned) and saved < MAX_GB * 1e9:
             open(os.path.join(out, "%s_%s.wav" % (name, time.strftime("%m%d-%H%M%S", time.localtime(time.time() - CLIP)))), "wb").write(d)
             saved += len(d)
         if on and time.time() - shot > 180:
