@@ -32,6 +32,9 @@ if os.name == "nt":
     import ctypes
     ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)  # no idle sleep while this runs
 
+# field tests recorded on the phone itself (its app's own folder): needs no Wi-Fi
+PHONE_DIR = "/data/user/0/io.z2labs.sathunter/files/fieldtests"
+
 saved = 0
 seen = 0
 light_until = 0.0  # no IQ transfers before this time (weak link)
@@ -197,7 +200,7 @@ def signal_in(data):
 
 def listen(m, until, pinned, why):
     """Record and decode one satellite; returns when it goes quiet or sets"""
-    global saved, seen, light_until
+    global seen
     name = m["name"].replace(" ", "_").replace("/", "_")
     sel = {"cmd": "sat_select", "norad": m["norad"]}
     if m.get("tx"):
@@ -209,6 +212,33 @@ def listen(m, until, pinned, why):
     time.sleep(2.5)  # the source restarts after the sweep
     seen = json.loads(get("/aprs?since=0")).get("count", 0)
     log("%s selected (%s), el %.0f, until %s" % (m["name"], why, m.get("el", 0), time.strftime("%H:%M:%S", time.localtime(until))))
+    local = pinned or (why.startswith("heard") and time.time() < light_until)
+    if local:
+        try:
+            a = cmd(cmd="field_start", dir=PHONE_DIR)
+            if not a.get("ok"):  # one left running when the link broke
+                cmd(cmd="field_stop")
+                a = cmd(cmd="field_start", dir=PHONE_DIR)
+            log("  recording on the phone: %s" % json.dumps(a)[:200])
+        except Exception as e:  # noqa: BLE001
+            local = False
+            log("  no recording on the phone: %r" % e)
+    try:
+        follow(m, until, pinned, name)
+    finally:
+        for _ in range(4 if local else 0):
+            try:
+                log("  phone recording ended: %s" % json.dumps(cmd(cmd="field_stop"))[:200])
+                break
+            except Exception as e:  # noqa: BLE001
+                log("  field_stop: %r" % e)
+                time.sleep(5)
+    tried[m["norad"]] = time.time()
+
+
+def follow(m, until, pinned, name):
+    """The receiving part of listen()"""
+    global saved, seen, light_until
     quiet, shot = 0, 0
     while running() and time.time() < until:
         d, burst, line = None, 0.0, 0.0
@@ -225,8 +255,18 @@ def listen(m, until, pinned, why):
                 log("  no IQ for 5 min: %r" % e)
         else:
             time.sleep(CLIP)
-        st = json.loads(get("/status"))
-        new = json.loads(get("/aprs?since=%d" % seen)).get("frames", [])
+        try:
+            st = json.loads(get("/status"))
+            new = json.loads(get("/aprs?since=%d" % seen)).get("frames", [])
+        except Exception as e:  # noqa: BLE001
+            # stay on the satellite: the phone goes on by itself
+            log("  no status: %r" % e)
+            quiet += 0.4
+            if not pinned and quiet >= 3:
+                break
+            time.sleep(5)
+            find_phone()
+            continue
         for f in new:
             seen = max(seen, f.get("n", seen))
             log("  FRAME %s %s>%s raw %s" % (f.get("modem"), f.get("src"), f.get("dst"), f.get("raw") or f.get("tnc2")))
@@ -251,7 +291,6 @@ def listen(m, until, pinned, why):
             break
         if not pinned and pinned_now()[0]:
             break
-    tried[m["norad"]] = time.time()
 
 
 _list = [0, []]
