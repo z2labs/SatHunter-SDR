@@ -46,5 +46,5 @@ Test: [tests/sathunter_rx.rs](../../tests/sathunter_rx.rs).
 
 | File | Satellite | SatHunterSDR |
 |---|---|---|
-| `geoscan6_9k6.wav` | Geoscan-6, two bursts | 2 frames, 72 B |
+| `geoscan6_9k6.wav` | Geoscan-6, two bursts | 1 - 2 frames, 72 B |
 | `innosat16_9k6.wav` | InnoSat16, one burst | 1 frame, 72 B |
