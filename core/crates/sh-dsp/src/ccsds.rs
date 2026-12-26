@@ -372,6 +372,9 @@ pub enum ConvCode {
     NasaDsn,
     CcsdsUninverted,
     NasaDsnUninverted,
+    /// The CCSDS polynomials with mirrored taps (G1 = 0x79, G2 = 0x5B here: the encoder's
+    /// shift register runs the other way), no inversion: Hors 1's 38k4 downlink
+    Mirrored,
 }
 
 impl ConvCode {
@@ -382,6 +385,7 @@ impl ConvCode {
             ConvCode::NasaDsn => [(0x6d, true), (0x4f, false)],
             ConvCode::CcsdsUninverted => [(0x4f, false), (0x6d, false)],
             ConvCode::NasaDsnUninverted => [(0x6d, false), (0x4f, false)],
+            ConvCode::Mirrored => [(0x79, false), (0x5b, false)],
         }
     }
 
@@ -541,7 +545,7 @@ impl SyncCollector {
     }
 }
 
-fn pack(bits: &[u8]) -> Vec<u8> {
+pub(crate) fn pack(bits: &[u8]) -> Vec<u8> {
     bits.chunks(8).map(|c| c.iter().fold(0u8, |a, &b| (a << 1) | (b & 1))).collect()
 }
 

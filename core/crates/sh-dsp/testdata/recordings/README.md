@@ -23,7 +23,8 @@ resampled: 2 x 16-bit WAV (I left, Q right). Tests: [tests/sathunter_rx.rs](../.
 |---|---|---|---|
 | `crimson1_bpsk_2k4.wav` | CRIMSON-1 (100892), 437.125 MHz, 20:30 UTC, 19.2 kS/s | one 3.5 s burst of 2k4 BPSK, AX.25 G3RUH, carrier ~1.7 kHz above the VFO | 5 AX.25 frames 9V1CRM>CQ (`bpsk`) |
 | `asrtu1_bpsk_9k6.wav` | ASRTU-1 (61781), 435.400 MHz, 20:35 UTC, 38.4 kS/s | 9k6 BPSK, CCSDS concatenated (differential, conventional RS), carrier ~1.4 kHz below the VFO | 3 TM frames (SCID 50, VC 2), no RS error (`bpsk`, CCSDS-DIFF) |
-| `foresail1p_ax100_9k6.wav` | FORESAIL-1p (66778), 437.125 MHz, 20:20 UTC, 48 kS/s | 2.8 s with three 9k6 GMSK bursts near the noise floor, AX100 ASM + Golay, ~3 kHz below the VFO | 2 frames starting with OH2F1S here (3 - 4 from the full recording) (`FskIqDecoder` + `ax100_asm`) |
+| `foresail1p_ax100_9k6.wav` | FORESAIL-1p (66778), 437.125 MHz, 20:20 UTC, 48 kS/s | 2.8 s with three 9k6 GMSK bursts near the noise floor, AX100 ASM + Golay, ~3 kHz below the VFO | 2 frames starting with OH2F1S here (4 of 4 from the full recording at the VFO, `examples/burst_iq.rs`) (`FskIqDecoder` + `ax100_asm`) |
+| `hors1_38k4.wav` | Hors 1 (57188), 435.300 MHz, 20:10 UTC, 100 kS/s | 0.9 s of the 38k4 FSK downlink, ~8.5 kHz below the VFO (the app's channel cut at its VFO 435.309631 MHz, 130.25 - 131.15 s) | 97-byte frames, CRC-16/ARC ok (`FskIqDecoder` + `hors38k4`, format in `src/geoscan.rs`) |
 
 ## USP bursts (SatHunterSDR IQ)
 

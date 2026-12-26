@@ -20,7 +20,7 @@ const DC_FAST_BITS: f64 = 64.0;
 const PASSES: usize = 3;
 
 /// Offsets (in bit rates) each burst is demodulated at, around its measured centre
-const TRIES: [f64; 3] = [0.0, -0.04, 0.04];
+const TRIES: [f64; 7] = [0.0, -0.02, 0.02, -0.04, 0.04, -0.06, 0.06];
 
 /// One received HDLC frame with a good CRC.
 #[derive(Debug, Clone, PartialEq)]
@@ -62,6 +62,12 @@ pub struct G3ruhDecoder {
     reported: u64,
     /// AX100 "ASM + Golay" framing instead of G3RUH HDLC (FORESAIL-1p)
     asm: Option<crate::ccsds::AsmGolayDeframer>,
+    /// Geoscan 9k6 CC1125 framing (sync 0x930B51DE, PN9, CRC-16)
+    geo: Option<crate::geoscan::GeoscanDeframer>,
+    /// Hors 1 38k4: soft symbols into a Viterbi decoder, ASM, CRC-16/ARC
+    hors: Option<crate::geoscan::Hors38k4Deframer>,
+    /// mean |sample| at the decisions (scales the soft symbols)
+    amp: f32,
 }
 
 impl G3ruhDecoder {
@@ -92,6 +98,47 @@ impl G3ruhDecoder {
         alt.dc_k = d.dc_k;
         d.alt = Some(Box::new(alt));
         d
+    }
+
+    /// The Geoscan 9k6 framing (CC1125 packets: GEOSCAN-EDELVEIS, Geoscan-1 .. -6, TUSUR-GO ...)
+    /// on the usual G3RUH-style bit recovery (bursts: the fast carrier tracker)
+    pub fn geoscan(fs: f64, baud: f64) -> Self {
+        let mut d = Self::with_params(fs, baud, 0.6, 0.05);
+        d.geo = Some(crate::geoscan::GeoscanDeframer::new());
+        d.dc_k = (DC_FAST_BITS * baud.recip() * fs).recip() as f32;
+        let mut alt = Self::with_params(fs, baud, 0.75, 0.02);
+        alt.geo = Some(crate::geoscan::GeoscanDeframer::new());
+        alt.dc_k = d.dc_k;
+        d.alt = Some(Box::new(alt));
+        d
+    }
+
+    /// Hors 1's 38k4 framing (convolutional code, ASM, CRC-16/ARC): soft decisions into a
+    /// Viterbi decoder. `fs` at least ~4 samples per bit (the burst receiver interpolates).
+    pub fn hors38k4(fs: f64, baud: f64) -> Self {
+        // tuned on the 2026-12-25 recording: +-10 kHz deviation, a filter just over the bit
+        // rate and a slow clock loop
+        let mut d = Self::with_params(fs, baud, 0.7, 0.03);
+        d.hors = Some(crate::geoscan::Hors38k4Deframer::new());
+        d.dc_k = (DC_FAST_BITS * baud.recip() * fs).recip() as f32;
+        let mut alt = Self::with_params(fs, baud, 0.55, 0.03);
+        alt.hors = Some(crate::geoscan::Hors38k4Deframer::new());
+        alt.dc_k = d.dc_k;
+        d.alt = Some(Box::new(alt));
+        d
+    }
+
+    /// The framing's name for labels: "AX.25", "AX100", "Geoscan", "Hors 38k4"
+    pub fn framing(&self) -> &'static str {
+        if self.asm.is_some() {
+            "AX100"
+        } else if self.geo.is_some() {
+            "Geoscan"
+        } else if self.hors.is_some() {
+            "Hors 38k4"
+        } else {
+            "AX.25"
+        }
     }
 
     /// The same detector with the AX100 ASM + Golay framing
@@ -136,6 +183,9 @@ impl G3ruhDecoder {
             samples: 0,
             reported: 0,
             asm: None,
+            geo: None,
+            hors: None,
+            amp: 0.0,
         }
     }
 
@@ -198,7 +248,7 @@ impl G3ruhDecoder {
             self.prev = y;
             self.pll += self.step;
             if self.pll >= 0.5 && self.pll - self.step < 0.5 {
-                self.bit((y > 0.0) as u8);
+                self.decide(y);
             }
             if self.pll >= 1.0 {
                 self.pll -= 1.0;
@@ -213,7 +263,39 @@ impl G3ruhDecoder {
         self.bit(line);
     }
 
+    /// One decision: soft into the Viterbi framing, hard bits into the others
+    fn decide(&mut self, y: f32) {
+        if self.hors.is_some() {
+            self.amp += (y.abs() - self.amp) * 0.01;
+            let v = if self.amp > 0.0 { (y / self.amp).clamp(-3.0, 3.0) } else { 0.0 };
+            let h = self.hors.as_mut().unwrap();
+            h.push(&[v]);
+            self.bad_crc = h.bad;
+            while let Some(f) = h.frames.pop_front() {
+                self.count += 1;
+                self.frames.push_back(f);
+            }
+            while self.alt.is_none() && self.frames.len() > 100 {
+                self.frames.pop_front();
+            }
+            return;
+        }
+        self.bit((y > 0.0) as u8);
+    }
+
     fn bit(&mut self, line: u8) {
+        if let Some(g) = self.geo.as_mut() {
+            g.push_bit(line);
+            self.bad_crc = g.bad;
+            while let Some(f) = g.frames.pop_front() {
+                self.count += 1;
+                self.frames.push_back(f);
+                while self.alt.is_none() && self.frames.len() > 100 {
+                    self.frames.pop_front();
+                }
+            }
+            return;
+        }
         if let Some(a) = self.asm.as_mut() {
             a.push_bit(line);
             self.bad_crc = a.bad;
@@ -321,7 +403,10 @@ pub struct FskIqDecoder {
     blk_n: usize,
     /// last burst's centre (Hz from the channel centre)
     freq: f64,
+    /// how far from the channel centre a burst is searched for
     max_hz: f64,
+    /// interpolation factor before the discriminator (fast rates at a low channel rate)
+    up: usize,
     tmp: Vec<crate::Complex32>,
     filt: Vec<crate::Complex32>,
     disc: Vec<f32>,
@@ -334,8 +419,38 @@ pub struct FskIqDecoder {
 }
 
 impl FskIqDecoder {
-    /// `fs`: channel IQ rate (at least ~3 x the bit rate); `dec` built for that rate
+    /// Rate the bit detector runs at for channel IQ at `fs`: `fs` itself, or `fs` interpolated
+    /// to at least 4 samples per bit (38k4 in a 100 kS/s channel)
+    pub fn dec_rate(fs: f64, baud: f64) -> f64 {
+        fs * Self::up_factor(fs, baud) as f64
+    }
+
+    fn up_factor(fs: f64, baud: f64) -> usize {
+        ((4.0 * baud / fs).ceil() as usize).max(1)
+    }
+
+    /// Search range for the burst centre: +-5 kHz (Doppler prediction errors of a few kHz,
+    /// FORESAIL-1p 2026-12-25: -3.3 kHz), more for fast rates
+    pub fn search_hz(baud: f64) -> f64 {
+        (0.6 * baud).max(5_000.0)
+    }
+
+    /// Channel width the receiver needs around the VFO: the search range both sides plus the
+    /// signal (about 1.5 x the bit rate wide) with room for the channel filter's edge (the
+    /// FORESAIL-1p bursts 3.3 kHz off decode 4 of 4 from 28 kHz up, 2 of 4 at 25 kHz)
+    pub fn channel_bw(baud: f64) -> f64 {
+        2.0 * Self::search_hz(baud) + 2.0 * baud + 2_000.0
+    }
+
+    /// The receiver with a bit detector `mk(rate, baud)` at the right rate
+    pub fn build(fs: f64, baud: f64, mk: fn(f64, f64) -> G3ruhDecoder) -> Self {
+        Self::new(fs, baud, mk(Self::dec_rate(fs, baud), baud))
+    }
+
+    /// `fs`: channel IQ rate; `dec` built for `dec_rate(fs, baud)` (or for `fs` when that is at
+    /// least ~3 x the bit rate)
     pub fn new(fs: f64, baud: f64, dec: G3ruhDecoder) -> Self {
+        let up = ((dec.rate() / fs).round() as usize).max(1);
         FskIqDecoder {
             fs,
             baud,
@@ -350,7 +465,8 @@ impl FskIqDecoder {
             blk_p: 0.0,
             blk_n: 0,
             freq: 0.0,
-            max_hz: 0.6 * baud,
+            max_hz: Self::search_hz(baud).min(0.45 * fs - 0.5 * baud).max(0.3 * baud),
+            up,
             tmp: Vec::new(),
             filt: Vec::new(),
             disc: Vec::new(),
@@ -420,13 +536,27 @@ impl FskIqDecoder {
         }
     }
 
-    /// Discriminator of `x` shifted by `hz` through the narrow filter (into self.disc)
+    /// Discriminator of `x` shifted by `hz` through the narrow filter (into self.disc, at the
+    /// detector's rate). Returns the power-weighted mean frequency (Hz).
     fn demod(&mut self, hz: f64, from: usize) -> f64 {
         let mut nco = crate::Nco::new(hz, self.fs);
         self.tmp.clear();
         self.tmp.extend_from_slice(&self.burst[from..]);
         nco.mix(&mut self.tmp);
-        let mut lp = crate::filter::FirDecim::new(lowpass(self.cut, 0.3 * self.baud, self.fs), 1);
+        let up = self.up;
+        let fsd = self.fs * up as f64;
+        if up > 1 {
+            // zero-stuffing; the low-pass below is the interpolation filter
+            let x = std::mem::take(&mut self.tmp);
+            self.tmp.reserve(x.len() * up);
+            for v in &x {
+                self.tmp.push(v * up as f32);
+                for _ in 1..up {
+                    self.tmp.push(crate::Complex32::new(0.0, 0.0));
+                }
+            }
+        }
+        let mut lp = crate::filter::FirDecim::new(lowpass(self.cut, 0.3 * self.baud, fsd), 1);
         self.filt.clear();
         lp.process(&self.tmp, &mut self.filt);
         self.disc.clear();
@@ -442,7 +572,48 @@ impl FskIqDecoder {
             acc += d as f64 * p;
             w += p;
         }
-        if w > 0.0 { acc / w * self.fs / (2.0 * std::f64::consts::PI) } else { 0.0 }
+        if w > 0.0 { acc / w * fsd / (2.0 * std::f64::consts::PI) } else { 0.0 }
+    }
+
+    /// Coarse centre of the burst from its spectrum: the frequency where a window as wide as
+    /// the signal (1.2 x the bit rate) holds the most power, within +-max_hz. Works however far
+    /// the burst is from where the narrow filter sits (the discriminator mean does not).
+    fn coarse(&self) -> f64 {
+        let res = self.baud / 32.0;
+        let n = ((self.fs / res) as usize).next_power_of_two().clamp(64, 1 << 15);
+        if self.burst.len() < n {
+            return self.freq;
+        }
+        let fft = rustfft::FftPlanner::<f32>::new().plan_fft_forward(n);
+        let win: Vec<f32> = (0..n).map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / n as f32).cos()).collect();
+        let mut psd = vec![0f64; n];
+        let mut buf = vec![crate::Complex32::new(0.0, 0.0); n];
+        let mut k = 0;
+        while k + n <= self.burst.len() {
+            for i in 0..n {
+                buf[i] = self.burst[k + i] * win[i];
+            }
+            fft.process(&mut buf);
+            for i in 0..n {
+                psd[i] += buf[i].norm_sqr() as f64;
+            }
+            k += n / 2;
+        }
+        let bin = self.fs / n as f64;
+        let half = ((0.6 * self.baud / bin).round() as i64).max(1);
+        let lim = (self.max_hz / bin).round() as i64;
+        let at = |j: i64| psd[j.rem_euclid(n as i64) as usize];
+        // sliding window sum over [c - half, c + half]
+        let mut sum: f64 = (-lim - half..=-lim + half).map(at).sum();
+        let (mut best, mut best_c) = (sum, -lim);
+        for c in -lim + 1..=lim {
+            sum += at(c + half) - at(c - half - 1);
+            if sum > best {
+                best = sum;
+                best_c = c;
+            }
+        }
+        best_c as f64 * bin
     }
 
     fn run_burst(&mut self, end: bool) {
@@ -451,23 +622,26 @@ impl FskIqDecoder {
             return;
         }
         self.bursts += 1;
-        // frequency: passes from where the last burst was, each better centred
-        let mut f = self.freq;
+        // frequency: the spectrum's estimate, then passes through the narrow filter, each
+        // better centred
+        let mut f = self.coarse();
         for _ in 0..PASSES {
             let m = self.demod(f, 0);
             f = (f + m).clamp(-self.max_hz, self.max_hz);
         }
         self.freq = f;
+        let fsd = self.fs * self.up as f64;
         // demodulate at the estimate and either side of it (the estimate is a few hundred Hz
         // off on weak bursts); a frame is kept once
         for df in TRIES {
             self.demod(f + df * self.baud, 0);
             let disc = std::mem::take(&mut self.disc);
             self.dec.process(&disc);
-            // a gap of silence between pieces, so frames do not run into each other
+            // a gap of silence between pieces, so frames do not run into each other (and a
+            // Viterbi decoder gives out the bits it holds back: 600 bits)
             self.disc = disc;
             self.disc.clear();
-            self.disc.resize((0.005 * self.fs) as usize, 0.0);
+            self.disc.resize((0.005 * fsd).max(600.0 / self.baud * fsd) as usize, 0.0);
             let gap = std::mem::take(&mut self.disc);
             self.dec.process(&gap);
             self.disc = gap;
