@@ -170,6 +170,8 @@ struct Inner {
     ax100: Mutex<Option<sh_dsp::fsk9600::FskIqDecoder>>,
     /// USP decoder (SPUTNIX / Geoscan GMSK, its frames join the same list)
     usp: Mutex<Option<sh_dsp::usp::UspDecoder>>,
+    /// Geoscan burst decoder: 9k6 CC1125 framing or Hors 1's 38k4 (frames join the same list)
+    geoscan: Mutex<Option<sh_dsp::fsk9600::FskIqDecoder>>,
     /// bit rate SatNOGS lists for the USP downlink (the panel's label until a frame comes)
     usp_tx_baud: Mutex<f64>,
     sstv_pics: Mutex<(u64, VecDeque<sh_dsp::sstv::SstvImage>)>,
@@ -314,6 +316,9 @@ enum Cmd {
     Ax100 { on: bool, baud: Option<f64> },
     /// USP decoder (SPUTNIX / Geoscan GMSK telemetry: UmKA-1, CubeSX-HSE, VIZARD ...) on / off
     Usp { on: bool },
+    /// Geoscan burst decoder on / off, optionally another bit rate (9600: CC1125 framing of
+    /// GEOSCAN-EDELVEIS, Geoscan-1 .. -6 ...; 38400: Hors 1)
+    Geoscan { on: bool, baud: Option<f64> },
     /// Field test: log, channel IQ and screenshots of a live pass into `<dir>/<name>/`
     FieldStart { dir: String, name: Option<String> },
     FieldStop,
@@ -383,6 +388,7 @@ impl Engine {
             bpsk: Mutex::new(None),
             ax100: Mutex::new(None),
             usp: Mutex::new(None),
+            geoscan: Mutex::new(None),
             usp_tx_baud: Mutex::new(0.0),
             sstv_pics: Mutex::new((0, VecDeque::new())),
             quit: AtomicBool::new(false),
@@ -810,6 +816,11 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
             set_usp(i, on);
             i.save();
             Ok(json!({ "usp": on }))
+        }
+        Cmd::Geoscan { on, baud } => {
+            let b = set_geoscan(i, on, baud);
+            i.save();
+            Ok(json!({ "geoscan": on, "baud": b }))
         }
         Cmd::Rfi { nb, nb_threshold_db, auto_notch } => {
             {
@@ -1360,6 +1371,7 @@ fn dsp(i: Arc<Inner>, rx: Receiver<sh_sources::Block>) {
                 smog_feed(&i, d.channel_iq(), d.channel_rate(), p.vfo_hz);
                 bpsk_feed(&i, d.channel_iq(), d.channel_rate(), p.vfo_hz);
                 ax100_feed(&i, d.channel_iq(), d.channel_rate(), p.vfo_hz);
+                geoscan_feed(&i, d.channel_iq(), d.channel_rate(), p.vfo_hz);
                 usp_feed(&i, d.channel_iq(), d.channel_rate(), p.vfo_hz);
             }
             if let Some(f) = lock(&i.field).as_mut() {
@@ -1628,7 +1640,8 @@ fn field_start(i: &Inner, dir: &str, name: Option<String>) -> Result<Value, Stri
         "rate": c.rate, "decimation": c.decimation, "gain_db": c.gain, "ppm": c.ppm, "bias_tee": c.bias_tee,
         "vfo_hz": c.vfo_hz, "mode": c.mode, "bandwidth_hz": c.bw, "auto_demod": c.auto_demod,
         "decoders": { "aprs": c.aprs, "fsk": c.fsk9k6, "fsk_baud": c.fsk_baud, "sstv": c.sstv, "lora": c.lora, "lora_params": lora_params(&c).label(), "smog": c.smog, "smog_variant": c.smog_variant,
-            "bpsk": c.bpsk, "bpsk_baud": c.bpsk_baud, "bpsk_framing": c.bpsk_framing, "ax100": c.ax100, "ax100_baud": c.ax100_baud, "usp": c.usp },
+            "bpsk": c.bpsk, "bpsk_baud": c.bpsk_baud, "bpsk_framing": c.bpsk_framing, "ax100": c.ax100, "ax100_baud": c.ax100_baud, "usp": c.usp,
+            "geoscan": c.geoscan, "geoscan_baud": c.geoscan_baud },
         "station": c.station,
         "satellite": sat.as_ref().map(|(n, s)| json!({ "norad": n, "name": s })),
         "transmitter": tx,
@@ -1678,6 +1691,7 @@ fn field_tick(i: &Inner) {
         "bpsk": st["bpsk"],
         "ax100": st["ax100"],
         "usp": st["usp"],
+        "geoscan": st["geoscan"],
     });
     let mut g = lock(&i.field);
     let Some(f) = g.as_mut() else { return };
@@ -1844,6 +1858,9 @@ fn apply_auto_decoder(i: &Inner, t: &sh_sat::Transmitter) {
     if !matches!(d, AutoDecoder::Ax100(_)) {
         set_ax100(i, false, None);
     }
+    if !matches!(d, AutoDecoder::Geoscan(_)) {
+        set_geoscan(i, false, None);
+    }
     match d {
         AutoDecoder::Usp => {
             set_fsk(i, false, None);
@@ -1866,6 +1883,13 @@ fn apply_auto_decoder(i: &Inner, t: &sh_sat::Transmitter) {
             lock(&i.cfg).aprs = false;
             *lock(&i.aprs) = None;
             set_ax100(i, true, Some(baud));
+        }
+        AutoDecoder::Geoscan(baud) => {
+            set_fsk(i, false, None);
+            set_lora(i, false, None, None, None, None);
+            lock(&i.cfg).aprs = false;
+            *lock(&i.aprs) = None;
+            set_geoscan(i, true, Some(baud));
         }
         AutoDecoder::Smog(v) => {
             set_fsk(i, false, None);
@@ -2298,6 +2322,7 @@ fn status(i: &Inner) -> Value {
         "bpsk": bpsk_status(i, &c),
         "ax100": ax100_status(i, &c),
         "usp": usp_status(i, c.usp),
+        "geoscan": geoscan_status(i, &c),
         "rfi": rfi,
         "update_prerelease": lock(&i.update_req).1,
         "field": lock(&i.field).as_ref().map(|f| f.status(now_unix())),
@@ -2447,6 +2472,8 @@ enum AutoDecoder {
     Bpsk(f64, sh_dsp::bpsk::BpskFraming),
     /// GomSpace AX100 ASM + Golay FSK / GMSK bursts at this bit rate (FORESAIL-1p)
     Ax100(f64),
+    /// Geoscan bursts: 9k6 CC1125 framing, or Hors 1's 38k4 coded frames
+    Geoscan(f64),
     /// USP (SPUTNIX / Geoscan): CCSDS-coded GMSK, all four bit rates at once
     Usp,
     /// Voice, CW, linear: no data decoder
@@ -2520,6 +2547,15 @@ fn special_decoder(t: &sh_sat::Transmitter) -> Option<AutoDecoder> {
         // ASRTU-1: 9k6 BPSK, CCSDS concatenated, differential, conventional RS
         61781 if m.contains("BPSK") || d.contains("BPSK") => {
             return Some(AutoDecoder::Bpsk(9600.0, BpskFraming::parse("CCSDS-DIFF").unwrap()))
+        }
+        // Hors 1 (Geoscan-built): the 38k4 transmitter (SatNOGS "FSK 38400 bd", framing worked
+        // out on SatHunterSDR's recording of 2026-12-25), the 9k6 one taken as the Geoscan
+        // CC1125 framing of its sister satellites (not confirmed on a recording)
+        57188 if m.contains("FSK") || m.contains("MSK") => {
+            return Some(AutoDecoder::Geoscan(if t.baud > 20_000.0 { HORS_BAUD } else { 9600.0 }))
+        }
+        n if sh_dsp::geoscan::is_geoscan_9k6(n) && (m.contains("FSK") || m.contains("MSK")) && (t.baud == 0.0 || t.baud == 9600.0) => {
+            return Some(AutoDecoder::Geoscan(9600.0))
         }
         // FORESAIL-1p: 9k6 GMSK, AX100 ASM + Golay ("Skylink")
         66778 if m.contains("MSK") || m.contains("FSK") => return Some(AutoDecoder::Ax100(if t.baud > 0.0 { t.baud } else { 9600.0 })),
@@ -2850,8 +2886,101 @@ fn bpsk_status(i: &Inner, c: &Config) -> Value {
     })
 }
 
-/// Switch the AX100 ASM + Golay decoder (FORESAIL-1p). Its burst receiver filters for itself,
-/// so the NFM channel only has to hold the bursts with their offset: 2 x baud + 6 kHz.
+/// Hors 1's fast downlink: the Geoscan decoder at this rate uses its 38k4 framing
+const HORS_BAUD: f64 = 38_400.0;
+
+/// Switch the Geoscan burst decoder (9k6 CC1125 framing, or Hors 1's at 38k4). As for AX100 the
+/// NFM channel is widened to hold the bursts anywhere in the search range.
+fn set_geoscan(i: &Inner, on: bool, baud: Option<f64>) -> f64 {
+    let b = {
+        let mut c = lock(&i.cfg);
+        c.geoscan = on;
+        if let Some(b) = baud.filter(|b| (1200.0..=76_800.0).contains(b)) {
+            c.geoscan_baud = b;
+        }
+        c.geoscan_baud
+    };
+    let need = sh_dsp::fsk9600::FskIqDecoder::channel_bw(b);
+    let widen = on && {
+        let c = lock(&i.cfg);
+        c.mode == "NFM" && c.bw < need
+    };
+    if widen {
+        lock(&i.cfg).bw = need;
+        i.bump_params(|p| p.bw = need);
+    }
+    let mut g = lock(&i.geoscan);
+    if !on || g.as_ref().is_some_and(|d| (d.baud() - b).abs() > 0.5) {
+        *g = None;
+    }
+    b
+}
+
+/// The Geoscan decoder's label: "Geoscan 9k6", "Hors 38k4"
+fn geoscan_label(baud: f64) -> String {
+    let k = baud / 1000.0;
+    let r = if (k - k.round()).abs() < 1e-9 { format!("{}k", k as u64) } else { format!("{k}").replacen('.', "k", 1) };
+    if (baud - HORS_BAUD).abs() < 1.0 { format!("Hors {r}") } else { format!("Geoscan {r}") }
+}
+
+/// Run the Geoscan burst decoder on the channel IQ; frames (CRC checked) join the list as hex
+fn geoscan_feed(i: &Inner, iq: &[sh_dsp::Complex32], rate: f64, vfo_hz: f64) {
+    let (on, baud) = {
+        let c = lock(&i.cfg);
+        (c.geoscan, c.geoscan_baud)
+    };
+    if iq.is_empty() || !on {
+        return;
+    }
+    let mut g = lock(&i.geoscan);
+    if g.as_ref().map(|d| (d.rate() - rate).abs() > 1.0 || (d.baud() - baud).abs() > 0.5).unwrap_or(true) {
+        // the burst receiver interpolates to 4 samples per bit; below ~2.2 the signal does not fit
+        if rate < 2.2 * baud {
+            *g = None;
+            return;
+        }
+        let mk: fn(f64, f64) -> sh_dsp::fsk9600::G3ruhDecoder =
+            if (baud - HORS_BAUD).abs() < 1.0 { sh_dsp::fsk9600::G3ruhDecoder::hors38k4 } else { sh_dsp::fsk9600::G3ruhDecoder::geoscan };
+        *g = Some(sh_dsp::fsk9600::FskIqDecoder::build(rate, baud, mk));
+    }
+    let Some(d) = g.as_mut() else { return };
+    d.process_iq(iq);
+    if d.frames.is_empty() {
+        return;
+    }
+    let frames: Vec<sh_dsp::fsk9600::RawFrame> = d.frames.drain(..).collect();
+    drop(g);
+    let now = now_unix();
+    let label = geoscan_label(baud);
+    let mut q = lock(&i.aprs_frames);
+    for fr in &frames {
+        q.0 += 1;
+        let n = q.0;
+        let hex: String = fr.data.iter().map(|b| format!("{b:02x}")).collect();
+        let text = sh_dsp::smog::ascii_runs(&fr.data);
+        q.1.push_back(json!({
+            "n": n, "time": now, "freq_hz": vfo_hz, "src": "", "modem": "geoscan", "baud": baud, "raw": hex, "info": text,
+            "tnc2": format!("[{label} {} B] {}{hex}", fr.data.len(), if text.is_empty() { String::new() } else { format!("{text} | ") }),
+        }));
+    }
+    while q.1.len() > 200 {
+        q.1.pop_front();
+    }
+}
+
+fn geoscan_status(i: &Inner, c: &Config) -> Value {
+    let g = lock(&i.geoscan);
+    let d = g.as_ref();
+    json!({
+        "on": c.geoscan, "baud": c.geoscan_baud, "label": geoscan_label(c.geoscan_baud),
+        "count": d.map(|d| d.count).unwrap_or(0), "bad": d.map(|d| d.dec.bad_crc).unwrap_or(0),
+        "bursts": d.map(|d| d.bursts).unwrap_or(0), "offset_hz": d.map(|d| d.offset_hz()).unwrap_or(0.0),
+    })
+}
+
+/// Switch the AX100 ASM + Golay decoder (FORESAIL-1p). Its burst receiver filters for itself
+/// and searches +-5 kHz around the VFO for each burst, so the NFM channel has to hold the
+/// bursts anywhere in that range (FskIqDecoder::channel_bw: 32.7 kHz at 9k6).
 fn set_ax100(i: &Inner, on: bool, baud: Option<f64>) -> f64 {
     let b = {
         let mut c = lock(&i.cfg);
@@ -2861,7 +2990,7 @@ fn set_ax100(i: &Inner, on: bool, baud: Option<f64>) -> f64 {
         }
         c.ax100_baud
     };
-    let need = 2.0 * b + 6000.0;
+    let need = sh_dsp::fsk9600::FskIqDecoder::channel_bw(b);
     let widen = on && {
         let c = lock(&i.cfg);
         c.mode == "NFM" && c.bw < need
@@ -2889,11 +3018,11 @@ fn ax100_feed(i: &Inner, iq: &[sh_dsp::Complex32], rate: f64, vfo_hz: f64) {
     }
     let mut g = lock(&i.ax100);
     if g.as_ref().map(|d| (d.rate() - rate).abs() > 1.0 || (d.baud() - baud).abs() > 0.5).unwrap_or(true) {
-        if rate < 3.0 * baud {
+        if rate < 2.2 * baud {
             *g = None;
             return;
         }
-        *g = Some(sh_dsp::fsk9600::FskIqDecoder::new(rate, baud, sh_dsp::fsk9600::G3ruhDecoder::ax100_asm(rate, baud)));
+        *g = Some(sh_dsp::fsk9600::FskIqDecoder::build(rate, baud, sh_dsp::fsk9600::G3ruhDecoder::ax100_asm));
     }
     let Some(d) = g.as_mut() else { return };
     d.process_iq(iq);
@@ -3383,6 +3512,33 @@ mod tests {
         assert_eq!(st["ax100"]["bursts"], 0);
         cmd(&e, r#"{"cmd":"ax100","on":false}"#);
         assert_eq!(cmd(&e, r#"{"cmd":"status"}"#)["ax100"]["on"], false);
+    }
+
+    #[test]
+    fn geoscan_satellites_and_switch() {
+        // Hors 1's two SatNOGS entries: the 38k4 one gets the Hors framing, the 9k6 one Geoscan's
+        assert_eq!(special_decoder(&tx(57188, "FSK", 38400.0, "Mode U - Transmitter")), Some(AutoDecoder::Geoscan(38_400.0)));
+        assert_eq!(special_decoder(&tx(57188, "FSK", 9600.0, "Mode U - FSK 9K6")), Some(AutoDecoder::Geoscan(9600.0)));
+        // gr-satellites' GEOSCAN framing: GEOSCAN-EDELVEIS, Geoscan-1
+        assert_eq!(special_decoder(&tx(53385, "FSK", 9600.0, "9k6 FSK")), Some(AutoDecoder::Geoscan(9600.0)));
+        assert_eq!(special_decoder(&tx(64880, "GFSK", 0.0, "Mode U - Telemetry")), Some(AutoDecoder::Geoscan(9600.0)));
+        assert_eq!(special_decoder(&tx(64880, "CW", 0.0, "CW beacon")), None);
+        assert_eq!(geoscan_label(38_400.0), "Hors 38k4");
+        assert_eq!(geoscan_label(9600.0), "Geoscan 9k6");
+        let d = tmpdir("geoscan");
+        write_iss(&d);
+        Config { update_days: 0.0, ..Config::default() }.save(&d.join("config.json"));
+        let e = Engine::new(&d);
+        cmd(&e, r#"{"cmd":"mode","mode":"NFM","bw":12500}"#);
+        let r = cmd(&e, r#"{"cmd":"geoscan","on":true,"baud":38400}"#);
+        assert_eq!(r["baud"].as_f64(), Some(38_400.0), "{r}");
+        let st = cmd(&e, r#"{"cmd":"status"}"#);
+        assert_eq!(st["geoscan"]["on"], true);
+        assert_eq!(st["geoscan"]["label"], "Hors 38k4");
+        // the channel holds the 38k4 signal anywhere in its +-23 kHz search range
+        assert!(st["bw"].as_f64().unwrap() >= 120_000.0, "{}", st["bw"]);
+        cmd(&e, r#"{"cmd":"geoscan","on":false}"#);
+        assert_eq!(cmd(&e, r#"{"cmd":"status"}"#)["geoscan"]["on"], false);
     }
 
     #[test]
