@@ -156,6 +156,8 @@ struct Inner {
     sstv: Mutex<Option<sh_dsp::sstv::SstvDecoder>>,
     /// 9600 bd G3RUH decoder (its frames join the AX.25 list and the plugins)
     fsk: Mutex<Option<sh_dsp::fsk9600::G3ruhDecoder>>,
+    /// Non-AX.25 frames waiting for a second one of their kind (confirm_raw)
+    fsk_unsure: Mutex<VecDeque<sh_dsp::fsk9600::RawFrame>>,
     /// LoRa decoder with its own mixer (frames join the same list)
     lora: Mutex<Option<LoraRx>>,
     /// the receiver's rate is below the LoRa bandwidth (ESP boards): the decoder cannot run
@@ -376,6 +378,7 @@ impl Engine {
             plugins: Mutex::new(None),
             sstv: Mutex::new(None),
             fsk: Mutex::new(None),
+            fsk_unsure: Mutex::new(VecDeque::new()),
             lora: Mutex::new(None),
             lora_low: AtomicBool::new(false),
             lora_rf: Mutex::new((0.0, 0.0)),
@@ -2396,6 +2399,37 @@ fn aprs_feed(i: &Inner, audio: &[f32], vfo_hz: f64) {
     }
 }
 
+/// Noise passes the 16-bit CRC now and then (twice in 6 minutes at 19k2 on 2026-12-26), so a frame
+/// that is not AX.25 only counts once a second one starts with the same two bytes (its protocol's
+/// header); then both are given out. AX.25 frames have callsigns to check and pass at once.
+fn confirm_raw(unsure: &mut VecDeque<sh_dsp::fsk9600::RawFrame>, frames: Vec<sh_dsp::fsk9600::RawFrame>) -> Vec<sh_dsp::fsk9600::RawFrame> {
+    let mut out = Vec::new();
+    for f in frames {
+        if f.ax25.is_some() {
+            out.push(f);
+            continue;
+        }
+        if f.data.len() < 4 {
+            continue;
+        }
+        if let Some(k) = unsure.iter().position(|u| u.data[..2] == f.data[..2]) {
+            // The earlier one stays as the pattern, emptied of its body once it was given out
+            if unsure[k].data.len() > 2 {
+                let first = unsure[k].clone();
+                unsure[k].data.truncate(2);
+                out.push(first);
+            }
+            out.push(f);
+        } else {
+            unsure.push_back(f);
+            if unsure.len() > 32 {
+                unsure.pop_front();
+            }
+        }
+    }
+    out
+}
+
 /// Run the 9600 bd G3RUH decoder on the FM discriminator. AX.25 frames join the APRS / AX.25
 /// list (and the plugins) like the AFSK ones; other frames with a good CRC (AX.100, CSP) are
 /// listed raw, as hex.
@@ -2407,6 +2441,7 @@ fn fsk_feed(i: &Inner, disc: &[f32], rate: f64, vfo_hz: f64) {
     let mut g = lock(&i.fsk);
     if g.as_ref().map(|d| (d.rate() - rate).abs() > 1.0 || (d.baud() - baud).abs() > 0.5).unwrap_or(true) {
         *g = Some(sh_dsp::fsk9600::G3ruhDecoder::with_rate(rate, baud));
+        lock(&i.fsk_unsure).clear();
     }
     let Some(d) = g.as_mut() else { return };
     d.process(disc);
@@ -2415,6 +2450,10 @@ fn fsk_feed(i: &Inner, disc: &[f32], rate: f64, vfo_hz: f64) {
     }
     let frames: Vec<sh_dsp::fsk9600::RawFrame> = d.frames.drain(..).collect();
     drop(g);
+    let frames = confirm_raw(&mut lock(&i.fsk_unsure), frames);
+    if frames.is_empty() {
+        return;
+    }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_secs_f64()).unwrap_or(0.0);
     {
         let mut q = lock(&i.aprs_frames);
@@ -3477,6 +3516,19 @@ mod tests {
         let ups = tail.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f64;
         let hz = ups * sh_dsp::demod::AUDIO_RATE / tail.len() as f64;
         assert!((hz - 1500.0).abs() < 20.0, "{hz}");
+    }
+
+    #[test]
+    fn single_non_ax25_frames_do_not_count() {
+        let f = |d: &[u8]| sh_dsp::fsk9600::RawFrame { data: d.to_vec(), ax25: None };
+        let mut u = VecDeque::new();
+        // The two false ones of the ITUPSAT-1 pass
+        assert!(confirm_raw(&mut u, vec![f(&[0x13, 0x2d, 0xda, 0x44, 0x31])]).is_empty());
+        assert!(confirm_raw(&mut u, vec![f(&[0x78, 0x0d, 0x52, 0x5f, 0x9b])]).is_empty());
+        // Real ones (NORAD 98914: 85 00 85 00 ...) come out from the second on, the first included
+        assert!(confirm_raw(&mut u, vec![f(&[0x85, 0, 0x85, 0, 1])]).is_empty());
+        assert_eq!(confirm_raw(&mut u, vec![f(&[0x85, 0, 0x85, 0, 2])]).len(), 2);
+        assert_eq!(confirm_raw(&mut u, vec![f(&[0x85, 0, 0x85, 0, 3])]).len(), 1);
     }
 
     #[test]
