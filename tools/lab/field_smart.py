@@ -12,7 +12,8 @@ The phone and the antenna are left outside. This program, on a PC in the same ne
 4. pins the satellites in PIN_SATS for their whole pass.
 Clips without any signal are deleted (not for pinned satellites). Stop it with a file OUTDIR/STOP.
 """
-import json, os, struct, sys, time, urllib.request
+import json, os, re, socket, struct, subprocess, sys, time, urllib.request
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 ip, pin, end, out = sys.argv[1:5]
@@ -22,13 +23,17 @@ STOP = os.path.join(out, "STOP")
 T_END = time.mktime(time.strptime(end, "%Y-%m-%dT%H:%M"))
 CLIP, MAX_GB = 20, 60.0
 CENTRES = (435.85e6, 437.45e6)
-PIN_SATS = {57188}  # Hors 1: its telemetry is being worked out
+PIN_SATS = {57188, 61753, 61754}  # Hors 1, 3, 4: their telemetry is being worked out
 # decoder to switch on after selecting (Hors 1 is listed at 9k6 first, but was heard at 38k4)
-DECODER = {57188: {"cmd": "geoscan", "on": True, "baud": 38400}}
+# (Hors 3 and 4: assumed to be the same)
+DECODER = {n: {"cmd": "geoscan", "on": True, "baud": 38400} for n in PIN_SATS}
 FAMILY = ("GEOSCAN", "INNOSAT", "HORS", "YARILO", "ALFEROV", "HORIZON", "COLIBRI", "STRATOSAT", "TUSUR", "VIZARD", "HADES")
 if os.name == "nt":
     import ctypes
     ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)  # no idle sleep while this runs
+
+# field tests recorded on the phone itself (its app's own folder): needs no Wi-Fi
+PHONE_DIR = "/data/user/0/io.z2labs.sathunter/files/fieldtests"
 
 saved = 0
 seen = 0
@@ -49,7 +54,17 @@ def get(path, timeout=20):
 
 
 def fetch(path, timeout):
-    return urllib.request.urlopen("%s%s%spin=%s" % (BASE, path, "&" if "?" in path else "?", pin), timeout=timeout).read()
+    """`timeout` is for the whole answer, not only for each packet (a slow link trickles)"""
+    end_t = time.time() + timeout
+    out_b = bytearray()
+    with urllib.request.urlopen("%s%s%spin=%s" % (BASE, path, "&" if "?" in path else "?", pin), timeout=timeout) as r:
+        while True:
+            b = r.read(65536)
+            if not b:
+                return bytes(out_b)
+            out_b += b
+            if time.time() > end_t:
+                raise TimeoutError("slow link: %.1f MB in %d s" % (len(out_b) / 1e6, timeout))
 
 
 def cmd(**k):
@@ -61,6 +76,36 @@ def log(s):
     line = time.strftime("%m-%d %H:%M:%S ") + s
     print(line, flush=True)
     open(os.path.join(out, "field_smart.log"), "a", encoding="utf-8").write(line + "\n")
+
+
+def find_phone():
+    """The phone may have moved: to its own hotspot (then it is this PC's gateway) or to another
+    router (then it is somewhere in this PC's /24 networks)"""
+    global BASE
+    ips = [ip]
+    try:
+        t = subprocess.run(["route", "print", "-4", "0.0.0.0"] if os.name == "nt" else ["ip", "route"], capture_output=True, text=True, errors="replace").stdout
+        ips += re.findall(r"0\.0\.0\.0\s+0\.0\.0\.0\s+(\d+\.\d+\.\d+\.\d+)", t) + re.findall(r"default via (\S+)", t)
+    except OSError:
+        pass
+    nets = {a.rsplit(".", 1)[0] for a in socket.gethostbyname_ex(socket.gethostname())[2] if a.startswith(("192.168.", "172."))}
+
+    def is_open(a):
+        with socket.socket() as s:
+            s.settimeout(1.5)
+            return a if s.connect_ex((a, 8765)) == 0 else None
+
+    with ThreadPoolExecutor(64) as ex:
+        ips += [a for a in ex.map(is_open, ["%s.%d" % (n, k) for n in sorted(nets) for k in range(1, 255)]) if a]
+    for a in dict.fromkeys(ips):
+        try:
+            urllib.request.urlopen("http://%s:8765/status?pin=%s" % (a, pin), timeout=8).read()
+        except Exception:  # noqa: BLE001
+            continue
+        if BASE != "http://%s:8765" % a:
+            BASE = "http://%s:8765" % a
+            log("phone found at %s" % a)
+        return
 
 
 def running():
@@ -155,7 +200,7 @@ def signal_in(data):
 
 def listen(m, until, pinned, why):
     """Record and decode one satellite; returns when it goes quiet or sets"""
-    global saved, seen, light_until
+    global seen
     name = m["name"].replace(" ", "_").replace("/", "_")
     sel = {"cmd": "sat_select", "norad": m["norad"]}
     if m.get("tx"):
@@ -167,13 +212,40 @@ def listen(m, until, pinned, why):
     time.sleep(2.5)  # the source restarts after the sweep
     seen = json.loads(get("/aprs?since=0")).get("count", 0)
     log("%s selected (%s), el %.0f, until %s" % (m["name"], why, m.get("el", 0), time.strftime("%H:%M:%S", time.localtime(until))))
+    local = pinned or (why.startswith("heard") and time.time() < light_until)
+    if local:
+        try:
+            a = cmd(cmd="field_start", dir=PHONE_DIR)
+            if not a.get("ok"):  # one left running when the link broke
+                cmd(cmd="field_stop")
+                a = cmd(cmd="field_start", dir=PHONE_DIR)
+            log("  recording on the phone: %s" % json.dumps(a)[:200])
+        except Exception as e:  # noqa: BLE001
+            local = False
+            log("  no recording on the phone: %r" % e)
+    try:
+        follow(m, until, pinned, name)
+    finally:
+        for _ in range(4 if local else 0):
+            try:
+                log("  phone recording ended: %s" % json.dumps(cmd(cmd="field_stop"))[:200])
+                break
+            except Exception as e:  # noqa: BLE001
+                log("  field_stop: %r" % e)
+                time.sleep(5)
+    tried[m["norad"]] = time.time()
+
+
+def follow(m, until, pinned, name):
+    """The receiving part of listen()"""
+    global saved, seen, light_until
     quiet, shot = 0, 0
     while running() and time.time() < until:
         d, burst, line = None, 0.0, 0.0
         if time.time() > light_until:
             t = time.time()
             try:
-                d = get("/iq?secs=%d" % CLIP, CLIP + 45)
+                d = get("/iq?secs=%d" % CLIP, CLIP + 40)
                 burst, line = signal_in(d)
                 if time.time() - t > CLIP + 35:
                     raise TimeoutError("slow link")
@@ -183,8 +255,18 @@ def listen(m, until, pinned, why):
                 log("  no IQ for 5 min: %r" % e)
         else:
             time.sleep(CLIP)
-        st = json.loads(get("/status"))
-        new = json.loads(get("/aprs?since=%d" % seen)).get("frames", [])
+        try:
+            st = json.loads(get("/status"))
+            new = json.loads(get("/aprs?since=%d" % seen)).get("frames", [])
+        except Exception as e:  # noqa: BLE001
+            # stay on the satellite: the phone goes on by itself
+            log("  no status: %r" % e)
+            quiet += 0.4
+            if not pinned and quiet >= 3:
+                break
+            time.sleep(5)
+            find_phone()
+            continue
         for f in new:
             seen = max(seen, f.get("n", seen))
             log("  FRAME %s %s>%s raw %s" % (f.get("modem"), f.get("src"), f.get("dst"), f.get("raw") or f.get("tnc2")))
@@ -209,7 +291,6 @@ def listen(m, until, pinned, why):
             break
         if not pinned and pinned_now()[0]:
             break
-    tried[m["norad"]] = time.time()
 
 
 _list = [0, []]
@@ -248,6 +329,7 @@ while running():
         listen(m, m["los"] - 10 if m["los"] else time.time() + 600, False, why)
     except Exception as e:  # noqa: BLE001
         log("  error: %r" % e)
-        time.sleep(10)
+        time.sleep(5)
+        find_phone()
 log("END heard: %s" % json.dumps(heard))
 log("END frames by NORAD id: %s" % json.dumps({k: v for k, v in total.items() if v}))
