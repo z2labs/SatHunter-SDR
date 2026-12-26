@@ -143,12 +143,23 @@ private fun Saver(st: Status, detail: SatDetail?, onWake: () -> Unit) {
     }
 }
 
-/** "battery 83 % charging" from the sticky battery broadcast (no receiver needed). */
-private fun battery(ctx: Context): String? {
+data class Battery(val pct: Double, val volts: Double, val tempC: Double, val charging: Boolean)
+
+/** From the sticky battery broadcast (no receiver needed). */
+fun readBattery(ctx: Context): Battery? {
     val i: Intent = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return null
     val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
     val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
     if (level < 0 || scale <= 0) return null
-    val plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
-    return "battery ${level * 100 / scale} %" + if (plugged) " charging" else ""
+    return Battery(
+        pct = 100.0 * level / scale,
+        volts = i.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) / 1000.0,
+        tempC = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0,
+        charging = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0,
+    )
+}
+
+/** "battery 83 % 4.05 V charging" */
+private fun battery(ctx: Context): String? = readBattery(ctx)?.let {
+    "battery %.0f %% %.2f V".format(java.util.Locale.ROOT, it.pct, it.volts) + if (it.charging) " charging" else ""
 }

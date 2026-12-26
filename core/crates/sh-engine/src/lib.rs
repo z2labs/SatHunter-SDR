@@ -146,6 +146,7 @@ struct Inner {
     /// Lab link screenshots: the app grabs its window when `screenshot_req` grows and writes it
     /// to `<dir>/lab_screen.jpg`, then reports `screenshot_done`
     pub(crate) screenshot_req: AtomicU64,
+    battery: Mutex<Option<Value>>,
     pub(crate) screenshot_done: AtomicU64,
     /// APRS: the decoder (when on) and the frames decoded so far (total count, last ones)
     aprs: Mutex<Option<sh_dsp::afsk::AfskDecoder>>,
@@ -287,6 +288,8 @@ enum Cmd {
     UtcOffset { minutes: i32 },
     /// The app has written `<dir>/lab_screen.jpg` for screenshot request `n`
     ScreenshotDone { n: u64 },
+    /// The phone's battery, from the app every 10 s: in the status, the field test log and the lab log
+    Battery { pct: f64, volts: f64, temp_c: f64, charging: bool },
     LabStop,
     /// APRS / AX.25 decoder (AFSK 1200 on the FM audio) on / off (remembered)
     Aprs { on: bool },
@@ -372,6 +375,7 @@ impl Engine {
             decim: std::sync::atomic::AtomicUsize::new(1),
             update_req: Mutex::new((0, true)),
             screenshot_req: AtomicU64::new(0),
+            battery: Mutex::new(None),
             screenshot_done: AtomicU64::new(0),
             aprs: Mutex::new(None),
             aprs_frames: Mutex::new((0, VecDeque::new())),
@@ -726,6 +730,15 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
         Cmd::LabStart { port } => lab::start(i, port),
         Cmd::ScreenshotDone { n } => {
             i.screenshot_done.fetch_max(n, Ordering::SeqCst);
+            Ok(json!({}))
+        }
+        Cmd::Battery { pct, volts, temp_c, charging } => {
+            let old = lock(&i.battery).replace(json!({ "pct": pct, "volts": volts, "temp_c": temp_c, "charging": charging }));
+            // The lab log gets a line for each percent and when the charger comes or goes
+            let changed = old.as_ref().is_none_or(|o| o["pct"].as_f64() != Some(pct) || o["charging"].as_bool() != Some(charging));
+            if changed {
+                lab::log(i, format!("battery {pct:.0} %, {volts:.2} V, {temp_c:.0} C{}", if charging { ", charging" } else { "" }));
+            }
             Ok(json!({}))
         }
         Cmd::UtcOffset { minutes } => {
@@ -1704,7 +1717,7 @@ fn field_tick(i: &Inner) {
     let snap = json!({
         "t": now_unix(),
         "vfo_hz": st["vfo_hz"], "center_hz": st["center_hz"], "mode": st["mode"], "bw": st["bw"], "gain": st["gain"],
-        "level_db": st["level_db"], "dropped": st["dropped"], "source_status": st["source_status"],
+        "level_db": st["level_db"], "dropped": st["dropped"], "battery": st["battery"], "source_status": st["source_status"],
         "tracking": tracking, "user_offset_hz": offset,
         "look": det.get("look").cloned().unwrap_or(Value::Null),
         "aprs": { "count": st["aprs"]["count"], "bad_crc": st["aprs"]["bad_crc"] },
@@ -2322,6 +2335,7 @@ fn status(i: &Inner) -> Value {
         "spectrum_only": o.gapped,
         "esp": esp_status(i),
         "dropped": dropped,
+        "battery": lock(&i.battery).clone(),
         "source_status": lock(&i.source).as_ref().map(|s| s.status()).unwrap_or_default(),
         "source_name": lock(&i.source).as_ref().map(|s| s.info().name).unwrap_or_default(),
         "devices": lock(&i.devices).iter().map(|d| d.kind).collect::<Vec<_>>(),
@@ -3516,6 +3530,18 @@ mod tests {
         let ups = tail.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f64;
         let hz = ups * sh_dsp::demod::AUDIO_RATE / tail.len() as f64;
         assert!((hz - 1500.0).abs() < 20.0, "{hz}");
+    }
+
+    #[test]
+    fn battery_is_in_the_status() {
+        let d = tmpdir("battery");
+        write_iss(&d);
+        Config { update_days: 0.0, ..Config::default() }.save(&d.join("config.json"));
+        let e = Engine::new(&d);
+        assert!(cmd(&e, r#"{"cmd":"status"}"#)["battery"].is_null());
+        assert_eq!(cmd(&e, r#"{"cmd":"battery","pct":48,"volts":3.81,"temp_c":17.5,"charging":false}"#)["ok"], true);
+        let b = cmd(&e, r#"{"cmd":"status"}"#)["battery"].clone();
+        assert_eq!((b["pct"].as_f64(), b["volts"].as_f64(), b["charging"].as_bool()), (Some(48.0), Some(3.81), Some(false)));
     }
 
     #[test]

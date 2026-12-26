@@ -491,6 +491,9 @@ class Engine(dataDir: String) {
         _sstvPic.value = android.graphics.Bitmap.createBitmap(px, w, h, android.graphics.Bitmap.Config.ARGB_8888)
     }
     fun decimation(factor: Int) = async("decimation", JSONObject().put("factor", factor))
+    fun battery(b: io.z2labs.sathunter.ui.Battery) = async(
+        "battery", JSONObject().put("pct", b.pct).put("volts", b.volts).put("temp_c", b.tempC).put("charging", b.charging),
+    )
     fun screenshotDone(n: Long) = async("screenshot_done", JSONObject().put("n", n))
     fun filter(f: FilterState) = async("filter", JSONObject().put("filter", f.toJson())) { refreshList() }
     fun favourite(norad: Long, on: Boolean) = async("favourite", JSONObject().put("norad", norad).put("on", on)) { refreshList() }
