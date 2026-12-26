@@ -168,9 +168,17 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(Unit) { if (BuildConfig.SELF_UPDATE) updater.check() }
         // The lab link's /screenshot: grab this window (PixelCopy sees what is on screen,
         // the spectrum's surfaces included) and hand the JPEG to the engine
+        var shot by remember { mutableStateOf(false) }
         LaunchedEffect(st.screenshotReq) {
             val n = st.screenshotReq
-            if (n > 0) grabScreen(java.io.File(filesDir, "lab_screen.jpg")) { engine.screenshotDone(n) }
+            if (n > 0) {
+                // without the screen saver's summary: the picture is for the spectrum
+                shot = true
+                kotlinx.coroutines.delay(400)
+                grabScreen(java.io.File(filesDir, "lab_screen.jpg")) { engine.screenshotDone(n) }
+                kotlinx.coroutines.delay(600)
+                shot = false
+            }
         }
         // Battery level and voltage into the status and the field test log
         LaunchedEffect(Unit) {
@@ -236,7 +244,7 @@ class MainActivity : ComponentActivity() {
 
         // Landscape: the tabs go to a slim rail on the side, the height is for the plot
         val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-        ScreenGuard(guardMin, st, detail) {
+        ScreenGuard(guardMin, st, detail, hidden = shot) {
         Scaffold(
             containerColor = Bg,
             topBar = {

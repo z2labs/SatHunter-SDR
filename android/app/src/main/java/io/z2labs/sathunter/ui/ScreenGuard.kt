@@ -47,10 +47,13 @@ import kotlin.random.Random
  * last decode, battery) drifts to a new place every 20 s so no pixel stays lit. A tap wakes it.
  * The receiver, the decoders and the lab link keep running underneath.
  *
+ * `hidden`: leave the summary out for a moment (a lab link screenshot shows the spectrum under it;
+ * the backlight stays dim).
+ *
  * Wrap the whole app in it: touches pass through to the content (they only reset the timer).
  */
 @Composable
-fun ScreenGuard(minutes: Int, st: Status, detail: SatDetail?, content: @Composable () -> Unit) {
+fun ScreenGuard(minutes: Int, st: Status, detail: SatDetail?, hidden: Boolean = false, content: @Composable () -> Unit) {
     var lastTouch by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var asleep by remember { mutableStateOf(false) }
     val activity = LocalContext.current as? Activity
@@ -81,7 +84,7 @@ fun ScreenGuard(minutes: Int, st: Status, detail: SatDetail?, content: @Composab
         },
     ) {
         content()
-        if (asleep) Saver(st, detail) { lastTouch = System.currentTimeMillis() }
+        if (asleep && !hidden) Saver(st, detail) { lastTouch = System.currentTimeMillis() }
     }
 }
 
