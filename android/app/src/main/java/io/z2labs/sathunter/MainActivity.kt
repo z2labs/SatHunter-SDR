@@ -270,6 +270,7 @@ class MainActivity : ComponentActivity() {
                         onRecord = { recorder.toggle(st.recording != null) },
                         onField = { field.toggle(st.field != null) },
                         onCompass = { setCompass(!compassOn) },
+                        onNotch = { f -> if (st.rfi.manual.any { kotlin.math.abs(it - f) < 2_000.0 }) engine.notchRemove(f) else engine.notchAdd(f) },
                         onDecoderOff = { k ->
                             when (k) {
                                 "sstv" -> engine.sstv(false)
