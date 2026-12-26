@@ -84,7 +84,7 @@ def sweep():
         marks = json.loads(get("/status"))["markers"]
         keep["m%d" % len(keep)] = json.dumps([{k: m[k] for k in ("name", "norad", "freq", "el")} for m in marks if m["el"] >= 5])
         for m in marks:
-            if m["el"] < 5 or abs(m["freq"] - c) > 1.05e6 or abs(m["freq"] - c) < 3e3:
+            if m["el"] < 5 or m["freq"] > 438.05e6 or abs(m["freq"] - c) > 1.05e6 or abs(m["freq"] - c) < 3e3:
                 continue
             up.setdefault(m["norad"], m)
             # linear transponders: the whole passband
@@ -93,11 +93,15 @@ def sweep():
             still = {x for h in hot_history[-6:] for x in h if sum(x in g or x - 1 in g or x + 1 in g for g in hot_history[-6:]) >= 3}
             k = [i for i in k if not still & {int(f[i] // 1500) - 1, int(f[i] // 1500), int(f[i] // 1500) + 1}]
             if len(k) and snr[k].max() > 6:
-                found.append((float(snr[k].max()), m))
+                top = snr[k].max()
+                wide = sum(snr[i] > max(5.0, top - 8) for i in k) * s["rate"] / s["bins"] > 2200
+                # a wide signal belongs to the data transmitter, a line to the CW beacon
+                fits = wide != (m["mode"] == "CW")
+                found.append((float(top), dict(m, fits=fits)))
     hot_history.append(cells)
     np.savez_compressed(os.path.join(out, "sweep_%s.npz" % time.strftime("%m%d-%H%M%S")), t=time.time(), **keep)
     found = [(s * weight(m["name"], m["norad"]) * (0.3 if time.time() - tried.get(m["norad"], 0) < 240 else 1), m, s) for s, m in found]
-    found.sort(key=lambda x: -x[0])
+    found.sort(key=lambda x: (-round(x[0], 3), not x[1]["fits"]))
     cmd(cmd="decimation", factor=8)
     return found, list(up.values())
 
@@ -203,7 +207,7 @@ while running():
             _list[0] = 0
             continue
         found, up = sweep()
-        log("sweep: %d satellites up, heard: %s" % (len(up), ", ".join("%s %.1f dB" % (m["name"], s) for _, m, s in found[:6]) or "none"))
+        log("sweep: %d satellites up, heard: %s" % (len(up), ", ".join("%s %s %.1f dB" % (m["name"], m["mode"], s) for _, m, s in found[:6]) or "none"))
         if found:
             m, why = found[0][1], "heard %.1f dB" % found[0][2]
         else:

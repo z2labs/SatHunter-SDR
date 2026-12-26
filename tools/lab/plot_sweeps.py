@@ -43,7 +43,7 @@ for (name, fr), m in sorted(last.items(), key=lambda q: q[1]["freq"]):
     used.append((fr, y))
     a.axvline(fr / 1e6, color="#d0702b", lw=0.6, alpha=0.6)
     a.text(fr / 1e6 + 0.004, y, "%s %.0f°" % (name, m["el"]), fontsize=7.5, color="#7a3d10")
-b.imshow(R, aspect="auto", cmap="magma", vmin=0, vmax=22, extent=[lo / 1e6, hi / 1e6, len(R), 0], interpolation="nearest")
+b.imshow(R, aspect="auto", cmap="magma", vmin=0.5, vmax=8, extent=[lo / 1e6, hi / 1e6, len(R), 0], interpolation="nearest")
 step = max(1, len(R) // 14)
 b.set_yticks(np.arange(0, len(R), step) + 0.5, [time.strftime("%H:%M", time.localtime(t)) for t in times[::step]])
 b.set_xlabel("MHz"), b.set_ylabel("sweep (local time)")
