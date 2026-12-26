@@ -291,7 +291,7 @@ fun SettingsScreen(
                 Text(
                     "A narrow strong carrier that stays on one frequency for seconds while the satellite drifts with Doppler is a local transmitter: " +
                         "it gets a 250 Hz notch when it is in or near the channel (4 at most). The satellite's own frequency is never notched. " +
-                        "Long press on the spectrum for a manual notch there (again to remove it).",
+                        "Long press on the waterfall for a manual notch there (again to remove it); a long press on the spectrum reads out the level.",
                     color = Dim, fontSize = 12.sp,
                 )
             }
