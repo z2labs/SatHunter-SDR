@@ -4,6 +4,8 @@
 pub use rustfft::num_complex::Complex32;
 
 pub mod afsk;
+pub mod bpsk;
+pub mod ccsds;
 pub mod channel;
 pub mod cw;
 pub mod demod;

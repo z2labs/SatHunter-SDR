@@ -66,6 +66,17 @@ pub struct Config {
     pub smog: bool,
     /// Its framing: "MRC-100" (HUNITY, MRC-100), "SMOG-1", "SMOG-P" (SMOG-P, ATL-1)
     pub smog_variant: String,
+    /// BPSK decoder (Costas loop, Gardner clock) on the channel IQ
+    pub bpsk: bool,
+    /// Its symbol rate
+    pub bpsk_baud: f64,
+    /// Its framing: "G3RUH" (AX.25 G3RUH: CRIMSON-1), "CCSDS-DIFF" (CCSDS concatenated,
+    /// differential, conventional RS: ASRTU-1), "CCSDS" (CCSDS concatenated, dual-basis RS)
+    pub bpsk_framing: String,
+    /// GomSpace AX100 "ASM + Golay" burst decoder (FORESAIL-1p) on the channel IQ
+    pub ax100: bool,
+    /// Its bit rate
+    pub ax100_baud: f64,
     /// USP decoder (SPUTNIX / Geoscan GMSK telemetry, all four bit rates at once) on the channel IQ
     pub usp: bool,
     /// Terrestrial APRS mode: fixed frequency, no Doppler tracking, the generic APRS plugins
@@ -128,6 +139,11 @@ impl Default for Config {
             lora_sync: 0x12,
             smog: false,
             smog_variant: "MRC-100".into(),
+            bpsk: false,
+            bpsk_baud: 2400.0,
+            bpsk_framing: "G3RUH".into(),
+            ax100: false,
+            ax100_baud: 9600.0,
             usp: false,
             ground_aprs: false,
             ground_aprs_hz: 144.800e6,

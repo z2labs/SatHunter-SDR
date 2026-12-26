@@ -14,6 +14,17 @@ FM-demodulated audio, 48 kHz, 16-bit mono WAV. Tests: [tests/smog.rs](../../test
 HUNITY and MRC-100 use the same RA code with their own sync word and CRC ("MRC-100 RA"); no recording of them
 was reachable when the decoder was written, so they are covered by synthetic frames in `src/smog.rs`.
 
+## SatHunterSDR recordings (2026-12-25)
+
+Channel IQ clips cut from the app's own IQ recordings (RTL-SDR, Moxon, Budapest), mixed to 0 Hz at the VFO and
+resampled: 2 x 16-bit WAV (I left, Q right). Tests: [tests/sathunter_rx.rs](../../tests/sathunter_rx.rs).
+
+| File | Satellite | What is in it | SatHunterSDR |
+|---|---|---|---|
+| `crimson1_bpsk_2k4.wav` | CRIMSON-1 (100892), 437.125 MHz, 20:30 UTC, 19.2 kS/s | one 3.5 s burst of 2k4 BPSK, AX.25 G3RUH, carrier ~1.7 kHz above the VFO | 5 AX.25 frames 9V1CRM>CQ (`bpsk`) |
+| `asrtu1_bpsk_9k6.wav` | ASRTU-1 (61781), 435.400 MHz, 20:35 UTC, 38.4 kS/s | 9k6 BPSK, CCSDS concatenated (differential, conventional RS), carrier ~1.4 kHz below the VFO | 3 TM frames (SCID 50, VC 2), no RS error (`bpsk`, CCSDS-DIFF) |
+| `foresail1p_ax100_9k6.wav` | FORESAIL-1p (66778), 437.125 MHz, 20:20 UTC, 48 kS/s | 2.8 s with three 9k6 GMSK bursts near the noise floor, AX100 ASM + Golay, ~3 kHz below the VFO | 2 frames starting with OH2F1S here (3 - 4 from the full recording) (`FskIqDecoder` + `ax100_asm`) |
+
 ## USP bursts (SatHunterSDR IQ)
 
 Clips of SatHunterSDR IQ recordings of 2026-12-25 (RTL-SDR + 70 cm Moxon, Budapest, by the project's

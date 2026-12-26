@@ -164,6 +164,10 @@ struct Inner {
     lora_rf: Mutex<(f64, f64)>,
     /// HUNITY / MRC-100 / SMOG RA decoder (its frames join the same list)
     smog: Mutex<Option<sh_dsp::smog::SmogDecoder>>,
+    /// BPSK decoder (frames join the same list)
+    bpsk: Mutex<Option<sh_dsp::bpsk::BpskDecoder>>,
+    /// AX100 ASM + Golay burst decoder (FORESAIL-1p; frames join the same list)
+    ax100: Mutex<Option<sh_dsp::fsk9600::FskIqDecoder>>,
     /// USP decoder (SPUTNIX / Geoscan GMSK, its frames join the same list)
     usp: Mutex<Option<sh_dsp::usp::UspDecoder>>,
     /// bit rate SatNOGS lists for the USP downlink (the panel's label until a frame comes)
@@ -303,6 +307,11 @@ enum Cmd {
     /// HUNITY / MRC-100 / SMOG decoder on / off, optionally another framing ("MRC-100",
     /// "SMOG-1", "SMOG-P")
     Smog { on: bool, variant: Option<String> },
+    /// BPSK decoder on / off, optionally another symbol rate and framing ("G3RUH",
+    /// "CCSDS-DIFF", "CCSDS")
+    Bpsk { on: bool, baud: Option<f64>, framing: Option<String> },
+    /// AX100 "ASM + Golay" burst decoder (FORESAIL-1p) on / off, optionally another bit rate
+    Ax100 { on: bool, baud: Option<f64> },
     /// USP decoder (SPUTNIX / Geoscan GMSK telemetry: UmKA-1, CubeSX-HSE, VIZARD ...) on / off
     Usp { on: bool },
     /// Field test: log, channel IQ and screenshots of a live pass into `<dir>/<name>/`
@@ -371,6 +380,8 @@ impl Engine {
             lora_low: AtomicBool::new(false),
             lora_rf: Mutex::new((0.0, 0.0)),
             smog: Mutex::new(None),
+            bpsk: Mutex::new(None),
+            ax100: Mutex::new(None),
             usp: Mutex::new(None),
             usp_tx_baud: Mutex::new(0.0),
             sstv_pics: Mutex::new((0, VecDeque::new())),
@@ -779,6 +790,21 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
             let v = set_smog(i, on, variant.as_deref().and_then(sh_dsp::smog::Variant::parse));
             i.save();
             Ok(json!({ "smog": on, "variant": v.name() }))
+        }
+        Cmd::Bpsk { on, baud, framing } => {
+            if let Some(f) = framing.as_deref() {
+                if sh_dsp::bpsk::BpskFraming::parse(f).is_none() {
+                    return Err(format!("unknown framing {f}: G3RUH, CCSDS-DIFF or CCSDS"));
+                }
+            }
+            let (b, f) = set_bpsk(i, on, baud, framing.as_deref().and_then(sh_dsp::bpsk::BpskFraming::parse));
+            i.save();
+            Ok(json!({ "bpsk": on, "baud": b, "framing": f.key() }))
+        }
+        Cmd::Ax100 { on, baud } => {
+            let b = set_ax100(i, on, baud);
+            i.save();
+            Ok(json!({ "ax100": on, "baud": b }))
         }
         Cmd::Usp { on } => {
             set_usp(i, on);
@@ -1332,6 +1358,8 @@ fn dsp(i: Arc<Inner>, rx: Receiver<sh_sources::Block>) {
             lora_feed(&i, x, b.rate, offset, p.vfo_hz);
             if !d.fm_raw().is_empty() {
                 smog_feed(&i, d.channel_iq(), d.channel_rate(), p.vfo_hz);
+                bpsk_feed(&i, d.channel_iq(), d.channel_rate(), p.vfo_hz);
+                ax100_feed(&i, d.channel_iq(), d.channel_rate(), p.vfo_hz);
                 usp_feed(&i, d.channel_iq(), d.channel_rate(), p.vfo_hz);
             }
             if let Some(f) = lock(&i.field).as_mut() {
@@ -1599,7 +1627,8 @@ fn field_start(i: &Inner, dir: &str, name: Option<String>) -> Result<Value, Stri
         "source_status": lock(&i.source).as_ref().map(|s| s.status()).unwrap_or_default(),
         "rate": c.rate, "decimation": c.decimation, "gain_db": c.gain, "ppm": c.ppm, "bias_tee": c.bias_tee,
         "vfo_hz": c.vfo_hz, "mode": c.mode, "bandwidth_hz": c.bw, "auto_demod": c.auto_demod,
-        "decoders": { "aprs": c.aprs, "fsk": c.fsk9k6, "fsk_baud": c.fsk_baud, "sstv": c.sstv, "lora": c.lora, "lora_params": lora_params(&c).label(), "smog": c.smog, "smog_variant": c.smog_variant, "usp": c.usp },
+        "decoders": { "aprs": c.aprs, "fsk": c.fsk9k6, "fsk_baud": c.fsk_baud, "sstv": c.sstv, "lora": c.lora, "lora_params": lora_params(&c).label(), "smog": c.smog, "smog_variant": c.smog_variant,
+            "bpsk": c.bpsk, "bpsk_baud": c.bpsk_baud, "bpsk_framing": c.bpsk_framing, "ax100": c.ax100, "ax100_baud": c.ax100_baud, "usp": c.usp },
         "station": c.station,
         "satellite": sat.as_ref().map(|(n, s)| json!({ "norad": n, "name": s })),
         "transmitter": tx,
@@ -1646,6 +1675,8 @@ fn field_tick(i: &Inner) {
         "fsk": st["fsk9k6"],
         "lora": st["lora"],
         "smog": st["smog"],
+        "bpsk": st["bpsk"],
+        "ax100": st["ax100"],
         "usp": st["usp"],
     });
     let mut g = lock(&i.field);
@@ -1799,13 +1830,19 @@ fn apply_auto_decoder(i: &Inner, t: &sh_sat::Transmitter) {
     let d = match smog_for(t) {
         Some(v) => AutoDecoder::Smog(v),
         None if usp_for(t) => AutoDecoder::Usp,
-        None => auto_decoder(&t.mode, t.baud),
+        None => special_decoder(t).unwrap_or_else(|| auto_decoder(&t.mode, t.baud)),
     };
     if !matches!(d, AutoDecoder::Smog(_)) {
         set_smog(i, false, None);
     }
-    if d != AutoDecoder::Usp {
+    if !matches!(d, AutoDecoder::Usp) {
         set_usp(i, false);
+    }
+    if !matches!(d, AutoDecoder::Bpsk(..)) {
+        set_bpsk(i, false, None, None);
+    }
+    if !matches!(d, AutoDecoder::Ax100(_)) {
+        set_ax100(i, false, None);
     }
     match d {
         AutoDecoder::Usp => {
@@ -1815,6 +1852,20 @@ fn apply_auto_decoder(i: &Inner, t: &sh_sat::Transmitter) {
             *lock(&i.aprs) = None;
             *lock(&i.usp_tx_baud) = t.baud;
             set_usp(i, true);
+        }
+        AutoDecoder::Bpsk(baud, framing) => {
+            set_fsk(i, false, None);
+            set_lora(i, false, None, None, None, None);
+            lock(&i.cfg).aprs = false;
+            *lock(&i.aprs) = None;
+            set_bpsk(i, true, Some(baud), Some(framing));
+        }
+        AutoDecoder::Ax100(baud) => {
+            set_fsk(i, false, None);
+            set_lora(i, false, None, None, None, None);
+            lock(&i.cfg).aprs = false;
+            *lock(&i.aprs) = None;
+            set_ax100(i, true, Some(baud));
         }
         AutoDecoder::Smog(v) => {
             set_fsk(i, false, None);
@@ -2244,6 +2295,8 @@ fn status(i: &Inner) -> Value {
         "fsk9k6": fsk_status(i, c.fsk9k6),
         "lora": lora_status(i, c.lora, lora_params(&c)),
         "smog": smog_status(i, c.smog),
+        "bpsk": bpsk_status(i, &c),
+        "ax100": ax100_status(i, &c),
         "usp": usp_status(i, c.usp),
         "rfi": rfi,
         "update_prerelease": lock(&i.update_req).1,
@@ -2390,6 +2443,10 @@ enum AutoDecoder {
     Lora,
     /// The BME satellites' RA-coded FSK (HUNITY, MRC-100, SMOG-1, SMOG-P, ATL-1)
     Smog(sh_dsp::smog::Variant),
+    /// BPSK at this symbol rate with this framing
+    Bpsk(f64, sh_dsp::bpsk::BpskFraming),
+    /// GomSpace AX100 ASM + Golay FSK / GMSK bursts at this bit rate (FORESAIL-1p)
+    Ax100(f64),
     /// USP (SPUTNIX / Geoscan): CCSDS-coded GMSK, all four bit rates at once
     Usp,
     /// Voice, CW, linear: no data decoder
@@ -2410,6 +2467,10 @@ fn auto_decoder(mode: &str, baud: f64) -> AutoDecoder {
     if m.contains("FSK") || m.contains("MSK") {
         // SatNOGS: FSK, GFSK, GMSK, "FSK AX.25 G3RUH", "GFSK/BPSK" ...; no bit rate = 9k6
         return AutoDecoder::Fsk(if baud > 0.0 { baud } else { 9600.0 });
+    }
+    if m.contains("BPSK") {
+        // most amateur BPSK downlinks with AX.25 are G3RUH-scrambled; no bit rate = 1k2
+        return AutoDecoder::Bpsk(if baud > 0.0 { baud } else { 1200.0 }, sh_dsp::bpsk::BpskFraming::G3ruhHdlc);
     }
     match m {
         "" | "FM" | "FMN" | "CW" | "USB" | "LSB" | "SSB" | "AM" | "WFM" | "FM VOICE" => AutoDecoder::None,
@@ -2445,6 +2506,29 @@ fn smog_for(t: &sh_sat::Transmitter) -> Option<sh_dsp::smog::Variant> {
     } else {
         None
     }
+}
+
+/// Satellites whose framing the SatNOGS mode does not tell (gr-satellites' satyaml files say
+/// it): by NORAD id, or by a word in the description
+fn special_decoder(t: &sh_sat::Transmitter) -> Option<AutoDecoder> {
+    use sh_dsp::bpsk::BpskFraming;
+    let m = t.mode.to_uppercase();
+    let d = t.description.to_uppercase();
+    match t.norad {
+        // CRIMSON-1: 2k4 BPSK, AX.25 G3RUH (SatNOGS: "Mode U - Transmitter", BPSK)
+        100892 if m.contains("BPSK") => return Some(AutoDecoder::Bpsk(2400.0, BpskFraming::G3ruhHdlc)),
+        // ASRTU-1: 9k6 BPSK, CCSDS concatenated, differential, conventional RS
+        61781 if m.contains("BPSK") || d.contains("BPSK") => {
+            return Some(AutoDecoder::Bpsk(9600.0, BpskFraming::parse("CCSDS-DIFF").unwrap()))
+        }
+        // FORESAIL-1p: 9k6 GMSK, AX100 ASM + Golay ("Skylink")
+        66778 if m.contains("MSK") || m.contains("FSK") => return Some(AutoDecoder::Ax100(if t.baud > 0.0 { t.baud } else { 9600.0 })),
+        _ => {}
+    }
+    if d.contains("SKYLINK") && (m.contains("MSK") || m.contains("FSK")) {
+        return Some(AutoDecoder::Ax100(if t.baud > 0.0 { t.baud } else { 9600.0 }));
+    }
+    None
 }
 
 /// A USP downlink (SPUTNIX "Unified SPUTNIX Protocol": UmKA-1, CubeSX-HSE, VIZARD, Geoscan,
@@ -2629,6 +2713,221 @@ fn smog_status(i: &Inner, on: bool) -> Value {
         "on": on, "variant": variant,
         "count": d.map(|d| d.count).unwrap_or(0), "bad": d.map(|d| d.bad).unwrap_or(0),
         "rate": d.map(|d| d.last_baud).unwrap_or(0.0), "signals": d.map(|d| d.signals_count).unwrap_or(0),
+    })
+}
+
+/// Switch the BPSK decoder; `baud` (300 bd - 76.8 kbd) and `framing` change it. In NFM the
+/// channel is widened to the signal plus room for the carrier offset (2 x baud + 8 kHz).
+/// Returns (symbol rate, framing) in use.
+fn set_bpsk(i: &Inner, on: bool, baud: Option<f64>, framing: Option<sh_dsp::bpsk::BpskFraming>) -> (f64, sh_dsp::bpsk::BpskFraming) {
+    let (b, f) = {
+        let mut c = lock(&i.cfg);
+        c.bpsk = on;
+        if let Some(b) = baud.filter(|b| (300.0..=76_800.0).contains(b)) {
+            c.bpsk_baud = b;
+        }
+        if let Some(f) = framing {
+            c.bpsk_framing = f.key().into();
+        }
+        (c.bpsk_baud, sh_dsp::bpsk::BpskFraming::parse(&c.bpsk_framing).unwrap_or(sh_dsp::bpsk::BpskFraming::G3ruhHdlc))
+    };
+    let need = 2.0 * b + 8000.0;
+    let widen = on && {
+        let c = lock(&i.cfg);
+        c.mode == "NFM" && c.bw < need
+    };
+    if widen {
+        lock(&i.cfg).bw = need;
+        i.bump_params(|p| p.bw = need);
+    }
+    let mut g = lock(&i.bpsk);
+    if !on || g.as_ref().is_some_and(|d| (d.baud() - b).abs() > 0.5 || d.framing() != f) {
+        *g = None;
+    }
+    (b, f)
+}
+
+/// "BPSK 2k4", "BPSK 9k6"
+fn bpsk_label(baud: f64) -> String {
+    let k = baud / 1000.0;
+    let r = if (k - k.round()).abs() < 1e-9 { format!("{}k", k as u64) } else { format!("{}", k).replacen('.', "k", 1) };
+    format!("BPSK {r}")
+}
+
+/// A CCSDS TM frame's primary header in words: "TM SCID 50 VC 2 #200" (the short 5-byte
+/// header of ASRTU-1 and the BY02 family carries the same first fields)
+fn tm_header(d: &[u8]) -> String {
+    if d.len() < 4 {
+        return String::new();
+    }
+    let w = u16::from_be_bytes([d[0], d[1]]);
+    format!("TM SCID {} VC {} #{}", (w >> 4) & 0x3ff, (w >> 1) & 7, d[3])
+}
+
+/// Run the BPSK decoder on the channel IQ. AX.25 frames join the list like the 9k6 ones (and
+/// the plugins); CCSDS frames as hex with their TM header.
+fn bpsk_feed(i: &Inner, iq: &[sh_dsp::Complex32], rate: f64, vfo_hz: f64) {
+    let (on, baud, framing) = {
+        let c = lock(&i.cfg);
+        (c.bpsk, c.bpsk_baud, c.bpsk_framing.clone())
+    };
+    if iq.is_empty() || !on {
+        return;
+    }
+    let f = sh_dsp::bpsk::BpskFraming::parse(&framing).unwrap_or(sh_dsp::bpsk::BpskFraming::G3ruhHdlc);
+    let mut g = lock(&i.bpsk);
+    if g.as_ref().map(|d| (d.rate() - rate).abs() > 1.0 || (d.baud() - baud).abs() > 0.5 || d.framing() != f).unwrap_or(true) {
+        // the symbol clock needs ~4 samples per symbol
+        if rate < 4.0 * baud {
+            *g = None;
+            return;
+        }
+        *g = Some(sh_dsp::bpsk::BpskDecoder::new(rate, baud, f));
+    }
+    let Some(d) = g.as_mut() else { return };
+    d.process_iq(iq);
+    if d.frames.is_empty() {
+        return;
+    }
+    let frames: Vec<sh_dsp::bpsk::BpskFrame> = d.frames.drain(..).collect();
+    drop(g);
+    let now = now_unix();
+    let label = bpsk_label(baud);
+    let mut ax = Vec::new();
+    {
+        let mut q = lock(&i.aprs_frames);
+        for fr in &frames {
+            q.0 += 1;
+            let n = q.0;
+            let hex: String = fr.data.iter().map(|b| format!("{b:02x}")).collect();
+            q.1.push_back(match &fr.ax25 {
+                Some(a) => {
+                    let info = String::from_utf8_lossy(&a.info);
+                    let pos = sh_dsp::afsk::aprs_position(&info).or_else(|| sh_dsp::afsk::mic_e_position(&a.dst, &info));
+                    ax.push(sh_dsp::fsk9600::RawFrame { data: fr.data.clone(), ax25: Some(a.clone()) });
+                    json!({
+                        "n": n, "time": now, "freq_hz": vfo_hz, "tnc2": a.tnc2(), "src": a.src, "dst": a.dst, "path": a.path,
+                        "info": info, "lat": pos.map(|p| p.0), "lon": pos.map(|p| p.1), "modem": "bpsk", "baud": baud, "raw": hex,
+                    })
+                }
+                None => {
+                    let text = sh_dsp::smog::ascii_runs(&fr.data);
+                    json!({
+                        "n": n, "time": now, "freq_hz": vfo_hz, "src": "", "modem": "bpsk", "baud": baud, "framing": f.key(),
+                        "corrected": fr.corrected, "raw": hex, "info": text,
+                        "tnc2": format!("[{label} {} {} B, {} fixed] {}{hex}", tm_header(&fr.data), fr.data.len(), fr.corrected,
+                            if text.is_empty() { String::new() } else { format!("{text} | ") }),
+                    })
+                }
+            });
+        }
+        while q.1.len() > 200 {
+            q.1.pop_front();
+        }
+    }
+    let (plug, norad) = {
+        let c = lock(&i.cfg);
+        (c.plugins, if c.ground_aprs { None } else { c.selected })
+    };
+    if plug && !ax.is_empty() {
+        let mut h = lock(&i.plugins);
+        let host = h.get_or_insert_with(plugins::Host::load);
+        for f in &ax {
+            host.fsk9600(f, norad, vfo_hz, now);
+        }
+    }
+}
+
+fn bpsk_status(i: &Inner, c: &Config) -> Value {
+    let g = lock(&i.bpsk);
+    let d = g.as_ref();
+    json!({
+        "on": c.bpsk, "baud": c.bpsk_baud, "framing": c.bpsk_framing,
+        "count": d.map(|d| d.count).unwrap_or(0), "bad": d.map(|d| d.bad).unwrap_or(0),
+        // carrier: where the acquisition last saw it (Hz from the VFO) and how strong its line was
+        "locked": d.map(|d| d.demod.since_seen < (d.demod.rate() as u64)).unwrap_or(false),
+        "carrier_hz": d.map(|d| d.demod.carrier_hz).unwrap_or(0.0), "line_db": d.map(|d| d.demod.acq_db).unwrap_or(0.0),
+    })
+}
+
+/// Switch the AX100 ASM + Golay decoder (FORESAIL-1p). Its burst receiver filters for itself,
+/// so the NFM channel only has to hold the bursts with their offset: 2 x baud + 6 kHz.
+fn set_ax100(i: &Inner, on: bool, baud: Option<f64>) -> f64 {
+    let b = {
+        let mut c = lock(&i.cfg);
+        c.ax100 = on;
+        if let Some(b) = baud.filter(|b| (1200.0..=76_800.0).contains(b)) {
+            c.ax100_baud = b;
+        }
+        c.ax100_baud
+    };
+    let need = 2.0 * b + 6000.0;
+    let widen = on && {
+        let c = lock(&i.cfg);
+        c.mode == "NFM" && c.bw < need
+    };
+    if widen {
+        lock(&i.cfg).bw = need;
+        i.bump_params(|p| p.bw = need);
+    }
+    let mut g = lock(&i.ax100);
+    if !on || g.as_ref().is_some_and(|d| (d.baud() - b).abs() > 0.5) {
+        *g = None;
+    }
+    b
+}
+
+/// Run the AX100 burst decoder on the channel IQ; frames (RS-corrected) join the list as hex
+/// with the printable text in them (FORESAIL-1p's start with its callsign, OH2F1S)
+fn ax100_feed(i: &Inner, iq: &[sh_dsp::Complex32], rate: f64, vfo_hz: f64) {
+    let (on, baud) = {
+        let c = lock(&i.cfg);
+        (c.ax100, c.ax100_baud)
+    };
+    if iq.is_empty() || !on {
+        return;
+    }
+    let mut g = lock(&i.ax100);
+    if g.as_ref().map(|d| (d.rate() - rate).abs() > 1.0 || (d.baud() - baud).abs() > 0.5).unwrap_or(true) {
+        if rate < 3.0 * baud {
+            *g = None;
+            return;
+        }
+        *g = Some(sh_dsp::fsk9600::FskIqDecoder::new(rate, baud, sh_dsp::fsk9600::G3ruhDecoder::ax100_asm(rate, baud)));
+    }
+    let Some(d) = g.as_mut() else { return };
+    d.process_iq(iq);
+    if d.frames.is_empty() {
+        return;
+    }
+    let frames: Vec<sh_dsp::fsk9600::RawFrame> = d.frames.drain(..).collect();
+    drop(g);
+    let now = now_unix();
+    let k = baud / 1000.0;
+    let label = if (k - k.round()).abs() < 1e-9 { format!("AX100 {}k", k as u64) } else { format!("AX100 {}", k).replacen('.', "k", 1) };
+    let mut q = lock(&i.aprs_frames);
+    for fr in &frames {
+        q.0 += 1;
+        let n = q.0;
+        let hex: String = fr.data.iter().map(|b| format!("{b:02x}")).collect();
+        let text = sh_dsp::smog::ascii_runs(&fr.data);
+        q.1.push_back(json!({
+            "n": n, "time": now, "freq_hz": vfo_hz, "src": "", "modem": "ax100", "baud": baud, "raw": hex, "info": text,
+            "tnc2": format!("[{label} {} B] {}{hex}", fr.data.len(), if text.is_empty() { String::new() } else { format!("{text} | ") }),
+        }));
+    }
+    while q.1.len() > 200 {
+        q.1.pop_front();
+    }
+}
+
+fn ax100_status(i: &Inner, c: &Config) -> Value {
+    let g = lock(&i.ax100);
+    let d = g.as_ref();
+    json!({
+        "on": c.ax100, "baud": c.ax100_baud,
+        "count": d.map(|d| d.count).unwrap_or(0), "bad": d.map(|d| d.dec.bad_crc).unwrap_or(0),
+        "bursts": d.map(|d| d.bursts).unwrap_or(0), "offset_hz": d.map(|d| d.offset_hz()).unwrap_or(0.0),
     })
 }
 
@@ -2935,7 +3234,8 @@ mod tests {
         assert_eq!(auto_decoder("APRS", 0.0), D::Afsk);
         assert_eq!(auto_decoder("CW", 0.0), D::None);
         assert_eq!(auto_decoder("FM", 0.0), D::None);
-        assert_eq!(auto_decoder("BPSK", 1200.0), D::Unsupported);
+        assert_eq!(auto_decoder("BPSK", 1200.0), D::Bpsk(1200.0, sh_dsp::bpsk::BpskFraming::G3ruhHdlc));
+        assert_eq!(auto_decoder("QPSK", 1200.0), D::Unsupported);
         assert_eq!(auto_decoder("LoRa", 0.0), D::Lora);
         assert_eq!(auto_decoder("LORA", 250000.0), D::Lora);
     }
@@ -3006,6 +3306,83 @@ mod tests {
             assert_eq!(d.frames[0].data, f);
             assert_eq!(d.last_baud, baud);
         }
+    }
+
+    #[test]
+    fn bpsk_and_ax100_satellites_get_their_framing() {
+        use sh_dsp::bpsk::BpskFraming;
+        // SatNOGS DB entries of the 2026-12-25 recordings; framings from gr-satellites' satyaml
+        match special_decoder(&tx(100892, "BPSK", 0.0, "Mode U - Transmitter")) {
+            Some(AutoDecoder::Bpsk(b, f)) => assert_eq!((b, f), (2400.0, BpskFraming::G3ruhHdlc)),
+            d => panic!("CRIMSON-1: {d:?}"),
+        }
+        match special_decoder(&tx(61781, "BPSK", 9600.0, "Mode U - BPSK 9k6")) {
+            Some(AutoDecoder::Bpsk(b, f)) => assert_eq!((b, f.key()), (9600.0, "CCSDS-DIFF")),
+            d => panic!("ASRTU-1: {d:?}"),
+        }
+        // ASRTU-1's FM transponder is not the BPSK telemetry
+        assert_eq!(special_decoder(&tx(61781, "FM", 0.0, "Mode V/U - FM Transceiver")), None);
+        assert_eq!(special_decoder(&tx(66778, "GMSK", 9600.0, "MODE U - GMSK 9k6 TLM Skylink")), Some(AutoDecoder::Ax100(9600.0)));
+        assert_eq!(special_decoder(&tx(12345, "GMSK", 4800.0, "Skylink 4k8")), Some(AutoDecoder::Ax100(4800.0)));
+        assert_eq!(special_decoder(&tx(12345, "GMSK", 9600.0, "GMSK 9k6 TLM")), None);
+        assert_eq!(bpsk_label(2400.0), "BPSK 2k4");
+        assert_eq!(bpsk_label(9600.0), "BPSK 9k6");
+        assert_eq!(tm_header(&[0x03, 0x24, 0x02, 0xc8, 0x00]), "TM SCID 50 VC 2 #200");
+    }
+
+    #[test]
+    fn bpsk_through_the_nfm_channel() {
+        // CRIMSON-1 style: AX.25 G3RUH over 2k4 BPSK, 1.3 kHz off the VFO, at 300 kHz IQ, through
+        // the receiver's NFM channel (12.8 kHz, as set_bpsk sets it) into the decoder
+        let mut raw = Vec::new();
+        for (c, last) in [("CQ    ", false), ("9V1CRM", true)] {
+            raw.extend(c.bytes().map(|b| b << 1));
+            raw.push(if last { 0x61 } else { 0xe0 });
+        }
+        raw.extend([0x03, 0xf0]);
+        raw.extend((0..150u32).map(|k| (k * 11 + 5) as u8));
+        let bits = sh_dsp::fsk9600::g3ruh_bits(&raw, 60, 4);
+        let fs = 300_000.0;
+        let mut iq = vec![sh_dsp::Complex32::new(0.0, 0.0); 30_000];
+        iq.extend(sh_dsp::bpsk::bpsk_iq(&bits, fs, 2400.0, 60_000.0 + 1300.0, 0.4));
+        iq.extend(vec![sh_dsp::Complex32::new(0.0, 0.0); 30_000]);
+        let mut dm = Demodulator::new(Mode::Nfm, fs, 60_000.0, 12_800.0);
+        let mut dec: Option<sh_dsp::bpsk::BpskDecoder> = None;
+        let mut audio = Vec::new();
+        for c in iq.chunks(8192) {
+            audio.clear();
+            dm.process(c, &mut audio);
+            let d = dec.get_or_insert_with(|| sh_dsp::bpsk::BpskDecoder::new(dm.channel_rate(), 2400.0, sh_dsp::bpsk::BpskFraming::G3ruhHdlc));
+            d.process_iq(dm.channel_iq());
+        }
+        let d = dec.unwrap();
+        assert_eq!(d.frames.len(), 1, "channel rate {}", dm.channel_rate());
+        assert_eq!(d.frames[0].ax25.as_ref().unwrap().src, "9V1CRM");
+    }
+
+    #[test]
+    fn bpsk_and_ax100_switches_widen_nfm_and_report() {
+        let d = tmpdir("bpsk");
+        write_iss(&d);
+        Config { update_days: 0.0, ..Config::default() }.save(&d.join("config.json"));
+        let e = Engine::new(&d);
+        cmd(&e, r#"{"cmd":"mode","mode":"NFM","bw":12500}"#);
+        let r = cmd(&e, r#"{"cmd":"bpsk","on":true,"baud":9600,"framing":"CCSDS-DIFF"}"#);
+        assert_eq!(r["framing"], "CCSDS-DIFF", "{r}");
+        let st = cmd(&e, r#"{"cmd":"status"}"#);
+        assert_eq!(st["bpsk"]["on"], true);
+        assert_eq!(st["bpsk"]["baud"].as_f64(), Some(9600.0));
+        assert_eq!(st["bw"].as_f64(), Some(27_200.0), "{}", st["bw"]);
+        assert_eq!(cmd(&e, r#"{"cmd":"bpsk","on":true,"framing":"bogus"}"#)["ok"], false);
+        cmd(&e, r#"{"cmd":"bpsk","on":false}"#);
+        assert_eq!(cmd(&e, r#"{"cmd":"status"}"#)["bpsk"]["on"], false);
+        let r = cmd(&e, r#"{"cmd":"ax100","on":true}"#);
+        assert_eq!(r["baud"].as_f64(), Some(9600.0), "{r}");
+        let st = cmd(&e, r#"{"cmd":"status"}"#);
+        assert_eq!(st["ax100"]["on"], true);
+        assert_eq!(st["ax100"]["bursts"], 0);
+        cmd(&e, r#"{"cmd":"ax100","on":false}"#);
+        assert_eq!(cmd(&e, r#"{"cmd":"status"}"#)["ax100"]["on"], false);
     }
 
     #[test]

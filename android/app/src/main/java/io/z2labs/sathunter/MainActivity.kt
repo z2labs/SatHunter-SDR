@@ -275,7 +275,7 @@ class MainActivity : ComponentActivity() {
                             when (k) {
                                 "sstv" -> engine.sstv(false)
                                 // closing the APRS panel in the terrestrial mode ends that mode too
-                                "aprs" -> { if (st.groundAprs) engine.groundAprs(false); engine.aprs(false); engine.fsk9k6(false); engine.lora(false); engine.smog(false); engine.usp(false) }
+                                "aprs" -> { if (st.groundAprs) engine.groundAprs(false); engine.aprs(false); engine.fsk9k6(false); engine.lora(false); engine.smog(false); engine.bpsk(false); engine.ax100(false); engine.usp(false) }
                             }
                         },
                     )

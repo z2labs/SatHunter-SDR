@@ -16,6 +16,8 @@ decoder panel in the UI.
 | `fsk9600` (G3RUH) + AX.25 | the most common CubeSat telemetry mode on SatNOGS | easy per satellite (field maps) | FSK demod, G3RUH descrambler, clock recovery |
 | `lora` | NORBY, NORBY-2, MULE-4T, TRISAT and other LoRa CubeSats (**done 2026-12-25**, see below) | per satellite (telemetry layout) | chirp sync, CFO / timing, Gray, interleaver, Hamming, whitening, CRC |
 | `smog` (RA FEC) | HUNITY (437.390 MHz), MRC-100, SMOG-1, SMOG-P, ATL-1 (BME) | headline telemetry fields (format not public for HUNITY) | **done 2026-12-25**: four rates side by side, sync search, RA decoder, CRC, signalling packets ([HUNITY.md](HUNITY.md)) |
+| `gmsk` | GRBAlpha and others at 4k8 / 9k6 | easy per satellite | GMSK demod, sync words, often RS / CCSDS; **AX100 ASM + Golay done 2026-12-25** (FORESAIL-1p, see below) |
+| `bpsk` + AX.25 G3RUH / CCSDS | CRIMSON-1 (2k4), ASRTU-1 (9k6 CCSDS concatenated) and other amateur BPSK | per satellite (telemetry layout) | **done 2026-12-25**: Costas loop, Gardner clock, G3RUH HDLC or Viterbi + RS (see below) |
 | `usp` (CCSDS FEC) | UmKA-1, CubeSX-HSE(-2/-3), VIZARD(-meteo), Monitor, Geoscan / SPUTNIX buses (31 in gr-satellites) | per satellite (binary telemetry) | **done 2026-12-26**: four rates side by side, differential detector, PLS, Viterbi, CCSDS PN, RS (255, 223) ([USP.md](USP.md)) |
 | `gmsk` | GRBAlpha and others at 4k8 / 9k6 | easy per satellite | GMSK demod, sync words, often RS / CCSDS |
 | `bpsk` 1200 (FUNcube) | AO-73, EO-88, JO-97 and other FUNcube-family | medium: telemetry layout | BPSK demod, Viterbi + RS (FUNcube FEC) |
@@ -37,6 +39,28 @@ AX.25 decode, CUBEBUG-2, from a field recording).
 | **M10 — 9k6 telemetry** | 2026-12-13, beta 12 | G3RUH FSK9600 chain (**done 2026-11-07**: 90 % frames at about -114.8 dBm on the phone, two merged detectors tuned on the phone's own discriminator and on SatNOGS audio, CI vectors); generic 9k6 telemetry plugin `hdlc-telemetry` (**done**); GMSK with HDLC framing decodes on the same chain; GMSK with sync words / RS and plugins for the best-heard 9k6 satellites (need their frame formats) **moved to M11** |
 | **M11 — FUNcube and Fox** | 2027-01-17, 0.3 | BPSK 1200 with FUNcube FEC; Fox DUV; their telemetry plugins |
 | **M12 — Meteor LRPT** | 2027-02-28, 0.4 | QPSK / Viterbi / RS / JPEG; first on the desktop tools, on the phone if the CPU allows |
+
+## BPSK, CCSDS and AX100 (2026-12-25)
+
+Written for and checked on the user's own RTL-SDR recordings of 2026-12-25 (clips and tests:
+`sh-dsp/testdata/recordings`, `tests/sathunter_rx.rs`); framings from gr-satellites' satyaml files.
+
+- **BPSK** (`sh-dsp/src/bpsk.rs`, Settings: BPSK, or auto demod for SatNOGS mode BPSK): on the channel
+  IQ; carrier found from the line of the squared signal (FFT every 4096 samples, within +-baud of the
+  VFO), Costas loop (4 % of the symbol rate), Gardner clock (CRIMSON-1 runs at ~2392 Bd, not 2400:
+  the clock loop has to be fast enough to follow that). Framings: `G3RUH` (AX.25 through the 9k6 HDLC
+  path; NRZI makes it immune to the phase ambiguity), `CCSDS-DIFF` (ASRTU-1: Viterbi k=7 r=1/2 CCSDS,
+  differential, ASM, scrambler, RS(255,223) conventional basis), `CCSDS` (dual basis). Results:
+  CRIMSON-1 27 AX.25 frames 9V1CRM>CQ in 106 s (8 bursts); ASRTU-1 12 + 3 TM frames, most without an RS
+  correction. Lab: `{"cmd":"bpsk","on":true,"baud":9600,"framing":"CCSDS-DIFF"}`.
+- **AX100 ASM + Golay** (`ccsds::AsmGolayDeframer`, `fsk9600::FskIqDecoder`, Settings: AX100, or auto
+  demod for FORESAIL-1p / "Skylink"): 0x1ACFFC1D, Golay(24,12) length, CCSDS scrambler, RS(255,223).
+  FORESAIL-1p's bursts are 0.1-0.3 s long and were 3 kHz off the Doppler prediction, at ~10 dB SNR: the
+  burst receiver buffers each burst, measures its frequency, filters it at 1.25 x the bit rate and
+  demodulates it (three times, +-0.04 x baud). 3-4 frames of the 4 sent (the NFM path got 0-1).
+- **Not done**: TRISAT-R (FSK 1k, CCSDS concatenated with NASA-DSN code and dual basis; the deframer
+  exists, the FSK soft-symbol path does not, and the recording had no signal to check it on); the
+  ASRTU-1 TM frames' KISS / space-packet contents are shown as hex.
 
 ## LoRa
 

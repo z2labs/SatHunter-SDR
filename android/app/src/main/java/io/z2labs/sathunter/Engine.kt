@@ -77,6 +77,24 @@ data class SmogState(val on: Boolean = false, val variant: String = "MRC-100", v
     val label: String get() = if (rate <= 0) name else "$name " + rateLabel(rate)
 }
 
+/** BPSK decoder (Costas loop + Gardner clock; AX.25 G3RUH or CCSDS framing; frames in the AX.25 list) */
+data class BpskState(
+    val on: Boolean = false, val baud: Double = 2400.0, val framing: String = "G3RUH", val count: Long = 0, val bad: Long = 0,
+    val locked: Boolean = false, val carrierHz: Double = 0.0,
+) {
+    /** "BPSK 2k4", "BPSK 9k6" */
+    val label: String get() = "BPSK " + rateLabel(baud)
+    val framingName: String get() = when (framing) {
+        "CCSDS-DIFF" -> "CCSDS concatenated, differential"
+        "CCSDS" -> "CCSDS concatenated"
+        else -> "AX.25 G3RUH"
+    }
+}
+
+/** GomSpace AX100 "ASM + Golay" burst decoder (FORESAIL-1p; frames in the AX.25 list) */
+data class Ax100State(val on: Boolean = false, val baud: Double = 9600.0, val count: Long = 0, val bad: Long = 0, val bursts: Long = 0) {
+    val label: String get() = "AX100 " + rateLabel(baud)
+}
 /** USP decoder (SPUTNIX / Geoscan GMSK: Viterbi + RS, 1k2 .. 9k6 at once; frames in the AX.25 list).
  *  label: "USP 9k6" (the rate of the last frame, before that the one SatNOGS lists) */
 data class UspState(val on: Boolean = false, val label: String = "USP", val count: Long = 0, val bad: Long = 0, val rate: Double = 0.0)
@@ -174,6 +192,8 @@ data class Status(
     val fsk: FskState = FskState(),
     val lora: LoraState = LoraState(),
     val smog: SmogState = SmogState(),
+    val bpsk: BpskState = BpskState(),
+    val ax100: Ax100State = Ax100State(),
     val usp: UspState = UspState(),
     val rfi: RfiState = RfiState(),
     val groundAprsHz: Double = 144.8e6,
@@ -429,6 +449,11 @@ class Engine(dataDir: String) {
         if (bw != null) put("bw", bw)
     })
     fun smog(on: Boolean, variant: String? = null) = async("smog", JSONObject().put("on", on).apply { if (variant != null) put("variant", variant) })
+    fun bpsk(on: Boolean, baud: Double? = null, framing: String? = null) = async("bpsk", JSONObject().put("on", on).apply {
+        if (baud != null) put("baud", baud)
+        if (framing != null) put("framing", framing)
+    })
+    fun ax100(on: Boolean, baud: Double? = null) = async("ax100", JSONObject().put("on", on).apply { if (baud != null) put("baud", baud) })
     fun usp(on: Boolean) = async("usp", JSONObject().put("on", on))
     fun rfi(nb: Boolean? = null, nbThresholdDb: Double? = null, autoNotch: Boolean? = null) = async("rfi", JSONObject().apply {
         if (nb != null) put("nb", nb)
@@ -568,6 +593,15 @@ class Engine(dataDir: String) {
             smog = j.optJSONObject("smog")?.let {
                 SmogState(it.optBoolean("on"), it.optString("variant", "MRC-100"), it.optLong("count"), it.optLong("bad"), it.optDouble("rate", 0.0), it.optLong("signals"))
             } ?: SmogState(),
+            bpsk = j.optJSONObject("bpsk")?.let {
+                BpskState(
+                    it.optBoolean("on"), it.optDouble("baud", 2400.0), it.optString("framing", "G3RUH"), it.optLong("count"), it.optLong("bad"),
+                    it.optBoolean("locked"), it.optDouble("carrier_hz", 0.0),
+                )
+            } ?: BpskState(),
+            ax100 = j.optJSONObject("ax100")?.let {
+                Ax100State(it.optBoolean("on"), it.optDouble("baud", 9600.0), it.optLong("count"), it.optLong("bad"), it.optLong("bursts"))
+            } ?: Ax100State(),
             usp = j.optJSONObject("usp")?.let {
                 UspState(it.optBoolean("on"), it.optString("label", "USP"), it.optLong("count"), it.optLong("bad"), it.optDouble("rate", 0.0))
             } ?: UspState(),
