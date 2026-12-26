@@ -175,6 +175,8 @@ struct Inner {
     usp: Mutex<Option<sh_dsp::usp::UspDecoder>>,
     /// Geoscan burst decoder: 9k6 CC1125 framing or Hors 1's 38k4 (frames join the same list)
     geoscan: Mutex<Option<sh_dsp::fsk9600::FskIqDecoder>>,
+    /// Hors 1's telemetry out of the 38k4 frames, and when its last whole block came (unix time)
+    hors: Mutex<(f64, sh_dsp::hors::HorsTelemetry)>,
     /// bit rate SatNOGS lists for the USP downlink (the panel's label until a frame comes)
     usp_tx_baud: Mutex<f64>,
     sstv_pics: Mutex<(u64, VecDeque<sh_dsp::sstv::SstvImage>)>,
@@ -396,6 +398,7 @@ impl Engine {
             ax100: Mutex::new(None),
             usp: Mutex::new(None),
             geoscan: Mutex::new(None),
+            hors: Mutex::new(Default::default()),
             usp_tx_baud: Mutex::new(0.0),
             sstv_pics: Mutex::new((0, VecDeque::new())),
             quit: AtomicBool::new(false),
@@ -2647,7 +2650,7 @@ fn special_decoder(t: &sh_sat::Transmitter) -> Option<AutoDecoder> {
         61781 if m.contains("BPSK") || d.contains("BPSK") => {
             return Some(AutoDecoder::Bpsk(9600.0, BpskFraming::parse("CCSDS-DIFF").unwrap()))
         }
-        // Hors 1 (Geoscan-built): the 38k4 transmitter (SatNOGS "FSK 38400 bd", framing worked
+        // Hors 1 (Bauman MSTU): the 38k4 transmitter (SatNOGS "FSK 38400 bd", framing worked
         // out on SatHunterSDR's recording of 2026-12-25), the 9k6 one taken as the Geoscan
         // CC1125 framing of its sister satellites (not confirmed on a recording)
         57188 if m.contains("FSK") || m.contains("MSK") => {
@@ -3101,7 +3104,7 @@ fn geoscan_feed(i: &Inner, iq: &[sh_dsp::Complex32], rate: f64, vfo_hz: f64) {
         q.0 += 1;
         let n = q.0;
         let hex: String = fr.data.iter().map(|b| format!("{b:02x}")).collect();
-        let text = sh_dsp::smog::ascii_runs(&fr.data);
+        let text = if (baud - HORS_BAUD).abs() < 1.0 { hors_text(i, now, &fr.data) } else { sh_dsp::smog::ascii_runs(&fr.data) };
         q.1.push_back(json!({
             "n": n, "time": now, "freq_hz": vfo_hz, "src": "", "modem": "geoscan", "baud": baud, "raw": hex, "info": text,
             "tnc2": format!("[{label} {} B] {}{hex}", fr.data.len(), if text.is_empty() { String::new() } else { format!("{text} | ") }),
@@ -3112,13 +3115,38 @@ fn geoscan_feed(i: &Inner, iq: &[sh_dsp::Complex32], rate: f64, vfo_hz: f64) {
     }
 }
 
+/// What a Hors 1 frame says (docs/HORS.md): the blocks it completes and its other messages
+fn hors_text(i: &Inner, now: f64, frame: &[u8]) -> String {
+    let mut h = lock(&i.hors);
+    let before = h.1.blocks;
+    let items = h.1.push(now, frame);
+    if h.1.blocks > before {
+        h.0 = now;
+    }
+    if items.is_empty() {
+        // parts of a block that is still coming
+        let m = sh_dsp::hors::messages(frame);
+        return m.first().map(|f| format!("node {:02x} block, {} messages", f.node(), m.len())).unwrap_or_default();
+    }
+    items.iter().map(|x| x.text()).collect::<Vec<_>>().join("; ")
+}
+
+/// Hors 1's last whole telemetry block, for the panel; none 15 minutes after it came (the pass
+/// is over)
+fn hors_telemetry(i: &Inner, now: f64) -> Option<String> {
+    let h = lock(&i.hors);
+    ((now - h.0).abs() < 900.0).then(|| h.1.last.as_ref().map(|m| m.text())).flatten()
+}
+
 fn geoscan_status(i: &Inner, c: &Config) -> Value {
+    let telemetry = if (c.geoscan_baud - HORS_BAUD).abs() < 1.0 { hors_telemetry(i, now_unix()) } else { None };
     let g = lock(&i.geoscan);
     let d = g.as_ref();
     json!({
         "on": c.geoscan, "baud": c.geoscan_baud, "label": geoscan_label(c.geoscan_baud),
         "count": d.map(|d| d.count).unwrap_or(0), "bad": d.map(|d| d.dec.bad_crc).unwrap_or(0),
         "bursts": d.map(|d| d.bursts).unwrap_or(0), "offset_hz": d.map(|d| d.offset_hz()).unwrap_or(0.0),
+        "telemetry": telemetry,
     })
 }
 
@@ -3764,6 +3792,36 @@ mod tests {
         assert!(st["bw"].as_f64().unwrap() >= 120_000.0, "{}", st["bw"]);
         cmd(&e, r#"{"cmd":"geoscan","on":false}"#);
         assert_eq!(cmd(&e, r#"{"cmd":"status"}"#)["geoscan"]["on"], false);
+    }
+
+    #[test]
+    fn hors_telemetry_text() {
+        let d = tmpdir("hors");
+        write_iss(&d);
+        Config { update_days: 0.0, ..Config::default() }.save(&d.join("config.json"));
+        let e = Engine::new(&d);
+        cmd(&e, r#"{"cmd":"geoscan","on":true,"baud":38400}"#);
+        assert!(cmd(&e, r#"{"cmd":"status"}"#)["geoscan"]["telemetry"].is_null());
+        // the real frames of the pass of 2026-12-25, as if they came now
+        let now = now_unix();
+        let mut text = Vec::new();
+        for l in include_str!("../../sh-dsp/testdata/hors1_frames.txt").lines() {
+            let Some((head, hex)) = l.split_once(" 97 B: ") else { continue };
+            let t: f64 = head.split("t=").nth(1).unwrap().split('s').next().unwrap().trim().parse().unwrap();
+            let f: Vec<u8> = (0..97).map(|k| u8::from_str_radix(&hex[2 * k..2 * k + 2], 16).unwrap()).collect();
+            text.push(hors_text(&e.inner, now - 200.0 + t, &f));
+        }
+        assert_eq!(text.len(), 75);
+        assert!(text.iter().any(|t| t == "node 11 block, 2 messages"));
+        assert!(text.iter().any(|t| t.contains("node 08 date 2026-12-25 20:10:19 UTC")));
+        assert!(text.iter().any(|t| t == "node 09 block: sat clock 2026-12-25 20:10:35 UTC"));
+        let st = cmd(&e, r#"{"cmd":"status"}"#);
+        let t = st["geoscan"]["telemetry"].as_str().unwrap();
+        assert!(t.starts_with("sat clock 2026-12-25 20:11:33 UTC | radio 435.300 / 435.300 MHz"), "{t}");
+        // gone after the pass, and at 9k6
+        assert!(hors_telemetry(&e.inner, now + 1000.0).is_none());
+        cmd(&e, r#"{"cmd":"geoscan","on":true,"baud":9600}"#);
+        assert!(cmd(&e, r#"{"cmd":"status"}"#)["geoscan"]["telemetry"].is_null());
     }
 
     #[test]

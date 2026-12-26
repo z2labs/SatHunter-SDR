@@ -1,4 +1,5 @@
-//! Geoscan-built satellites (St. Petersburg): two downlink framings.
+//! Geoscan-built satellites (St. Petersburg) and Hors 1 (Bauman MSTU, Moscow): two downlink
+//! framings.
 //!
 //! - [`GeoscanDeframer`], 9k6 FSK: the "GEOSCAN" framing of gr-satellites (Daniel Estevez,
 //!   GPL-3; satyaml GEOSCAN-EDELVEIS, Geoscan-1 .. -6, STRATOSAT-TK1, TUSUR-GO, VIZARD-ION,
@@ -12,8 +13,8 @@
 //!   polynomials mirrored ([`ConvCode::Mirrored`]: 0x79 / 0x5B, no inversion) over: the CCSDS
 //!   ASM 0x1ACFFC1D, 97 data bytes and a CRC-16/ARC (poly 0x8005 reflected, init 0, low byte
 //!   first), the 99 bytes CCSDS-scrambled (x^8 + x^7 + x^5 + x^3 + 1). Frames come back to
-//!   back in 0.15 - 0.25 s bursts; the data is a 17-byte header (0x02 0x11 ...) with a
-//!   counter, a few bytes of telemetry and 0xAA filler.
+//!   back in 0.15 - 0.25 s bursts; the data is a count and CAN messages with 0xAA filler, see
+//!   [`crate::hors`].
 
 use crate::ccsds::{pack, scrambler_sequence, ConvCode, SyncCollector, Viterbi, ASM};
 use crate::fsk9600::RawFrame;
