@@ -23,9 +23,10 @@ STOP = os.path.join(out, "STOP")
 T_END = time.mktime(time.strptime(end, "%Y-%m-%dT%H:%M"))
 CLIP, MAX_GB = 20, 60.0
 CENTRES = (435.85e6, 437.45e6)
-PIN_SATS = {57188}  # Hors 1: its telemetry is being worked out
+PIN_SATS = {57188, 61753, 61754}  # Hors 1, 3, 4: their telemetry is being worked out
 # decoder to switch on after selecting (Hors 1 is listed at 9k6 first, but was heard at 38k4)
-DECODER = {57188: {"cmd": "geoscan", "on": True, "baud": 38400}}
+# (Hors 3 and 4: assumed to be the same)
+DECODER = {n: {"cmd": "geoscan", "on": True, "baud": 38400} for n in PIN_SATS}
 FAMILY = ("GEOSCAN", "INNOSAT", "HORS", "YARILO", "ALFEROV", "HORIZON", "COLIBRI", "STRATOSAT", "TUSUR", "VIZARD", "HADES")
 if os.name == "nt":
     import ctypes
