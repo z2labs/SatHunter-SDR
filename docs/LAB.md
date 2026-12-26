@@ -206,3 +206,16 @@ HackRF into a load, about 3 minutes; log in `~/hackrf_freeze_test.out`). Hardwar
   a wall charger, keep the second HackRF plugged in or out for the whole run).
 - Short shielded USB cable with a ferrite, kept away from the transmit chain and attenuators.
 - Scheduled tasks that start the server: "Run with highest privileges" (so `pnputil` can work).
+
+
+## Before every release: decoder regression on real IQ recordings
+
+Any change to a decoder or the DSP chain must pass `tools/lab/iq_regression.py` on the real
+recordings before a release (Zoltan's rule, 2026-12-26):
+
+    python3 tools/lab/iq_regression.py <dir with the IQ WAVs>      # all cases must be "ok"
+    python3 tools/lab/iq_regression.py <dir> --update               # raise baselines that improved
+
+The cases and their baselines (frames per recording) are in `tools/lab/iq_regression.json`:
+HUNITY, CubeSX-HSE-3, UmKA-1, VIZARD-meteo, CRIMSON-1, ASRTU-1, CUBEBUG-2, plus Foresail-1p and
+Hors 1 at 0 until their decoders improve. Add every new real recording that decodes as a case.
