@@ -25,6 +25,15 @@ data class Marker(
     val selected: Boolean,
     /** SatNOGS transmitter UUID of this downlink */
     val tx: String = "",
+    /** The pass it is in: AOS, LOS, time of the maximum (unix s) and the maximum elevation (0 = unknown) */
+    val aos: Double = 0.0,
+    val los: Double = 0.0,
+    val tmax: Double = 0.0,
+    val maxEl: Double = 0.0,
+    /** Where it is in that pass: 0 at AOS, 1 at LOS, -1 unknown */
+    val frac: Double = -1.0,
+    /** Still climbing (before its maximum elevation) */
+    val rising: Boolean = true,
 )
 
 /** Lab link (debug mode): where the PC finds the phone, and what it is doing */
@@ -635,6 +644,8 @@ class Engine(dataDir: String) {
                             norad = m.optLong("norad"), name = m.optString("name"), freq = m.optDouble("freq"),
                             low = m.optDouble("low", 0.0), high = m.optDouble("high", 0.0), mode = m.optString("mode"),
                             el = m.optDouble("el", 0.0), selected = m.optBoolean("selected"), tx = m.optString("tx"),
+                            aos = m.optDouble("aos", 0.0), los = m.optDouble("los", 0.0), tmax = m.optDouble("tmax", 0.0),
+                            maxEl = m.optDouble("max_el", 0.0), frac = m.optDouble("frac", -1.0), rising = m.optBoolean("rising", true),
                         )
                     }
                 }

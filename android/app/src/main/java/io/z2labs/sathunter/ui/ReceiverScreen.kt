@@ -68,7 +68,10 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -155,6 +158,14 @@ fun ReceiverScreen(
         onCenter(hz)
     }
     val tuneTo: (Double) -> Unit = { if (st.centerTuning) moveCenter(it) else onTune(it) }
+    // Level readout on the spectrum (tap or long press there): the frequency probed, cleared
+    // after a while
+    var probeHz by remember { mutableStateOf<Double?>(null) }
+    var probeAt by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(probeAt) {
+        delay(8000)
+        probeHz = null
+    }
     // Full screen: the floating controls fade out after a few seconds and come back on a touch
     var lastTouch by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var controlsVisible by remember { mutableStateOf(true) }
@@ -171,7 +182,7 @@ fun ReceiverScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        if (!overlay) TopBar(st, shownVfo, muted, onMute, volume, onVolume, onPlay, onRecord, onField, tuneTo) { onFullscreen(true) }
+        if (!overlay) TopBar(st, detail, shownVfo, muted, onMute, volume, onVolume, onPlay, onRecord, onField, tuneTo) { onFullscreen(true) }
 
         Box(
             Modifier.weight(1f).fillMaxWidth().onSizeChanged { areaH = it.height.coerceAtLeast(1) }.pointerInput(Unit) {
@@ -188,11 +199,20 @@ fun ReceiverScreen(
             Canvas(
                 Modifier.fillMaxSize()
                     .pointerInput(Unit) {
-                        detectTapGestures(onLongPress = { p ->
-                            val s = stNow
-                            val u = viewLo + p.x / size.width * (viewHi - viewLo)
-                            onNotch(shownCenterNow + (u - 0.5) * s.specRate)
-                        }) { p ->
+                        detectTapGestures(
+                            onLongPress = { p ->
+                                val u = viewLo + p.x / size.width * (viewHi - viewLo)
+                                val f = shownCenterNow + (u - 0.5) * stNow.specRate
+                                if (p.y < size.height * split) {
+                                    // Long press on the spectrum: level readout only, no tuning
+                                    probeHz = f
+                                    probeAt = System.currentTimeMillis()
+                                } else {
+                                    // Long press on the waterfall: add (or remove) a notch there
+                                    onNotch(f)
+                                }
+                            },
+                        ) { p ->
                             val s = stNow
                             val u = viewLo + p.x / size.width * (viewHi - viewLo)
                             var f = shownCenterNow + (u - 0.5) * s.specRate
@@ -207,6 +227,13 @@ fun ReceiverScreen(
                                 return@detectTapGestures
                             }
                             if (m != null) f = m.freq
+                            // A tap on the spectrum part also reads out the level there
+                            if (p.y < size.height * split) {
+                                probeHz = f
+                                probeAt = System.currentTimeMillis()
+                            } else {
+                                probeHz = null
+                            }
                             if (s.centerTuning) moveCenter(f) else onTune(f)
                         }
                     }
@@ -279,6 +306,39 @@ fun ReceiverScreen(
                     drawText(m, topLeft = Offset(tx, specH - 6.dp.toPx() - m.size.height))
                     f += step
                 }
+                // Level scale: dB over the noise floor of the spectrum line (the renderer's auto
+                // range sets the vertical scale, so the scale follows it), grid every 10 dB
+                // (20 dB on a short plot), the noise floor as a dashed line
+                val rnd = waterfall?.renderer
+                val nf = rnd?.noiseDb ?: Float.NaN
+                if (rnd != null && !nf.isNaN()) {
+                    val lo = rnd.rangeLo
+                    val dbSpan = max(1f, rnd.rangeHi - lo)
+                    val top = rnd.plotTop
+                    fun yDb(v: Float): Float = specH * (1f - top * ((v - lo) / dbSpan))
+                    val gridStyle = TextStyle(fontSize = 9.sp, color = Color(0xB3B4C0CC))
+                    val stepDb = if (specH < 120.dp.toPx() || dbSpan > 90f) 20 else 10
+                    var k = stepDb
+                    while (true) {
+                        val py = yDb(nf + k)
+                        if (py < 14.dp.toPx()) break
+                        drawLine(Color(0x1FFFFFFF), Offset(0f, py), Offset(w, py), 1f)
+                        val t = measurer.measure("+$k dB", gridStyle)
+                        drawText(t, topLeft = Offset(w - t.size.width - 4.dp.toPx(), py - t.size.height))
+                        k += stepDb
+                    }
+                    val pn = yDb(nf)
+                    if (pn in 0f..specH) {
+                        drawLine(
+                            Accent.copy(alpha = 0.45f), Offset(0f, pn), Offset(w, pn), 1.dp.toPx(),
+                            pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 4.dp.toPx())),
+                        )
+                        val t = measurer.measure("noise %.0f dBFS".format(nf), gridStyle.copy(color = Accent.copy(alpha = 0.85f)))
+                        val tl = Offset(w - t.size.width - 6.dp.toPx(), pn - t.size.height - 1.dp.toPx())
+                        drawRoundRect(Color(0x990A0F16), tl - Offset(2.dp.toPx(), 0f), Size(t.size.width + 4.dp.toPx(), t.size.height.toFloat()), androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()))
+                        drawText(t, topLeft = tl)
+                    }
+                }
                 // Satellites in the span (from the predictions and the downlink list, Doppler
                 // included): a dashed line through spectrum and waterfall, a label on top. Labels
                 // go into up to four lanes so close ones do not overlap.
@@ -295,15 +355,60 @@ fun ReceiverScreen(
                     val px = x(m.freq)
                     if (px < -50f || px > w + 50f) continue
                     drawLine(c.copy(alpha = 0.55f), Offset(px, 0f), Offset(px, size.height), 1.2.dp.toPx(), pathEffect = dash)
-                    val txt = measurer.measure("${m.name.take(12)} ${m.mode} ${"%.0f".format(m.el)}°", labelStyle.copy(color = c))
-                    val lw = txt.size.width + 6.dp.toPx()
+                    // Name and mode in the satellite's colour, the elevation with a rising / setting
+                    // arrow in the colour of where it is in its pass (green after AOS, yellow at
+                    // the top, red before LOS), and a small sky arc with the satellite on it
+                    val hasPass = m.frac >= 0.0
+                    val pc = if (hasPass) passColor(m.frac) else c
+                    val txt = measurer.measure(
+                        buildAnnotatedString {
+                            withStyle(SpanStyle(color = c)) { append("${m.name.take(12)} ${m.mode} ") }
+                            withStyle(SpanStyle(color = pc)) { append("%.0f°%s".format(m.el, if (m.rising) "↑" else "↓")) }
+                        },
+                        labelStyle,
+                    )
+                    val gw = if (hasPass) 13.dp.toPx() else 0f
+                    val gap = if (hasPass) 3.dp.toPx() else 0f
+                    val lw = gw + gap + txt.size.width + 6.dp.toPx()
                     val left = min(max(0f, px - lw / 2), w - lw)
                     val lane = lanes.indexOfFirst { it < left - 2.dp.toPx() }
                     if (lane < 0) continue
                     lanes[lane] = left + lw
                     val top = 2.dp.toPx() + lane * (txt.size.height + 3.dp.toPx())
                     drawRoundRect(Color(0xCC0A0F16), Offset(left, top), Size(lw, txt.size.height.toFloat()), androidx.compose.ui.geometry.CornerRadius(4.dp.toPx()))
-                    drawText(txt, topLeft = Offset(left + 3.dp.toPx(), top))
+                    if (hasPass) passGauge(Offset(left + 3.dp.toPx(), top + txt.size.height - gw / 2f - 2.dp.toPx()), gw, m.frac)
+                    drawText(txt, topLeft = Offset(left + 3.dp.toPx() + gw + gap, top))
+                }
+                // Readout at the probed frequency (on top of the labels): the highest level within a
+                // few pixels, in dB over the noise floor
+                if (rnd != null && !nf.isNaN()) {
+                    val lo = rnd.rangeLo
+                    val dbSpan = max(1f, rnd.rangeHi - lo)
+                    val top = rnd.plotTop
+                    fun yDb(v: Float): Float = specH * (1f - top * ((v - lo) / dbSpan))
+                    probeHz?.let { hz ->
+                        val px = x(hz)
+                        if (px in 0f..w) {
+                            val du = 6.dp.toPx() / w * (viewHi - viewLo)
+                            val u = (hz - shownCenter) / s.specRate + 0.5
+                            val lv = rnd.levelAt(u - du, u + du)
+                            if (!lv.isNaN()) {
+                                val py = yDb(lv.coerceIn(lo, lo + dbSpan / top)).coerceIn(0f, specH)
+                                drawLine(Color(0x99FFFFFF), Offset(px, py), Offset(px, specH), 1.dp.toPx())
+                                drawCircle(Color.White, 3.dp.toPx(), Offset(px, py))
+                                val txt = measurer.measure(
+                                    "%+.0f dB over noise · %.0f dBFS · %s MHz".format(lv - nf, lv, fmtMhz(hz, 4)),
+                                    TextStyle(fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color.White),
+                                )
+                                val bw = txt.size.width + 8.dp.toPx()
+                                val bh = txt.size.height + 2.dp.toPx()
+                                val bx = min(max(0f, px - bw / 2), w - bw)
+                                val boxY = (py - bh - 6.dp.toPx()).coerceAtLeast(0f).let { if (it < 2f && py < bh + 8.dp.toPx()) py + 8.dp.toPx() else it }
+                                drawRoundRect(Color(0xE60A0F16), Offset(bx, boxY), Size(bw, bh), androidx.compose.ui.geometry.CornerRadius(4.dp.toPx()))
+                                drawText(txt, topLeft = Offset(bx + 4.dp.toPx(), boxY + 1.dp.toPx()))
+                            }
+                        }
+                    }
                 }
                 // Decimated span: the outer 8 % on each side is not alias-free (the decimation
                 // filter keeps the central 84 %), shade it so an alias is not taken for a signal
@@ -366,6 +471,7 @@ fun ReceiverScreen(
                             }
                         }
                         st.recording?.let { RecLine(it) }
+                        PassClock(detail, Modifier.padding(bottom = 2.dp))
                     }
                 }
             }
@@ -582,7 +688,7 @@ private fun PlayButton(st: Status, onPlay: () -> Unit, modifier: Modifier = Modi
 
 @Composable
 private fun TopBar(
-    st: Status, vfo: Double, muted: Boolean, onMute: () -> Unit, volume: Float, onVolume: (Float) -> Unit,
+    st: Status, detail: SatDetail?, vfo: Double, muted: Boolean, onMute: () -> Unit, volume: Float, onVolume: (Float) -> Unit,
     onPlay: () -> Unit, onRecord: () -> Unit, onField: () -> Unit, onTune: (Double) -> Unit, onFullscreen: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().background(Panel).padding(start = 8.dp, end = 4.dp, top = 8.dp, bottom = 4.dp)) {
@@ -611,6 +717,8 @@ private fun TopBar(
             PlayButton(st, onPlay)
             IconButton(onClick = onFullscreen) { Icon(Icons.Filled.Fullscreen, contentDescription = "Full screen") }
         }
+        // The selected satellite's pass: where now is between AOS and LOS
+        PassClock(detail, Modifier.padding(start = 4.dp, bottom = 2.dp))
     }
 }
 

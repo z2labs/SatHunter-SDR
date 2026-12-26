@@ -40,6 +40,12 @@ class WaterfallRenderer : GLSurfaceView.Renderer {
     /** dB range in use (auto range), for the UI scale */
     @Volatile var rangeLo = -110f
     @Volatile var rangeHi = -40f
+    /** Noise floor of the averaged spectrum line, dBFS per bin (NaN until known): the median of
+     *  the central, alias-free 84 % of the span, smoothed. The UI's "dB over noise" scale is
+     *  relative to it. */
+    @Volatile var noiseDb = Float.NaN
+    /** Where the top of the spectrum plot is: the line reaches [plotTop] of the spectrum height at [rangeHi] */
+    val plotTop = 0.92f
 
     private val rowsH = 512
     private var texW = 0
@@ -49,13 +55,14 @@ class WaterfallRenderer : GLSurfaceView.Renderer {
     private val rowCenter = DoubleArray(rowsH)
     private val rowRate = DoubleArray(rowsH) // 0 = empty row
     private val offBuf: FloatBuffer = ByteBuffer.allocateDirect(4 * 2 * rowsH).order(ByteOrder.nativeOrder()).asFloatBuffer()
-    private var lineCenter = 0.0
-    private var lineRate = 0.0
+    @Volatile private var lineCenter = 0.0
+    @Volatile private var lineRate = 0.0
     private var lastCenter = 0.0
     private var lastRate = 0.0
     private var bytes: ByteBuffer = ByteBuffer.allocateDirect(2048)
-    private var line = FloatArray(2048)
-    private var haveLine = false
+    @Volatile private var line = FloatArray(2048)
+    @Volatile private var haveLine = false
+    private var noiseSample = FloatArray(1024)
     private var floorS = -100f
     private var peakS = -50f
 
@@ -205,6 +212,7 @@ class WaterfallRenderer : GLSurfaceView.Renderer {
                     line[i] = if (haveLine) line[i] * 0.5f + rowBuf[off + i] * 0.5f else rowBuf[off + i]
                 }
                 haveLine = true
+                updateNoise(bins)
                 bytes.position(0)
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texWf)
                 GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1)
@@ -213,6 +221,46 @@ class WaterfallRenderer : GLSurfaceView.Renderer {
             }
             if (rows < 64) return
         }
+    }
+
+    /** Median of the averaged line over the central 84 % of the span (the decimation filter's
+     *  alias-free part; also clear of the roll-off at the edges), smoothed. */
+    private fun updateNoise(bins: Int) {
+        val a = (bins * 0.08).toInt()
+        val b = bins - a
+        val n = min(noiseSample.size, b - a)
+        if (n < 8) return
+        val step = (b - a).toDouble() / n
+        for (k in 0 until n) noiseSample[k] = line[a + (k * step).toInt()]
+        java.util.Arrays.sort(noiseSample, 0, n)
+        val med = noiseSample[n / 2]
+        val cur = noiseDb
+        // A retune restarts the line: follow the new floor at once
+        noiseDb = if (cur.isNaN() || kotlin.math.abs(med - cur) > 15f) med else cur + (med - cur) * 0.1f
+    }
+
+    /**
+     * Highest level of the averaged spectrum line between u0 and u1 (0..1 of the shown span
+     * around [dispCenter], width [dispRate]), dBFS; NaN when there is no line there.
+     * Read from the UI thread: a torn read only gives a value from a neighbouring frame.
+     */
+    fun levelAt(u0: Double, u1: Double): Float {
+        if (!haveLine) return Float.NaN
+        val l = line
+        val bins = l.size
+        val lr = lineRate
+        if (lr <= 0.0) return Float.NaN
+        val dc = dispCenter.let { if (it.isNaN()) lineCenter else it }
+        val dr = dispRate.let { if (it.isNaN() || it <= 0.0) lr else it }
+        val scale = dr / lr
+        val shift = (lineCenter - dc) / lr
+        fun bin(u: Double) = ((u - 0.5) * scale - shift + 0.5) * bins
+        val i0 = max(0, bin(min(u0, u1)).toInt())
+        val i1 = min(bins - 1, bin(max(u0, u1)).toInt())
+        if (i1 < i0) return Float.NaN
+        var m = -1000f
+        for (i in i0..i1) m = max(m, l[i])
+        return m
     }
 
     /** Noise floor (20th percentile of a sample of bins) and peak, smoothed. */
@@ -292,7 +340,7 @@ class WaterfallRenderer : GLSurfaceView.Renderer {
             val bf = b0 + (b1 - b0) * k / (n - 1)
             val i = bf.toInt()
             val x = -1f + 2f * k / max(1, n - 1)
-            val y = if (i < 0 || i >= bins) -1f else -1f + 2f * ((line[i] - lo) / span).coerceIn(0f, 1f) * 0.92f
+            val y = if (i < 0 || i >= bins) -1f else -1f + 2f * ((line[i] - lo) / span).coerceIn(0f, 1f) * plotTop
             vbo.put(x); vbo.put(y)
             vbo.put(x); vbo.put(-1f)
         }

@@ -7,7 +7,7 @@ use sh_sat::orbit::{Look, Station};
 use sh_sat::passes::{next_pass, track, Pass};
 use sh_sat::tracker::DopplerTracker;
 use sh_sat::{Filter, Satellite};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -62,6 +62,36 @@ pub struct Marker {
     pub selected: bool,
     /// SatNOGS transmitter UUID, so a tap on the label selects this downlink
     pub tx: String,
+    /// The pass it is in now: AOS, LOS, time and elevation of the maximum (unix s, degrees);
+    /// all 0 when unknown (always above the horizon)
+    pub aos: f64,
+    pub los: f64,
+    pub tmax: f64,
+    pub max_el: f64,
+    /// Where it is in that pass: 0 at AOS, 0.5 around the maximum, 1 at LOS (-1 unknown)
+    pub frac: f64,
+    /// Still climbing (before the maximum elevation)
+    pub rising: bool,
+}
+
+/// Passes of the satellites with a marker, by NORAD id, kept while the pass lasts so the
+/// markers (refreshed once a second, up to 40 of them) do not predict a pass every time.
+pub type PassCache = HashMap<u64, Pass>;
+
+/// The pass a satellite above the horizon is in now, from the cache or predicted once.
+fn current_pass(s: &Satellite, st: &Station, now: f64, cache: &mut PassCache) -> Option<Pass> {
+    if let Some(p) = cache.get(&s.norad) {
+        if !p.always && p.aos <= now + 1.0 && now <= p.los + 1.0 {
+            return Some(*p);
+        }
+    }
+    // Above the horizon: next_pass walks back to this pass' AOS and on to its LOS
+    let p = next_pass(&s.orbit, st, now, 1.0, 0.0)?;
+    if p.always {
+        return None;
+    }
+    cache.insert(s.norad, p);
+    Some(p)
 }
 
 /// Downlinks of the satellites above the horizon that fall in `lo..hi` (Hz), strongest
@@ -70,7 +100,8 @@ pub struct Marker {
 /// selected satellite always; others only when their downlink passes the list filter (heard,
 /// active, amateur), so dead satellites do not label local signals.
 #[allow(clippy::too_many_arguments)]
-pub fn markers(sats: &[Satellite], st: &Station, now: f64, lo: f64, hi: f64, selected: Option<u64>, max: usize, f: &db::Filter) -> Vec<Marker> {
+pub fn markers(sats: &[Satellite], st: &Station, now: f64, lo: f64, hi: f64, selected: Option<u64>, max: usize, f: &db::Filter, cache: &mut PassCache) -> Vec<Marker> {
+    cache.retain(|_, p| p.los >= now - 60.0);
     // Doppler at 70 cm is at most ~±10 kHz; 2.4 GHz ~±60 kHz: pre-filter with a margin
     let margin = 30e-6 * hi.abs().max(lo.abs());
     let mut out = Vec::new();
@@ -91,6 +122,11 @@ pub fn markers(sats: &[Satellite], st: &Station, now: f64, lo: f64, hi: f64, sel
         if look.el < 0.0 {
             continue;
         }
+        let pass = current_pass(s, st, now, cache);
+        let (aos, los, tmax, max_el, frac, rising) = match pass {
+            Some(p) if p.los > p.aos => (p.aos, p.los, p.tmax, p.max_el, ((now - p.aos) / (p.los - p.aos)).clamp(0.0, 1.0), now < p.tmax),
+            _ => (0.0, 0.0, 0.0, 0.0, -1.0, look.range_rate_kms < 0.0),
+        };
         for t in txs {
             let d = |f: f64| sh_sat::doppler(f, look.range_rate_kms);
             let (low, high) = if t.is_linear() { (d(t.down_low), d(t.down_high)) } else { (0.0, 0.0) };
@@ -109,6 +145,12 @@ pub fn markers(sats: &[Satellite], st: &Station, now: f64, lo: f64, hi: f64, sel
                 el: look.el,
                 selected: selected == Some(s.norad),
                 tx: t.uuid.clone(),
+                aos,
+                los,
+                tmax,
+                max_el,
+                frac,
+                rising,
             });
         }
     }
@@ -132,6 +174,8 @@ pub struct SatState {
     pub others: Vec<Other>,
     /// Downlinks in the shown span (refreshed once a second)
     pub markers: Vec<Marker>,
+    /// Their current passes
+    pub marker_passes: PassCache,
     pub last_calc: f64,
 }
 
@@ -151,6 +195,7 @@ impl Default for SatState {
             track: None,
             others: Vec::new(),
             markers: Vec::new(),
+            marker_passes: PassCache::new(),
             last_calc: 0.0,
         }
     }
@@ -340,17 +385,54 @@ mod tests {
         let now = find(&|el| el > 10.0).expect("no ISS pass found");
         let look = sats[0].orbit.look(&st, now).unwrap();
         // 2 m span: the APRS downlink, Doppler shifted
-        let m = markers(&sats, &st, now, 144.8e6, 146.8e6, Some(25544), 40, &db::Filter::default());
+        let m = markers(&sats, &st, now, 144.8e6, 146.8e6, Some(25544), 40, &db::Filter::default(), &mut PassCache::new());
         assert_eq!(m.len(), 1, "{m:?}");
         assert!((m[0].freq - sh_sat::doppler(145.825e6, look.range_rate_kms)).abs() < 1.0);
         assert!(m[0].selected && m[0].mode == "AFSK");
         // 70 cm span: the transponder with its passband, not the dead CW beacon
-        let m = markers(&sats, &st, now, 435.0e6, 436.0e6, None, 40, &db::Filter::default());
+        let m = markers(&sats, &st, now, 435.0e6, 436.0e6, None, 40, &db::Filter::default(), &mut PassCache::new());
         assert_eq!(m.len(), 1, "{m:?}");
         assert!(m[0].low < m[0].high && m[0].low > 435.7e6 && m[0].high < 435.9e6, "{m:?}");
         // Another band: nothing; below the horizon: nothing
-        assert!(markers(&sats, &st, now, 100e6, 101e6, None, 40, &db::Filter::default()).is_empty());
-        let down = find(&|el| el < -20.0).unwrap();
-        assert!(markers(&sats, &st, down, 144.8e6, 146.8e6, None, 40, &db::Filter::default()).is_empty());
+        assert!(markers(&sats, &st, now, 100e6, 101e6, None, 40, &db::Filter::default(), &mut PassCache::new()).is_empty());
+    }
+
+    #[test]
+    fn markers_carry_the_pass_progress() {
+        let sats = iss();
+        let st = Station { lat: 47.5, lon: 19.04, alt_m: 120.0 };
+        let epoch = 1_791_000_000.0;
+        let up = |t: f64| sats[0].orbit.look(&st, t).map(|l| l.el > 0.0).unwrap_or(false);
+        // The first pass after the epoch: its AOS, then walk to its LOS
+        let aos = (0..20_000).map(|k| epoch + k as f64 * 10.0).find(|t| up(*t)).expect("no ISS pass");
+        let los = (0..400).map(|k| aos + k as f64 * 10.0).find(|t| !up(*t)).unwrap();
+        let mut cache = PassCache::new();
+        let at = |t: f64, cache: &mut PassCache| markers(&sats, &st, t, 144.8e6, 146.8e6, Some(25544), 40, &db::Filter::default(), cache);
+        // Just after AOS: rising, at the start
+        let m = at(aos + 20.0, &mut cache);
+        assert_eq!(m.len(), 1, "{m:?}");
+        let p = &m[0];
+        assert!((p.aos - aos).abs() < 15.0 && (p.los - los).abs() < 15.0, "{p:?} aos {aos} los {los}");
+        assert!(p.aos < p.tmax && p.tmax < p.los && p.max_el > 0.0, "{p:?}");
+        assert!(p.rising && p.frac >= 0.0 && p.frac < 0.1, "{p:?}");
+        assert!(cache.contains_key(&25544));
+        // Near the maximum, and before LOS: setting, near the end; same pass from the cache
+        let mid = at(p.tmax + 5.0, &mut cache);
+        assert!(!mid[0].rising && (mid[0].frac - 0.5).abs() < 0.2, "{:?}", mid[0]);
+        assert_eq!(mid[0].aos, p.aos);
+        let end = at(los - 25.0, &mut cache);
+        assert!(!end[0].rising && end[0].frac > 0.9 && end[0].frac <= 1.0, "{:?}", end[0]);
+        // An hour later that pass has left the cache
+        at(los + 3600.0, &mut cache);
+        assert!(!cache.values().any(|q| q.aos == p.aos));
+    }
+
+    #[test]
+    fn nothing_below_the_horizon() {
+        let sats = iss();
+        let st = Station { lat: 47.5, lon: 19.04, alt_m: 120.0 };
+        let epoch = 1_791_000_000.0;
+        let down = (0..20_000).map(|k| epoch + k as f64 * 30.0).find(|t| sats[0].orbit.look(&st, *t).map(|l| l.el < -20.0).unwrap_or(false)).unwrap();
+        assert!(markers(&sats, &st, down, 144.8e6, 146.8e6, None, 40, &db::Filter::default(), &mut PassCache::new()).is_empty());
     }
 }
