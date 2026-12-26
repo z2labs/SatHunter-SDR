@@ -588,7 +588,8 @@ fun ReceiverScreen(
                             st.bpsk.on && (st.bpsk.bad > 0 || st.bpsk.locked) ->
                                 "${st.bpsk.label}: ${st.bpsk.count} ok, ${st.bpsk.bad} failed" + (if (st.bpsk.locked) " · carrier %+.0f Hz".format(st.bpsk.carrierHz) else "")
                             st.ax100.on && st.ax100.bursts > 0 -> "${st.ax100.label}: ${st.ax100.bursts} bursts, ${st.ax100.count} frames, ${st.ax100.bad} failed"
-                            st.geoscan.on && st.geoscan.bursts > 0 -> "${st.geoscan.label}: ${st.geoscan.bursts} bursts, ${st.geoscan.count} frames, ${st.geoscan.bad} failed"
+                            st.geoscan.on && st.geoscan.bursts > 0 -> "${st.geoscan.label}: ${st.geoscan.bursts} bursts, ${st.geoscan.count} frames, ${st.geoscan.bad} failed" +
+                                (st.geoscan.telemetry?.let { "\n" + it } ?: "")
                             else -> null
                         },
                     )

@@ -139,6 +139,7 @@ def listen(m, until, pinned, why):
     if m.get("tx"):
         sel["tx"] = m["tx"]
     cmd(**sel)
+    time.sleep(2.5)  # the source restarts after the sweep
     seen = json.loads(get("/aprs?since=0")).get("count", 0)
     log("%s selected (%s), el %.0f, until %s" % (m["name"], why, m.get("el", 0), time.strftime("%H:%M:%S", time.localtime(until))))
     quiet, shot = 0, 0
