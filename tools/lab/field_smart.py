@@ -50,7 +50,17 @@ def get(path, timeout=20):
 
 
 def fetch(path, timeout):
-    return urllib.request.urlopen("%s%s%spin=%s" % (BASE, path, "&" if "?" in path else "?", pin), timeout=timeout).read()
+    """`timeout` is for the whole answer, not only for each packet (a slow link trickles)"""
+    end_t = time.time() + timeout
+    out_b = bytearray()
+    with urllib.request.urlopen("%s%s%spin=%s" % (BASE, path, "&" if "?" in path else "?", pin), timeout=timeout) as r:
+        while True:
+            b = r.read(65536)
+            if not b:
+                return bytes(out_b)
+            out_b += b
+            if time.time() > end_t:
+                raise TimeoutError("slow link: %.1f MB in %d s" % (len(out_b) / 1e6, timeout))
 
 
 def cmd(**k):
@@ -204,7 +214,7 @@ def listen(m, until, pinned, why):
         if time.time() > light_until:
             t = time.time()
             try:
-                d = get("/iq?secs=%d" % CLIP, CLIP + 45)
+                d = get("/iq?secs=%d" % CLIP, CLIP + 40)
                 burst, line = signal_in(d)
                 if time.time() - t > CLIP + 35:
                     raise TimeoutError("slow link")
