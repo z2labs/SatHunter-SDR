@@ -248,7 +248,7 @@ class MainActivity : ComponentActivity() {
         Scaffold(
             containerColor = Bg,
             topBar = {
-                if (BuildConfig.SELF_UPDATE && !full && !updDismissed) UpdateBanner(upd, onUpdate = { updater.install(it) }, onDismiss = { updDismissed = true })
+                if (BuildConfig.SELF_UPDATE && !full && !updDismissed) UpdateBanner(upd, onUpdate = { updater.install(it) }, onInstall = { updater.openHeld() }, onDismiss = { updDismissed = true })
             },
             bottomBar = {
                 if (!full && !landscape) NavigationBar {

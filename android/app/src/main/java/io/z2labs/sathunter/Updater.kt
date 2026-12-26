@@ -36,6 +36,8 @@ class Updater(private val ctx: Context) {
         data class Available(val rel: Release) : State()
         data class Downloading(val rel: Release, val done: Long) : State()
         data class Installing(val rel: Release) : State()
+        /** Downloaded; the system's dialog waits until the user presses Install in the app */
+        data class Ready(val rel: Release) : State()
         data class Failed(val msg: String) : State()
     }
 
@@ -79,7 +81,7 @@ class Updater(private val ctx: Context) {
                     rel.tag == current || rel.published.take(19) <= BuildConfig.BUILD_TIME.take(19) -> _state.value = State.UpToDate(rel.tag)
                     else -> {
                         _state.value = State.Available(rel)
-                        if (thenInstall) install(rel)
+                        if (thenInstall) install(rel, unattended = true)
                     }
                 }
             } catch (e: Exception) {
@@ -88,9 +90,45 @@ class Updater(private val ctx: Context) {
         }
     }
 
+    /**
+     * Requested over the lab link: nobody may be at the phone. The system's confirmation dialog
+     * would cover the app, and MIUI ends an app that stays in the background, so the reception
+     * would stop (Mi 10, 2026-12-26: half an hour lost). The dialog is then held back until
+     * the user presses Install in the app.
+     */
+    @Volatile
+    private var unattended = false
+    private var held: Intent? = null
+
+    /** The system asks for the user's confirmation. */
+    fun confirm(dialog: Intent) {
+        val rel = lastRel
+        if (unattended && rel != null) {
+            held = dialog
+            _state.value = State.Ready(rel)
+        } else {
+            ctx.startActivity(dialog.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+
+    /** The user pressed Install on an update that was held back. */
+    fun openHeld() {
+        val dialog = held ?: return
+        held = null
+        unattended = false
+        lastRel?.let { _state.value = State.Installing(it) }
+        ctx.startActivity(dialog.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
     /** Download the APK and hand it to the system installer (the user confirms). */
-    fun install(rel: Release) {
+    fun install(rel: Release, unattended: Boolean = false) {
+        this.unattended = unattended
+        held = null
         if (Build.VERSION.SDK_INT >= 26 && !ctx.packageManager.canRequestPackageInstalls()) {
+            if (unattended) {
+                _state.value = State.Failed("Allow installs from SatHunterSDR first: Settings > Check now > Install")
+                return
+            }
             _state.value = State.Failed("Allow installs from SatHunterSDR, then press Update again")
             ctx.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${ctx.packageName}"))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -136,9 +174,9 @@ class Updater(private val ctx: Context) {
                     }
                     val intent = Intent(ctx, UpdateReceiver::class.java).setAction(ACTION)
                     val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+                    _state.value = State.Installing(rel)
                     s.commit(PendingIntent.getBroadcast(ctx, id, intent, flags).intentSender)
                 }
-                _state.value = State.Installing(rel)
             } catch (e: Exception) {
                 _state.value = State.Failed(e.message ?: e.toString())
             }
@@ -152,7 +190,7 @@ class Updater(private val ctx: Context) {
         val silent = Build.VERSION.SDK_INT >= 31 && !prefs.getBoolean("silent_failed", false)
         if (silent && status == PackageInstaller.STATUS_FAILURE_ABORTED) {
             prefs.edit().putBoolean("silent_failed", true).apply()
-            lastRel?.let { install(it); return }
+            lastRel?.let { install(it, unattended); return }
         }
         _state.value = State.Failed("install failed ($status): $msg")
     }
@@ -175,7 +213,7 @@ class UpdateReceiver : BroadcastReceiver() {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 @Suppress("DEPRECATION")
                 val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) ?: return
-                ctx.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                Updater.instance?.confirm(confirm) ?: ctx.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
             PackageInstaller.STATUS_SUCCESS -> {}
             else -> Updater.instance?.failed(status, intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "")

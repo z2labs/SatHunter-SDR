@@ -436,6 +436,7 @@ fun SettingsScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { updater.check(pre) }) { Text("Check now") }
                 (upd as? Updater.State.Available)?.let { a -> Button(onClick = { updater.install(a.rel) }) { Text("Install ${a.rel.tag}") } }
+                if (upd is Updater.State.Ready) Button(onClick = { updater.openHeld() }) { Text("Install") }
             }
             // Unattended (lab) updates: Android 12+ installs updates of this app without the dialog;
             // reopening it afterwards needs "Display over other apps"
