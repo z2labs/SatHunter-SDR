@@ -206,7 +206,7 @@
   },
   "lab_pin": "1027",
   "level_db": -71.53030395507812,
-  "locator": "JN97ml",
+  "locator": "JN97",
   "markers": [
    {
     "el": 9.406457283019378,
@@ -285,9 +285,9 @@
    "receiving": null
   },
   "station": {
-   "alt_m": 261.9000244140625,
-   "lat": 47.4966647,
-   "lon": 19.008232
+   "alt_m": 150.0,
+   "lat": 47.5,
+   "lon": 19.0
   },
   "time_shift": 0.0,
   "update_prerelease": true,
