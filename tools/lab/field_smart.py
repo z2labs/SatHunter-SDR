@@ -62,7 +62,7 @@ def sweep():
     """[(score, marker, snr dB)] of the satellites heard now, and all markers above the horizon"""
     cmd(cmd="sat_track", on=False)
     cmd(cmd="decimation", factor=1)
-    found, up, cells = [], {}, set()
+    found, up, cells, keep = [], {}, set(), {}
     for c in CENTRES:
         cmd(cmd="center", hz=c)
         time.sleep(1.6)  # retune, and the markers' once-a-second refresh
@@ -79,8 +79,11 @@ def sweep():
         w = len(f) // 24
         floor = np.array([np.median(hold[max(0, k - w):k + w]) for k in range(0, len(f), 32)]).repeat(32)[: len(f)]
         snr = hold - floor
+        keep["f%d" % len(keep)], keep["p%d" % len(keep)] = f, hold.astype(np.float32)
         cells |= {int(x // 1500) for x in f[snr > 6]}
-        for m in json.loads(get("/status"))["markers"]:
+        marks = json.loads(get("/status"))["markers"]
+        keep["m%d" % len(keep)] = json.dumps([{k: m[k] for k in ("name", "norad", "freq", "el")} for m in marks if m["el"] >= 5])
+        for m in marks:
             if m["el"] < 5 or abs(m["freq"] - c) > 1.05e6 or abs(m["freq"] - c) < 3e3:
                 continue
             up.setdefault(m["norad"], m)
@@ -92,6 +95,7 @@ def sweep():
             if len(k) and snr[k].max() > 6:
                 found.append((float(snr[k].max()), m))
     hot_history.append(cells)
+    np.savez_compressed(os.path.join(out, "sweep_%s.npz" % time.strftime("%m%d-%H%M%S")), t=time.time(), **keep)
     found = [(s * weight(m["name"], m["norad"]) * (0.3 if time.time() - tried.get(m["norad"], 0) < 240 else 1), m, s) for s, m in found]
     found.sort(key=lambda x: -x[0])
     cmd(cmd="decimation", factor=8)
