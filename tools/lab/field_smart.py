@@ -12,7 +12,8 @@ The phone and the antenna are left outside. This program, on a PC in the same ne
 4. pins the satellites in PIN_SATS for their whole pass.
 Clips without any signal are deleted (not for pinned satellites). Stop it with a file OUTDIR/STOP.
 """
-import json, os, re, struct, subprocess, sys, time, urllib.request
+import json, os, re, socket, struct, subprocess, sys, time, urllib.request
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 ip, pin, end, out = sys.argv[1:5]
@@ -64,7 +65,8 @@ def log(s):
 
 
 def find_phone():
-    """The phone may have moved to its own hotspot: then it is this PC's gateway"""
+    """The phone may have moved: to its own hotspot (then it is this PC's gateway) or to another
+    router (then it is somewhere in this PC's /24 networks)"""
     global BASE
     ips = [ip]
     try:
@@ -72,6 +74,15 @@ def find_phone():
         ips += re.findall(r"0\.0\.0\.0\s+0\.0\.0\.0\s+(\d+\.\d+\.\d+\.\d+)", t) + re.findall(r"default via (\S+)", t)
     except OSError:
         pass
+    nets = {a.rsplit(".", 1)[0] for a in socket.gethostbyname_ex(socket.gethostname())[2] if a.startswith(("192.168.", "172."))}
+
+    def is_open(a):
+        with socket.socket() as s:
+            s.settimeout(1.5)
+            return a if s.connect_ex((a, 8765)) == 0 else None
+
+    with ThreadPoolExecutor(64) as ex:
+        ips += [a for a in ex.map(is_open, ["%s.%d" % (n, k) for n in sorted(nets) for k in range(1, 255)]) if a]
     for a in dict.fromkeys(ips):
         try:
             urllib.request.urlopen("http://%s:8765/status?pin=%s" % (a, pin), timeout=8).read()
