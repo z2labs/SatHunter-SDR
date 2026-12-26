@@ -25,7 +25,7 @@
 
 use super::*;
 use std::io::Read;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::time::Instant;
 
 pub const PORT: u16 = 8765;
@@ -283,7 +283,29 @@ fn file(i: &Inner, rq: tiny_http::Request, path: &str, offset: u64, len: u64) {
     let n = len.min(FILE_PART).min(size.saturating_sub(offset));
     let h = |k: &str, v: String| tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes()).unwrap();
     let heads = vec![h("Content-Type", "application/octet-stream".into()), h("X-File-Size", size.to_string())];
-    let _ = rq.respond(tiny_http::Response::new(200.into(), heads, f.take(n), Some(n as usize), None));
+    send(rq, tiny_http::Response::new(200.into(), heads, f.take(n), Some(n as usize), None));
+}
+
+/// Large answers being sent now
+static SENDING: AtomicUsize = AtomicUsize::new(0);
+/// More than this many at once are refused (each may hold a 20 s IQ clip in memory)
+const MAX_SENDING: usize = 6;
+
+/// Send a large answer on a thread of its own. Over a bad Wi-Fi link the connection can stand
+/// still until TCP gives it up (about 15 minutes): the lab link must go on answering meanwhile
+/// (2026-12-27: it did not, and the measurement stood still from 00:27 to 00:42).
+fn send<R: std::io::Read + Send + 'static>(rq: tiny_http::Request, r: tiny_http::Response<R>) {
+    if SENDING.fetch_add(1, Ordering::SeqCst) >= MAX_SENDING {
+        SENDING.fetch_sub(1, Ordering::SeqCst);
+        return reply(rq, 503, &json!({ "ok": false, "error": "too many downloads at once" }));
+    }
+    let t = std::thread::Builder::new().name("lab-send".into()).spawn(move || {
+        let _ = rq.respond(r);
+        SENDING.fetch_sub(1, Ordering::SeqCst);
+    });
+    if t.is_err() {
+        SENDING.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 fn reply(rq: tiny_http::Request, code: u16, v: &Value) {
@@ -367,7 +389,7 @@ fn handle(i: &Arc<Inner>, mut rq: tiny_http::Request) {
                 Ok(b) => {
                     log(i, format!("screenshot {} kB", b.len() / 1024));
                     let h = tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"image/jpeg"[..]).unwrap();
-                    let _ = rq.respond(tiny_http::Response::from_data(b).with_header(h));
+                    send(rq, tiny_http::Response::from_data(b).with_header(h));
                 }
                 Err(e) => reply(rq, 500, &json!({ "ok": false, "error": e.to_string() })),
             };
@@ -378,7 +400,7 @@ fn handle(i: &Arc<Inner>, mut rq: tiny_http::Request) {
                     let mut b = format!("P6\n{} {}\n255\n", img.width, img.height).into_bytes();
                     b.extend_from_slice(&img.rgb);
                     let h = tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"image/x-portable-pixmap"[..]).unwrap();
-                    let _ = rq.respond(tiny_http::Response::from_data(b).with_header(h));
+                    send(rq, tiny_http::Response::from_data(b).with_header(h));
                 }
                 None => reply(rq, 404, &json!({ "ok": false, "error": "no picture yet" })),
             };
@@ -564,7 +586,7 @@ fn fm(i: &Arc<Inner>, rq: tiny_http::Request, secs: f64) {
     }
     log(i, format!("fm: {:.1} s at {} Hz sent", a.len() as f64 / rate as f64, rate));
     let h = tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"audio/wav"[..]).unwrap();
-    let _ = rq.respond(tiny_http::Response::from_data(b).with_header(h));
+    send(rq, tiny_http::Response::from_data(b).with_header(h));
 }
 
 /// `secs` of IQ as a WAV, through the recorder into a scratch file.
@@ -597,7 +619,7 @@ fn audio(i: &Arc<Inner>, rq: tiny_http::Request, secs: f64) {
     }
     log(i, format!("audio: {:.1} s sent", a.len() as f64 / rate as f64));
     let h = tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"audio/wav"[..]).unwrap();
-    let _ = rq.respond(tiny_http::Response::from_data(b).with_header(h));
+    send(rq, tiny_http::Response::from_data(b).with_header(h));
 }
 
 fn iq(i: &Arc<Inner>, rq: tiny_http::Request, secs: f64) {
@@ -616,7 +638,7 @@ fn iq(i: &Arc<Inner>, rq: tiny_http::Request, secs: f64) {
         Ok(b) => {
             log(i, format!("iq: {:.1} s, {} kB sent", secs, b.len() / 1000));
             let h = tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"audio/wav"[..]).unwrap();
-            let _ = rq.respond(tiny_http::Response::from_data(b).with_header(h));
+            send(rq, tiny_http::Response::from_data(b).with_header(h));
         }
         Err(e) => reply(rq, 500, &json!({ "ok": false, "error": e.to_string() })),
     }
@@ -641,5 +663,35 @@ mod file_tests {
             assert!(file_path(&roots, bad).is_none(), "{bad}");
         }
         std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// A client that asks for a large answer and never reads it must not hold up the others
+    #[test]
+    fn a_stalled_download_does_not_hold_up_the_link() {
+        use std::io::Write;
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let at = server.server_addr().to_ip().unwrap();
+        std::thread::spawn(move || {
+            for rq in server.incoming_requests() {
+                if rq.url() == "/big" {
+                    send(rq, tiny_http::Response::from_data(vec![0u8; 64 << 20]));
+                } else {
+                    reply(rq, 200, &json!({ "ok": true }));
+                }
+            }
+        });
+        let ask = |path: &str| {
+            let mut c = std::net::TcpStream::connect(at).unwrap();
+            write!(c, "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
+            c
+        };
+        let stalled = ask("/big");
+        std::thread::sleep(Duration::from_millis(300));
+        let mut c = ask("/status");
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut b = [0u8; 12];
+        c.read_exact(&mut b).unwrap();
+        assert_eq!(&b, b"HTTP/1.1 200");
+        drop(stalled);
     }
 }
