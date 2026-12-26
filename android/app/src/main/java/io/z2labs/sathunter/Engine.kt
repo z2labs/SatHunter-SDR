@@ -99,8 +99,10 @@ data class Ax100State(val on: Boolean = false, val baud: Double = 9600.0, val co
     val label: String get() = "AX100 " + rateLabel(baud)
 }
 /** Geoscan burst decoder: 9k6 CC1125 framing (GEOSCAN-EDELVEIS, Geoscan-1 .. -6 ...) or Hors 1's 38k4
- *  coded frames (frames in the AX.25 list). label: "Geoscan 9k6" / "Hors 38k4" */
-data class GeoscanState(val on: Boolean = false, val baud: Double = 9600.0, val label: String = "Geoscan 9k6", val count: Long = 0, val bad: Long = 0, val bursts: Long = 0)
+ *  coded frames (frames in the AX.25 list). label: "Geoscan 9k6" / "Hors 38k4"; telemetry: Hors 1's last whole
+ *  telemetry block in words (docs/HORS.md), null without one */
+data class GeoscanState(val on: Boolean = false, val baud: Double = 9600.0, val label: String = "Geoscan 9k6", val count: Long = 0, val bad: Long = 0, val bursts: Long = 0,
+    val telemetry: String? = null)
 /** USP decoder (SPUTNIX / Geoscan GMSK: Viterbi + RS, 1k2 .. 9k6 at once; frames in the AX.25 list).
  *  label: "USP 9k6" (the rate of the last frame, before that the one SatNOGS lists) */
 data class UspState(val on: Boolean = false, val label: String = "USP", val count: Long = 0, val bad: Long = 0, val rate: Double = 0.0)
@@ -621,7 +623,8 @@ class Engine(dataDir: String) {
                 UspState(it.optBoolean("on"), it.optString("label", "USP"), it.optLong("count"), it.optLong("bad"), it.optDouble("rate", 0.0))
             } ?: UspState(),
             geoscan = j.optJSONObject("geoscan")?.let {
-                GeoscanState(it.optBoolean("on"), it.optDouble("baud", 9600.0), it.optString("label", "Geoscan 9k6"), it.optLong("count"), it.optLong("bad"), it.optLong("bursts"))
+                GeoscanState(it.optBoolean("on"), it.optDouble("baud", 9600.0), it.optString("label", "Geoscan 9k6"), it.optLong("count"), it.optLong("bad"), it.optLong("bursts"),
+                    if (it.isNull("telemetry")) null else it.optString("telemetry"))
             } ?: GeoscanState(),
             rfi = j.optJSONObject("rfi")?.let { r ->
                 RfiState(

@@ -19,6 +19,7 @@ decoder panel in the UI.
 | `gmsk` | GRBAlpha and others at 4k8 / 9k6 | easy per satellite | GMSK demod, sync words, often RS / CCSDS; **AX100 ASM + Golay done 2026-12-25** (FORESAIL-1p, see below) |
 | `bpsk` + AX.25 G3RUH / CCSDS | CRIMSON-1 (2k4), ASRTU-1 (9k6 CCSDS concatenated) and other amateur BPSK | per satellite (telemetry layout) | **done 2026-12-25**: Costas loop, Gardner clock, G3RUH HDLC or Viterbi + RS (see below) |
 | `usp` (CCSDS FEC) | UmKA-1, CubeSX-HSE(-2/-3), VIZARD(-meteo), Monitor, Geoscan / SPUTNIX buses (31 in gr-satellites) | per satellite (binary telemetry) | **done 2026-12-26**: four rates side by side, differential detector, PLS, Viterbi, CCSDS PN, RS (255, 223) ([USP.md](USP.md)) |
+| `geoscan` (38k4) | Hors 1 (435.300 MHz) | **telemetry done 2026-12-26**: CAN messages, block transfer with CRC, clock, radio settings, attitude, temperatures ([HORS.md](HORS.md)) | 38k4 FSK, Viterbi, ASM, CRC |
 | `gmsk` | GRBAlpha and others at 4k8 / 9k6 | easy per satellite | GMSK demod, sync words, often RS / CCSDS |
 | `bpsk` 1200 (FUNcube) | AO-73, EO-88, JO-97 and other FUNcube-family | medium: telemetry layout | BPSK demod, Viterbi + RS (FUNcube FEC) |
 | Fox DUV | AO-91, AO-92 (low-speed telemetry under the FM voice) | medium | 200 bps FSK under voice, 8b/10b |
