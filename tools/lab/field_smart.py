@@ -80,7 +80,7 @@ def sweep():
         floor = np.array([np.median(hold[max(0, k - w):k + w]) for k in range(0, len(f), 32)]).repeat(32)[: len(f)]
         snr = hold - floor
         keep["f%d" % len(keep)], keep["p%d" % len(keep)] = f, hold.astype(np.float32)
-        cells |= {int(x // 1500) for x in f[snr > 6]}
+        cells |= {int(x // 1500) for x in f[snr > 2.5]}
         marks = json.loads(get("/status"))["markers"]
         keep["m%d" % len(keep)] = json.dumps([{k: m[k] for k in ("name", "norad", "freq", "el")} for m in marks if m["el"] >= 5])
         for m in marks:
@@ -92,9 +92,9 @@ def sweep():
             k = np.where((f > lo - 4500) & (f < hi + 4500))[0]
             still = {x for h in hot_history[-6:] for x in h if sum(x in g or x - 1 in g or x + 1 in g for g in hot_history[-6:]) >= 3}
             k = [i for i in k if not still & {int(f[i] // 1500) - 1, int(f[i] // 1500), int(f[i] // 1500) + 1}]
-            if len(k) and snr[k].max() > 6:
+            if len(k) and snr[k].max() > 3:
                 top = snr[k].max()
-                wide = sum(snr[i] > max(5.0, top - 8) for i in k) * s["rate"] / s["bins"] > 2200
+                wide = sum(snr[i] > max(2.5, top - 8) for i in k) * s["rate"] / s["bins"] > 2200
                 # a wide signal belongs to the data transmitter, a line to the CW beacon
                 fits = wide != (m["mode"] == "CW")
                 found.append((float(top), dict(m, fits=fits)))
