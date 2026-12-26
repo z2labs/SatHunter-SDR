@@ -12,7 +12,7 @@ The phone and the antenna are left outside. This program, on a PC in the same ne
 4. pins the satellites in PIN_SATS for their whole pass.
 Clips without any signal are deleted (not for pinned satellites). Stop it with a file OUTDIR/STOP.
 """
-import json, os, struct, sys, time, urllib.request
+import json, os, re, struct, subprocess, sys, time, urllib.request
 import numpy as np
 
 ip, pin, end, out = sys.argv[1:5]
@@ -61,6 +61,26 @@ def log(s):
     line = time.strftime("%m-%d %H:%M:%S ") + s
     print(line, flush=True)
     open(os.path.join(out, "field_smart.log"), "a", encoding="utf-8").write(line + "\n")
+
+
+def find_phone():
+    """The phone may have moved to its own hotspot: then it is this PC's gateway"""
+    global BASE
+    ips = [ip]
+    try:
+        t = subprocess.run(["route", "print", "-4", "0.0.0.0"] if os.name == "nt" else ["ip", "route"], capture_output=True, text=True, errors="replace").stdout
+        ips += re.findall(r"0\.0\.0\.0\s+0\.0\.0\.0\s+(\d+\.\d+\.\d+\.\d+)", t) + re.findall(r"default via (\S+)", t)
+    except OSError:
+        pass
+    for a in dict.fromkeys(ips):
+        try:
+            urllib.request.urlopen("http://%s:8765/status?pin=%s" % (a, pin), timeout=8).read()
+        except Exception:  # noqa: BLE001
+            continue
+        if BASE != "http://%s:8765" % a:
+            BASE = "http://%s:8765" % a
+            log("phone found at %s" % a)
+        return
 
 
 def running():
@@ -248,6 +268,7 @@ while running():
         listen(m, m["los"] - 10 if m["los"] else time.time() + 600, False, why)
     except Exception as e:  # noqa: BLE001
         log("  error: %r" % e)
-        time.sleep(10)
+        time.sleep(5)
+        find_phone()
 log("END heard: %s" % json.dumps(heard))
 log("END frames by NORAD id: %s" % json.dumps({k: v for k, v in total.items() if v}))
