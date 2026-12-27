@@ -671,6 +671,20 @@ impl FskIqDecoder {
                 self.frames.push_back(RawFrame { data: g.data, ax25: None });
             }
         }
+        // AX100 frames likewise
+        if self.dec.is_asm() {
+            for data in crate::gfsk::decode_ax100(&self.burst, self.fs, self.baud, f, self.max_hz) {
+                if self.recent.contains(&data) {
+                    continue;
+                }
+                self.recent.push_back(data.clone());
+                if self.recent.len() > 16 {
+                    self.recent.pop_front();
+                }
+                self.count += 1;
+                self.frames.push_back(RawFrame { data, ax25: None });
+            }
+        }
         while self.frames.len() > 100 {
             self.frames.pop_front();
         }

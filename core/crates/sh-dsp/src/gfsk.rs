@@ -281,6 +281,48 @@ pub fn decode(x: &[Complex32], fs: f64, baud: f64, hint: f64, max_hz: f64, pk: &
     out
 }
 
+/// AX100 "ASM + Golay" frames (GomSpace AX100 Mode 5) in a burst of channel IQ, for the bursts the
+/// discriminator loses: same detector, the check is the frame's own Reed-Solomon code. Radios are
+/// set to different deviations, so a few modulation indices are tried (InnoCube: 0.67).
+pub fn decode_ax100(x: &[Complex32], fs: f64, baud: f64, hint: f64, max_hz: f64) -> Vec<Vec<u8>> {
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    if x.len() < (40.0 * fs / baud) as usize || fs < 2.0 * baud {
+        return out;
+    }
+    let f0 = preamble_centre(x, fs, baud, max_hz);
+    for f in [f0, hint] {
+        if f == hint && (hint - f0).abs() < 0.015 * baud {
+            continue;
+        }
+        let y = resample(x, fs, baud, f, 0.73 * baud);
+        for h in [0.667, 0.5] {
+            let t = Templates::new(h, 0.5);
+            for (turn, df) in [0.0, -0.005, 0.005, -0.01, 0.01].into_iter().enumerate() {
+                let mut seen = false;
+                for ph in 0..N.min(y.len()) {
+                    let (bits, _) = viterbi(&y[ph..], &t, 0.9, (2.0 * PI * df) as f32);
+                    let mut d = crate::ccsds::AsmGolayDeframer::new();
+                    bits.iter().for_each(|&b| d.push_bit(b));
+                    seen |= d.bad > 0 || d.count > 0;
+                    for fr in d.frames.drain(..) {
+                        if !out.contains(&fr.data) {
+                            out.push(fr.data);
+                        }
+                    }
+                }
+                if !out.is_empty() {
+                    return out;
+                }
+                // no sync word near the estimate either side: not a packet
+                if !seen && turn == 2 {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Look for sync words and frames in detected bits; true if a sync word was there
 fn deframe(bits: &[u8], rel: &[f32], pk: &Packet, syn: &[Vec<u16>], cand: &mut Vec<(usize, Vec<u8>, usize, usize)>) -> bool {
     let mut reg = 0u32;
@@ -334,4 +376,37 @@ fn deframe(bits: &[u8], rel: &[f32], pk: &Packet, syn: &[Vec<u16>], cand: &mut V
         }
     }
     seen
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One AX100 burst as InnoCube sends it (deviation 3.1 kHz), 1.4 kHz off, at Eb/N0 6 dB
+    #[test]
+    fn ax100_burst_near_the_noise() {
+        let payload: Vec<u8> = (0..143).map(|i| (i * 37 + 5) as u8).collect();
+        let mut bits: Vec<u8> = (0..320).map(|i| (i & 1) as u8).collect();
+        bits.extend(crate::ccsds::AsmGolayDeframer::encode(&payload));
+        let (fs, baud) = (48_000.0, 9600.0);
+        let mut seed = 12345u64;
+        let mut uni = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) as f64 + 0.5) / (1u64 << 31) as f64
+        };
+        let sigma = (fs / baud / 10f64.powf(0.6) / 2.0).sqrt();
+        let mut ph = 0f64;
+        let mut x = Vec::new();
+        for i in 0..bits.len() * 5 + 800 {
+            let on = i >= 400 && i < 400 + bits.len() * 5;
+            let mut v = (0.0, 0.0);
+            if on {
+                ph += 2.0 * PI * (1400.0 + if bits[(i - 400) / 5] == 1 { 3100.0 } else { -3100.0 }) / fs;
+                v = (ph.cos(), ph.sin());
+            }
+            let (r, a) = ((-2.0 * uni().ln()).sqrt() * sigma, 2.0 * PI * uni());
+            x.push(Complex32::new((v.0 + r * a.cos()) as f32, (v.1 + r * a.sin()) as f32));
+        }
+        assert_eq!(decode_ax100(&x, fs, baud, 1400.0, 5000.0), vec![payload]);
+    }
 }
