@@ -188,6 +188,15 @@ class MainActivity : ComponentActivity() {
                 kotlinx.coroutines.delay(10_000)
             }
         }
+        // Wi-Fi and storage into the system statistics
+        LaunchedEffect(Unit) {
+            val net = NetStats(applicationContext)
+            while (true) {
+                val n = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { Pair(net.read(), filesDir.usableSpace / 1048576.0) }.getOrNull() }
+                n?.let { engine.device(it.first, it.second) }
+                kotlinx.coroutines.delay(10_000)
+            }
+        }
         LaunchedEffect(st.updateReq) {
             if (BuildConfig.SELF_UPDATE && st.updateReq > 0) { updDismissed = false; updater.check(st.updatePrerelease, thenInstall = true) }
         }

@@ -61,7 +61,14 @@ fun SettingsScreen(
     guardMin: Int = 2,
     onGuard: (Int) -> Unit = {},
 ) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
+    // a page of its own, in this window: the lab link's screenshots show it too
+    var stats by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    val scroll = rememberScrollState()
+    if (stats) {
+        SystemStatsScreen(st, engine) { stats = false }
+        return
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 8.dp)) {
         Section("Receiver")
         Text("Source", fontSize = 14.sp)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -456,6 +463,7 @@ fun SettingsScreen(
         HorizontalDivider(Modifier.padding(top = 12.dp))
         Section("Phone load")
         LoadText(st)
+        Button(onClick = { stats = true }, modifier = Modifier.padding(top = 4.dp)) { Text("System statistics") }
 
         HorizontalDivider(Modifier.padding(top = 12.dp))
         Section("About")

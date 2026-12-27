@@ -317,7 +317,7 @@ const HELP: &str = "<!doctype html><meta charset=utf-8><title>SatHunterSDR lab l
 <body style='font-family:monospace;background:#0a0f16;color:#5ae08c;padding:16px'>\
 <h3>SatHunterSDR lab link</h3><p>The phone shows its address and PIN on the lab console.</p>\
 <p>On the PC: <b>python tools/lab/lab.py --phone &lt;address&gt; --pin &lt;PIN&gt;</b></p>\
-<p>JSON API (PIN as ?pin= or X-Lab-Pin): /status, POST /cmd, /measure?hz=&amp;bw=&amp;secs=, /cw?secs=, /iq?secs=, /audio?secs=, /screenshot, POST /phase, POST /log, /log</p></body>";
+<p>JSON API (PIN as ?pin= or X-Lab-Pin): /status, POST /cmd, /measure?hz=&amp;bw=&amp;secs=, /cw?secs=, /iq?secs=, /audio?secs=, /screenshot, /stats?hours=, POST /phase, POST /log, /log</p></body>";
 
 fn handle(i: &Arc<Inner>, mut rq: tiny_http::Request) {
     let url = rq.url().to_string();
@@ -373,6 +373,7 @@ fn handle(i: &Arc<Inner>, mut rq: tiny_http::Request) {
         ("GET", "/aprs") => Ok(super::aprs_since(i, num("since", 0.0).max(0.0) as u64)),
         ("GET", "/plugins") => Ok(super::plugin_out(i, num("since", 0.0).max(0.0) as u64)),
         ("GET", "/sstv") => Ok(super::sstv_status(i, lock(&i.cfg).sstv)),
+        ("GET", "/stats") => Ok(super::sys_stats(i, num("hours", 24.0), num("points", 300.0).max(1.0) as usize)),
         ("GET", "/files") => Ok(json!({ "ok": true, "files": files(&file_roots(&i.dir)) })),
         ("GET", "/file") => return file(i, rq, q.get("path").map(String::as_str).unwrap_or(""), num("offset", 0.0).max(0.0) as u64, num("len", FILE_PART as f64).max(1.0) as u64),
         ("GET", "/screenshot") => {

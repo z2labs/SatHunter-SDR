@@ -510,6 +510,8 @@ class Engine(dataDir: String) {
         "battery", JSONObject().put("pct", b.pct).put("volts", b.volts).put("temp_c", b.tempC).put("charging", b.charging)
             .apply { b.thermal?.let { put("thermal", it) } },
     )
+    /** Network and free storage for the system statistics (NetStats.kt) */
+    fun device(net: JSONObject, storageFreeMb: Double) = async("device", JSONObject().put("net", net).put("storage_free_mb", storageFreeMb))
     fun app(version: String, rev: String) = async("app", JSONObject().put("version", version).put("rev", rev))
     fun screenshotDone(n: Long) = async("screenshot_done", JSONObject().put("n", n))
     fun filter(f: FilterState) = async("filter", JSONObject().put("filter", f.toJson())) { refreshList() }

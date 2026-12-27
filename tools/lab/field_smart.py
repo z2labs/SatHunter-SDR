@@ -282,6 +282,11 @@ def follow(m, until, pinned, name):
         b = st.get("battery") or {}
         l = st.get("load") or {}
         load = " | cpu %s%% dsp %s%% seq %s%% %s ms, %s skipped, mem %s MB, %s free" % tuple(l.get(k) for k in ("cpu_pct", "dsp_pct", "seq_pct", "seq_ms", "seq_skipped", "mem_mb", "mem_free_mb")) if "cpu_pct" in l else ""
+        n = (st.get("device") or {}).get("net") or {}
+        if n.get("wifi"):
+            load += " | wifi ch %s %s dBm, %s/%s Mbit/s, loss %s%%" % tuple(n.get(k) for k in ("channel", "rssi_dbm", "link_down_mbps", "link_up_mbps", "loss_pct"))
+        for x in st.get("issues") or []:
+            load += " | ISSUE %s" % x.get("text")
         log("%s %s burst %.1f line %.1f dB | vfo %.4f %s | batt %s%% %s V %s C%s" % (
             m["name"], "SIGNAL" if on else "quiet" if d is not None else "no IQ", burst, line, st["vfo_hz"] / 1e6, st["mode"], b.get("pct"), b.get("volts"), b.get("temp_c"), " charging" if b.get("charging") else "") + load)
         if d is not None and (on or pinned) and saved < MAX_GB * 1e9:
