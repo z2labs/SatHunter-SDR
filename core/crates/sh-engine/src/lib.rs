@@ -758,8 +758,8 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
                 (std::mem::replace(&mut c.auto_demod, on), c.selected, c.selected_tx.clone())
             };
             // back on: mode and decoder of the satellite selected now
-            if on && !was && norad.is_some() {
-                select(i, norad, tx);
+            if let Some(n) = norad.filter(|_| on && !was) {
+                select(i, n, tx);
             }
             i.save();
             Ok(json!({}))

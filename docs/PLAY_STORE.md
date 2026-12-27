@@ -30,6 +30,9 @@ moves from the GitHub APK to Play by uninstalling first.
 - Privacy policy URL: https://github.com/z2labs/SatHunter-SDR/blob/main/docs/PRIVACY.md
 - Data safety: no data collected, no data shared. Location is used on the device only (the form treats
   data that never leaves the device as not collected). Data in transit: HTTPS for SatNOGS and CelesTrak.
+  From the version with "Share with SatNOGS" on (opt-in): declare **approximate location** (middle of a 2 x 1 degree
+  square) and **user ID** (callsign or station name typed in) as collected and shared, optional, for app functionality,
+  encrypted in transit.
 - Permissions to explain: location (ground station position for pass prediction and Doppler; foreground
   only), USB host (the SDR receiver), internet (satellite data).
 - Content rating questionnaire: utility, no user-generated content shared with others, no ads.
