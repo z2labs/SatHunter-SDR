@@ -481,6 +481,11 @@ private fun LoadText(st: Status) {
         Text(if (l.seqDone == 0L) "Sensitive 9k6 detector: not used yet"
             else f("Sensitive 9k6 detector: %.0f %%", arrayOf(l.seq)) + (l.seqMs?.let { f(", %.0f ms per piece", arrayOf(it)) } ?: "") + ", ${l.seqDone} pieces, ${l.seqSkipped} skipped",
             color = Dim, fontSize = 12.sp)
+        l.mem?.let { m ->
+            Text(f("Memory: %.0f MB", arrayOf(m)) + (l.memPeak?.let { f(", at most %.0f MB so far", arrayOf(it)) } ?: "")
+                + (if (l.memFree != null && l.memTotal != null) f("; free on the phone: %.1f of %.1f GB", arrayOf(l.memFree / 1024, l.memTotal / 1024)) else ""),
+                color = Dim, fontSize = 12.sp)
+        }
     }
     // the status changes several times a second, the battery is read anew with the load only
     remember(l) { readBattery(ctx) }?.let { b ->

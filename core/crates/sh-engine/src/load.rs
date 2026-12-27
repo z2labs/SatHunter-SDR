@@ -40,6 +40,19 @@ fn threads() -> HashMap<u64, (String, u64)> {
         .collect()
 }
 
+/// A "Name:   1234 kB" line of `/proc/self/status` or `/proc/meminfo`, in MB
+fn mb(text: &str, name: &str) -> Option<f64> {
+    let l = text.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(':'))?;
+    Some((l.split_whitespace().next()?.parse::<f64>().ok()? / 1024.0).round())
+}
+
+/// (memory the app uses, the most it has used, free for apps on the phone, all of the phone's), MB
+fn memory() -> [Option<f64>; 4] {
+    let own = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let all = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    [mb(&own, "VmRSS"), mb(&own, "VmHWM"), mb(&all, "MemAvailable"), mb(&all, "MemTotal")]
+}
+
 impl Load {
     /// Call about once a second
     pub fn sample(&mut self, seq: &SeqLoad) {
@@ -58,10 +71,15 @@ impl Load {
             }
             let r = |v: f64| (v * 10.0).round() / 10.0;
             let n = done - done0;
+            let [rss, peak, free, total] = memory();
             self.now = Some(json!({
                 // 100 % = one core
                 "cpu_pct": r(by.values().sum()),
                 "cores": std::thread::available_parallelism().map_or(0, |n| n.get()),
+                "mem_mb": rss,
+                "mem_peak_mb": peak,
+                "mem_free_mb": free,
+                "mem_total_mb": total,
                 "dsp_pct": r(by.get("dsp").copied().unwrap_or(0.0)),
                 "seq_pct": r(by.get("g3ruh-seq").copied().unwrap_or(0.0)),
                 "seq_ms": if n > 0 { json!(r((busy - busy0) as f64 / 1000.0 / n as f64)) } else { Value::Null },
@@ -91,6 +109,12 @@ mod tests {
     }
 
     #[test]
+    fn memory_lines() {
+        let s = "Name:\tx\nVmHWM:\t  300000 kB\nVmRSS:\t  204800 kB\n";
+        assert_eq!((mb(s, "VmRSS"), mb(s, "VmHWM"), mb(s, "Vm"), mb(s, "MemTotal")), (Some(200.0), Some(293.0), None, None));
+    }
+
+    #[test]
     fn a_busy_thread_shows() {
         let seq = SeqLoad::default();
         let mut l = Load::default();
@@ -110,6 +134,7 @@ mod tests {
         let v = l.status(&seq);
         assert!(v["dsp_pct"].as_f64().unwrap() > 30.0, "{v}");
         assert!(v["cpu_pct"].as_f64() >= v["dsp_pct"].as_f64());
+        assert!(v["mem_mb"].as_f64().unwrap() > 1.0 && v["mem_total_mb"].as_f64() > v["mem_mb"].as_f64(), "{v}");
         assert_eq!((v["seq_ms"].as_f64(), v["seq_done"].as_u64()), (Some(60.0), Some(2)));
         t.unwrap().join().unwrap();
     }

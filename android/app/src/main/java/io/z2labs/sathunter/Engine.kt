@@ -51,8 +51,10 @@ data class LabState(
 
 /** IQ recording in progress */
 /** How busy the phone is with the receiver; percent of one core. [seqMs]: the sensitive 9k6 detector's time per piece */
-data class Load(val cpu: Double, val cores: Int, val dsp: Double, val seq: Double, val seqMs: Double?, val seqDone: Long, val seqSkipped: Long) {
-    fun short() = "cpu %.0f %% of %d %%".format(java.util.Locale.ROOT, cpu, cores * 100)
+data class Load(val cpu: Double, val cores: Int, val dsp: Double, val seq: Double, val seqMs: Double?, val seqDone: Long, val seqSkipped: Long,
+    /** MB: used by the app, the most it used, free on the phone, all; null where Android does not tell */
+    val mem: Double?, val memPeak: Double?, val memFree: Double?, val memTotal: Double?) {
+    fun short() = "cpu %.0f %% of %d %%".format(java.util.Locale.ROOT, cpu, cores * 100) + (mem?.let { "  mem %.0f MB".format(java.util.Locale.ROOT, it) } ?: "")
 }
 
 data class Rec(val name: String, val secs: Double, val bytes: Long, val dropped: Long)
@@ -541,8 +543,10 @@ class Engine(dataDir: String) {
             decimation = j.optInt("decimation", 1),
             dropped = j.optLong("dropped", 0),
             load = j.optJSONObject("load")?.takeIf { it.has("cpu_pct") }?.let { l ->
+                val o = { k: String -> if (l.isNull(k)) null else l.optDouble(k) }
                 Load(l.optDouble("cpu_pct"), l.optInt("cores"), l.optDouble("dsp_pct"), l.optDouble("seq_pct"),
-                    if (l.isNull("seq_ms")) null else l.optDouble("seq_ms"), l.optLong("seq_done"), l.optLong("seq_skipped"))
+                    if (l.isNull("seq_ms")) null else l.optDouble("seq_ms"), l.optLong("seq_done"), l.optLong("seq_skipped"),
+                    o("mem_mb"), o("mem_peak_mb"), o("mem_free_mb"), o("mem_total_mb"))
             },
             rate = j.optDouble("rate"),
             mode = j.optString("mode"),
