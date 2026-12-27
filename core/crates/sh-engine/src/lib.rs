@@ -161,6 +161,10 @@ struct Inner {
     fsk: Mutex<Option<sh_dsp::fsk9600::G3ruhDecoder>>,
     /// Non-AX.25 frames waiting for a second one of their kind (confirm_raw)
     fsk_unsure: Mutex<VecDeque<sh_dsp::fsk9600::RawFrame>>,
+    /// Second try at the same signal with the sequence detector, on a thread of its own
+    fsk_seq: Mutex<Option<FskSeq>>,
+    /// Frames given out in the last seconds: the two detectors find mostly the same ones
+    fsk_recent: Mutex<VecDeque<(f64, Vec<u8>)>>,
     /// LoRa decoder with its own mixer (frames join the same list)
     lora: Mutex<Option<LoraRx>>,
     /// the receiver's rate is below the LoRa bandwidth (ESP boards): the decoder cannot run
@@ -395,6 +399,8 @@ impl Engine {
             sstv: Mutex::new(None),
             fsk: Mutex::new(None),
             fsk_unsure: Mutex::new(VecDeque::new()),
+            fsk_seq: Mutex::new(None),
+            fsk_recent: Mutex::new(VecDeque::new()),
             lora: Mutex::new(None),
             lora_low: AtomicBool::new(false),
             lora_rf: Mutex::new((0.0, 0.0)),
@@ -1426,7 +1432,7 @@ fn dsp(i: Arc<Inner>, rx: Receiver<sh_sources::Block>) {
                 Some((dd, _, _)) => dd,
                 None => &*d,
             };
-            fsk_feed(&i, d.fm_raw(), d.channel_rate(), p.vfo_hz);
+            fsk_feed(&i, d.fm_raw(), d.channel_iq(), d.channel_rate(), p.vfo_hz);
             lora_feed(&i, x, b.rate, offset, p.vfo_hz);
             if !d.fm_raw().is_empty() {
                 smog_feed(&i, d.channel_iq(), d.channel_rate(), p.vfo_hz);
@@ -2491,10 +2497,78 @@ fn confirm_raw(unsure: &mut VecDeque<sh_dsp::fsk9600::RawFrame>, frames: Vec<sh_
     out
 }
 
-/// Run the 9600 bd G3RUH decoder on the FM discriminator. AX.25 frames join the APRS / AX.25
+/// The sequence detector's thread and what goes to it
+struct FskSeq {
+    cut: sh_dsp::g3seq::Cutter,
+    /// satellite the pieces are from
+    norad: Option<u64>,
+    to: std::sync::mpsc::SyncSender<sh_dsp::g3seq::Piece>,
+    out: Arc<Mutex<Vec<sh_dsp::fsk9600::RawFrame>>>,
+}
+
+impl FskSeq {
+    fn new(rate: f64, baud: f64, norad: Option<u64>) -> Option<Self> {
+        let cut = sh_dsp::g3seq::Cutter::new(rate, baud)?;
+        let (to, from) = std::sync::mpsc::sync_channel::<sh_dsp::g3seq::Piece>(2);
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let o = out.clone();
+        // It ends when the sender is dropped
+        std::thread::Builder::new()
+            .name("g3ruh-seq".into())
+            .spawn(move || {
+                for p in from {
+                    let f = sh_dsp::g3seq::decode(&p);
+                    if !f.is_empty() {
+                        lock(&o).extend(f);
+                    }
+                }
+            })
+            .ok()?;
+        Some(FskSeq { cut, norad, to, out })
+    }
+}
+
+/// Give the channel IQ to the sequence detector and take the frames it has found since. Up to
+/// 9k6: its work grows with the bit rate. A phone too slow for it loses pieces, nothing else.
+fn fsk_seq_feed(i: &Inner, iq: &[sh_dsp::Complex32], rate: f64, baud: f64) -> Vec<sh_dsp::fsk9600::RawFrame> {
+    let norad = lock(&i.cfg).selected;
+    let mut g = lock(&i.fsk_seq);
+    if baud > 9600.5 || iq.is_empty() {
+        *g = None;
+        return Vec::new();
+    }
+    if !g.as_ref().is_some_and(|s| s.cut.is_for(rate, baud) && s.norad == norad) {
+        *g = FskSeq::new(rate, baud, norad);
+    }
+    let Some(s) = g.as_mut() else { return Vec::new() };
+    if let Some(p) = s.cut.push(iq) {
+        let _ = s.to.try_send(p);
+    }
+    let found = std::mem::take(&mut *lock(&s.out));
+    found
+}
+
+/// Leave out what the sequence detector (the frames from `direct` on) found again: its pieces
+/// overlap, and the discriminator gets the strong frames too. `keep_s`: how long a frame is
+/// remembered. A beacon that repeats itself is counted each time the discriminator decodes it.
+fn fsk_once(recent: &mut VecDeque<(f64, Vec<u8>)>, frames: Vec<sh_dsp::fsk9600::RawFrame>, direct: usize, now: f64, keep_s: f64) -> Vec<sh_dsp::fsk9600::RawFrame> {
+    recent.retain(|r| (now - r.0).abs() < keep_s);
+    let mut out = Vec::new();
+    for (k, f) in frames.into_iter().enumerate() {
+        if k >= direct && recent.iter().any(|r| r.1 == f.data) {
+            continue;
+        }
+        recent.push_back((now, f.data.clone()));
+        out.push(f);
+    }
+    out
+}
+
+/// Run the 9600 bd G3RUH decoder on the FM discriminator, and the sequence detector on the
+/// channel IQ for the frames that one loses. AX.25 frames join the APRS / AX.25
 /// list (and the plugins) like the AFSK ones; other frames with a good CRC (AX.100, CSP) are
 /// listed raw, as hex.
-fn fsk_feed(i: &Inner, disc: &[f32], rate: f64, vfo_hz: f64) {
+fn fsk_feed(i: &Inner, disc: &[f32], iq: &[sh_dsp::Complex32], rate: f64, vfo_hz: f64) {
     if disc.is_empty() || !lock(&i.cfg).fsk9k6 {
         return;
     }
@@ -2506,11 +2580,14 @@ fn fsk_feed(i: &Inner, disc: &[f32], rate: f64, vfo_hz: f64) {
     }
     let Some(d) = g.as_mut() else { return };
     d.process(disc);
-    if d.frames.is_empty() {
+    let mut frames: Vec<sh_dsp::fsk9600::RawFrame> = d.frames.drain(..).collect();
+    drop(g);
+    let direct = frames.len();
+    frames.extend(fsk_seq_feed(i, iq, rate, baud));
+    if frames.is_empty() {
         return;
     }
-    let frames: Vec<sh_dsp::fsk9600::RawFrame> = d.frames.drain(..).collect();
-    drop(g);
+    let frames = fsk_once(&mut lock(&i.fsk_recent), frames, direct, now_unix(), 2.5 * sh_dsp::g3seq::Cutter::step_s(baud));
     let frames = confirm_raw(&mut lock(&i.fsk_unsure), frames);
     if frames.is_empty() {
         return;
@@ -2574,6 +2651,7 @@ fn set_fsk(i: &Inner, on: bool, baud: Option<f64>) -> f64 {
     }
     if !on {
         *lock(&i.fsk) = None;
+        *lock(&i.fsk_seq) = None;
     }
     b
 }
@@ -3736,6 +3814,21 @@ mod tests {
         assert_eq!(cmd(&e, r#"{"cmd":"battery","pct":48,"volts":3.81,"temp_c":17.5,"charging":false}"#)["ok"], true);
         let b = cmd(&e, r#"{"cmd":"status"}"#)["battery"].clone();
         assert_eq!((b["pct"].as_f64(), b["volts"].as_f64(), b["charging"].as_bool()), (Some(48.0), Some(3.81), Some(false)));
+    }
+
+    #[test]
+    fn frames_both_detectors_find_come_once() {
+        let f = |d: &[u8]| sh_dsp::fsk9600::RawFrame { data: d.to_vec(), ax25: None };
+        let mut r = VecDeque::new();
+        // both found A, the sequence detector B as well
+        let o = fsk_once(&mut r, vec![f(b"AAAA"), f(b"AAAA"), f(b"BBBB")], 1, 100.0, 0.65);
+        assert_eq!(o.iter().map(|f| &f.data[..1]).collect::<Vec<_>>(), [b"A", b"B"]);
+        // the next piece overlaps: B again
+        assert!(fsk_once(&mut r, vec![f(b"BBBB")], 0, 100.26, 0.65).is_empty());
+        // a repeated beacon, decoded by the discriminator, counts
+        assert_eq!(fsk_once(&mut r, vec![f(b"AAAA")], 1, 100.5, 0.65).len(), 1);
+        // and later by the sequence detector alone
+        assert_eq!(fsk_once(&mut r, vec![f(b"BBBB")], 0, 105.0, 0.65).len(), 1);
     }
 
     #[test]
