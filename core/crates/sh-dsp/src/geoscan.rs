@@ -135,7 +135,7 @@ impl GeoscanDeframer {
                 f.truncate(n - 2);
                 if once(&mut self.recent, &f) {
                     self.count += 1;
-                    self.frames.push_back(RawFrame { data: f, ax25: None });
+                    self.frames.push_back(RawFrame { data: f, ax25: None, fixed: 0 });
                     while self.frames.len() > 100 {
                         self.frames.pop_front();
                     }
@@ -256,7 +256,7 @@ impl Hors38k4Deframer {
             f.truncate(HORS_DATA);
             if once(&mut self.recent, &f) {
                 self.count += 1;
-                self.frames.push_back(RawFrame { data: f, ax25: None });
+                self.frames.push_back(RawFrame { data: f, ax25: None, fixed: 0 });
                 while self.frames.len() > 100 {
                     self.frames.pop_front();
                 }
@@ -320,6 +320,50 @@ mod tests {
         // check values of the catalogue: CRC-16/ARC and CRC-16/CMS (= the CC11xx CRC)
         assert_eq!(crc16_arc(b"123456789"), 0xbb3d);
         assert_eq!(crc16_cc11xx(b"123456789"), 0xaee7);
+    }
+
+    /// Geoscan cubesats send up to 3 s at a time, 39 packets: all of them count, not only those of
+    /// the first half second
+    #[test]
+    fn long_transmissions_are_decoded_to_the_end() {
+        use crate::Complex32;
+        let (fs, baud, n) = (50_000.0, 9600.0, 36usize);
+        let data: Vec<Vec<u8>> = (0..n).map(|k| (0..64).map(|j| (j * 7 + k * 31) as u8).collect()).collect();
+        let bits: Vec<u8> = data.iter().flat_map(|d| GeoscanDeframer::encode(d, 66)).collect();
+        // noise, xorshift: 9 dB below the signal in the channel
+        let mut seed = 1u64;
+        let mut noise = || {
+            let mut s = 0.0f32;
+            for _ in 0..12 {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                s += (seed >> 40) as f32 / (1u64 << 24) as f32 - 0.5;
+            }
+            s * 0.25
+        };
+        let mut d = crate::fsk9600::FskIqDecoder::build(fs, baud, crate::fsk9600::G3ruhDecoder::geoscan);
+        let quiet = (0.5 * fs) as usize;
+        let len = (bits.len() as f64 * fs / baud) as usize;
+        let mut ph = 0.0f64;
+        let x: Vec<Complex32> = (0..2 * quiet + len)
+            .map(|i| {
+                let s = if i >= quiet && i < quiet + len {
+                    let b = bits[(((i - quiet) as f64 * baud / fs) as usize).min(bits.len() - 1)];
+                    ph += 2.0 * std::f64::consts::PI * (500.0 + if b == 1 { 2400.0 } else { -2400.0 }) / fs;
+                    Complex32::new(ph.cos() as f32, ph.sin() as f32)
+                } else {
+                    Complex32::new(0.0, 0.0)
+                };
+                s + Complex32::new(noise(), noise())
+            })
+            .collect();
+        for c in x.chunks(2048) {
+            d.process_iq(c);
+        }
+        let got = data.iter().filter(|f| d.frames.iter().any(|g| g.data.starts_with(f))).count();
+        assert!(got >= n - 1, "{got} of {n}");
+        assert!(d.frames.len() <= n + 1, "each once: {}", d.frames.len());
     }
 
     #[test]

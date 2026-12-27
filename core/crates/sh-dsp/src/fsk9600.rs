@@ -28,6 +28,8 @@ pub struct RawFrame {
     pub data: Vec<u8>,
     /// Parsed when it is AX.25
     pub ax25: Option<Ax25Frame>,
+    /// Bits repaired with the help of the CRC (sequence detector): such a frame is probably right
+    pub fixed: u8,
 }
 
 pub struct G3ruhDecoder {
@@ -301,7 +303,7 @@ impl G3ruhDecoder {
             self.bad_crc = a.bad;
             while let Some(f) = a.frames.pop_front() {
                 self.count += 1;
-                self.frames.push_back(RawFrame { data: f.data, ax25: None });
+                self.frames.push_back(RawFrame { data: f.data, ax25: None, fixed: 0 });
                 while self.alt.is_none() && self.frames.len() > 100 {
                     self.frames.pop_front();
                 }
@@ -364,7 +366,7 @@ impl G3ruhDecoder {
             let body = &self.frame[..n - 2];
             if crc16(body) == got {
                 self.count += 1;
-                self.frames.push_back(RawFrame { data: body.to_vec(), ax25: Ax25Frame::parse(body) });
+                self.frames.push_back(RawFrame { data: body.to_vec(), ax25: Ax25Frame::parse(body), fixed: 0 });
                 while self.alt.is_none() && self.frames.len() > 100 {
                     self.frames.pop_front();
                 }
@@ -386,7 +388,8 @@ impl G3ruhDecoder {
 /// buffers it, measures its frequency (discriminator mean through a filter about 1.25 x the
 /// bit rate wide, twice, so the second pass is centred), then demodulates the buffer through
 /// that filter centred on the burst. A loop that keeps retuning during the burst lost two of
-/// three frames; this gets all three. Long transmissions are handled in 1 s pieces.
+/// three frames; this gets all three. Long transmissions are handled in 1 s pieces that overlap
+/// by a frame's length. (Geoscan cubesats send up to 3 s at a time, 39 packets.)
 pub struct FskIqDecoder {
     fs: f64,
     baud: f64,
@@ -399,6 +402,8 @@ pub struct FskIqDecoder {
     quiet: usize,
     loud: u32,
     floor: f32,
+    /// per 1 ms block, how much of the way to the signal's power the noise floor may rise in a burst
+    rise: f32,
     blk_p: f64,
     blk_n: usize,
     /// last burst's centre (Hz from the channel centre)
@@ -462,6 +467,7 @@ impl FskIqDecoder {
             quiet: 0,
             loud: 0,
             floor: f32::MAX,
+            rise: 0.0,
             blk_p: 0.0,
             blk_n: 0,
             freq: 0.0,
@@ -515,19 +521,24 @@ impl FskIqDecoder {
                 self.floor = p;
             }
             let loud = p > 2.5 * self.floor;
-            // (slowly upwards also in a burst: a floor caught too low at the start recovers)
-            self.floor += (p - self.floor) * if loud { 0.0005 } else if p < self.floor { 0.05 } else { 0.002 };
+            // (Upwards in a burst only when a piece of it held no frame: a floor caught too low at the
+            // start recovers, and a carrier does not keep the receiver busy for good. It must not
+            // rise otherwise: at 7 dB it closed the gate after 0.5 s, in the middle of a transmission.)
+            self.floor += (p - self.floor) * if loud { if self.in_burst { self.rise } else { 0.0005 } } else if p < self.floor { 0.05 } else { 0.002 };
             self.loud = if loud { self.loud + 1 } else { 0 };
             if !self.in_burst && self.loud >= 3 {
                 self.in_burst = true;
                 self.quiet = 0;
+                self.rise = 0.0;
                 self.burst.clear();
                 self.burst.extend(self.pre.drain(..));
             } else if self.in_burst {
                 self.quiet = if loud { 0 } else { self.quiet + blk };
                 let end = self.quiet as f64 > 0.02 * self.fs;
                 if end || self.burst.len() as f64 > self.fs {
+                    let n = self.count;
                     self.run_burst(end);
+                    self.rise = if self.count > n { 0.0 } else { 0.0001 };
                     if end {
                         self.in_burst = false;
                     }
@@ -650,7 +661,7 @@ impl FskIqDecoder {
                     continue;
                 }
                 self.recent.push_back(fr.data.clone());
-                if self.recent.len() > 16 {
+                if self.recent.len() > 32 {
                     self.recent.pop_front();
                 }
                 self.count += 1;
@@ -664,11 +675,11 @@ impl FskIqDecoder {
                     continue;
                 }
                 self.recent.push_back(g.data.clone());
-                if self.recent.len() > 16 {
+                if self.recent.len() > 32 {
                     self.recent.pop_front();
                 }
                 self.count += 1;
-                self.frames.push_back(RawFrame { data: g.data, ax25: None });
+                self.frames.push_back(RawFrame { data: g.data, ax25: None, fixed: g.fixed.min(255) as u8 });
             }
         }
         // AX100 frames likewise
@@ -678,11 +689,11 @@ impl FskIqDecoder {
                     continue;
                 }
                 self.recent.push_back(data.clone());
-                if self.recent.len() > 16 {
+                if self.recent.len() > 32 {
                     self.recent.pop_front();
                 }
                 self.count += 1;
-                self.frames.push_back(RawFrame { data, ax25: None });
+                self.frames.push_back(RawFrame { data, ax25: None, fixed: 0 });
             }
         }
         while self.frames.len() > 100 {
@@ -691,8 +702,10 @@ impl FskIqDecoder {
         if end {
             self.burst.clear();
         } else {
-            // a long transmission: go on with the last 10 ms as the next piece's lead-in
-            let keep = self.burst.split_off(self.burst.len() - self.pre_n);
+            // a long transmission: the next piece begins with the end of this one, as long as a
+            // frame (`recent` drops those found twice)
+            let n = ((2500.0 / self.baud).min(0.3) * self.fs) as usize;
+            let keep = self.burst.split_off(self.burst.len() - n.clamp(self.pre_n, self.burst.len() / 2));
             self.burst = keep;
         }
     }

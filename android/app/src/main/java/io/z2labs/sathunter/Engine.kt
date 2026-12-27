@@ -57,6 +57,10 @@ data class Load(val cpu: Double, val cores: Int, val dsp: Double, val seq: Doubl
     fun short() = "cpu %.0f %% of %d %%".format(java.util.Locale.ROOT, cpu, cores * 100) + (mem?.let { "  mem %.0f MB".format(java.util.Locale.ROOT, it) } ?: "")
 }
 
+/** Decoded frames to SatNOGS DB (off by default). [skip]: NORAD ids left out */
+data class SatnogsState(val on: Boolean = false, val source: String = "", val skip: List<Long> = emptyList(),
+    val waiting: Int = 0, val sent: Long = 0, val refused: Long = 0, val error: String = "")
+
 data class Rec(val name: String, val secs: Double, val bytes: Long, val dropped: Long)
 
 /** Field test in progress */
@@ -217,6 +221,9 @@ data class Status(
     val geoscan: GeoscanState = GeoscanState(),
     val rfi: RfiState = RfiState(),
     val groundAprsHz: Double = 144.8e6,
+    val satnogs: SatnogsState = SatnogsState(),
+    /** The selected satellite sets mode and decoder */
+    val autoDemod: Boolean = true,
     val sstv: SstvState = SstvState(),
     /** null when the lab link is off */
     val lab: LabState? = null,
@@ -460,6 +467,11 @@ class Engine(dataDir: String) {
         java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000))
     fun aprs(on: Boolean) = async("aprs", JSONObject().put("on", on))
     fun aprsClear() = async("aprs_clear")
+    fun autoDemod(on: Boolean) = async("auto_demod", JSONObject().put("on", on))
+    fun satnogs(on: Boolean, source: String? = null, skip: List<Long>? = null) = async("satnogs", JSONObject().put("on", on).apply {
+        source?.let { put("source", it) }
+        skip?.let { put("skip", org.json.JSONArray(it)) }
+    })
     fun plugins(on: Boolean) = async("plugins", JSONObject().put("on", on))
     fun sstv(on: Boolean) = async("sstv", JSONObject().put("on", on))
     fun fsk9k6(on: Boolean) = async("fsk9k6", JSONObject().put("on", on))
@@ -584,6 +596,12 @@ class Engine(dataDir: String) {
                     unstable = e.optBoolean("unstable"),
                 )
             } ?: EspState(),
+            autoDemod = j.optBoolean("auto_demod", true),
+            satnogs = j.optJSONObject("satnogs")?.let { s ->
+                val k = s.optJSONArray("skip")
+                SatnogsState(s.optBoolean("on"), s.optString("source"), (0 until (k?.length() ?: 0)).map { k!!.optLong(it) },
+                    s.optInt("waiting"), s.optLong("sent"), s.optLong("refused"), s.optString("error"))
+            } ?: SatnogsState(),
             aprs = j.optJSONObject("aprs")?.let { a ->
                 AprsState(
                     on = a.optBoolean("on"), count = a.optLong("count"), badCrc = a.optLong("bad_crc"), countSat = a.optLong("count_sat"),

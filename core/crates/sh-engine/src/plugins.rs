@@ -219,8 +219,8 @@ mod tests {
         let ax = frame("HG0SAT>CQ:batt 7.42V");
         let mut raw = vec![0x82u8, 0x86, 0x9c, 0x40, 0x40, 0x40, 0x60];
         raw.extend_from_slice(&ax.info);
-        h.fsk9600(&sh_dsp::fsk9600::RawFrame { data: vec![0x85, 0, 0x85, 0, 1, 2, 3], ax25: None }, None, 436.6e6, 1.0);
-        h.fsk9600(&sh_dsp::fsk9600::RawFrame { data: raw, ax25: Some(ax) }, None, 436.6e6, 2.0);
+        h.fsk9600(&sh_dsp::fsk9600::RawFrame { data: vec![0x85, 0, 0x85, 0, 1, 2, 3], ax25: None, fixed: 0 }, None, 436.6e6, 1.0);
+        h.fsk9600(&sh_dsp::fsk9600::RawFrame { data: raw, ax25: Some(ax), fixed: 0 }, None, 436.6e6, 2.0);
         let outs = h.since(0)["out"].as_array().unwrap().clone();
         assert_eq!(outs.len(), 2, "{outs:?}");
         assert!(outs.iter().all(|o| o["plugin"] == "hdlc-telemetry"));
