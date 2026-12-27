@@ -96,7 +96,7 @@ private val Glass = Color(0xB30A0F16)
 @Composable
 fun ReceiverScreen(
     st: Status,
-    sstvPic: android.graphics.Bitmap? = null,
+    sstvPic: android.graphics.Bitmap? = null, geoscanPic: android.graphics.Bitmap? = null,
     detail: SatDetail?,
     pose: Pose,
     compassOn: Boolean,
@@ -523,6 +523,12 @@ fun ReceiverScreen(
                     "sstv", "SSTV", st.sstv.mode?.let { "$it ${st.sstv.rows}/${st.sstv.height}" } ?: "waiting · ${st.sstv.count} pictures", SatYellow,
                     Modifier.align(Alignment.CenterEnd).padding(end = 6.dp), alignEnd = true,
                 ) { SstvPanel(st.sstv, sstvPic) }
+            }
+            st.geoscan.picture?.takeIf { st.geoscan.on && !st.sstv.on }?.let { p ->
+                Fold(
+                    "geoscan", "PICTURE", "${p.sat} · ${p.parts}/${p.total ?: "?"} parts", SatYellow,
+                    Modifier.align(Alignment.CenterEnd).padding(end = 6.dp), alignEnd = true,
+                ) { PicturePanel("${p.sat} picture ${p.file}  ${p.parts}/${p.total ?: "?"} parts", geoscanPic) }
             }
             if (st.aprs.on || st.fsk.on || st.lora.on || st.smog.on || st.bpsk.on || st.ax100.on || st.usp.on || st.geoscan.on) {
                 val others = st.aprs.on || st.fsk.on

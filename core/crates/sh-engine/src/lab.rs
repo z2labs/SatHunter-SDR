@@ -18,6 +18,7 @@
 //!   GET  /plugins?since=         decoder-plugin output (text, values, map pins) after number `since`
 //!   GET  /sstv                   SSTV decoder state (cmd sstv to switch it on)
 //!   GET  /sstv.ppm?current=1     the last SSTV picture (or the one being received) as PPM
+//!   GET  /geoscan.ppm            the Geoscan picture being received (or the selected satellite's last one)
 //!   POST /phase                  {"phase","step","total","detail"}: shown on the phone's console
 //!   POST /log                    {"line"}: a line on the phone's console
 //!   GET  /log                    the console lines
@@ -400,6 +401,17 @@ fn handle(i: &Arc<Inner>, mut rq: tiny_http::Request) {
                 Some((img, _)) => {
                     let mut b = format!("P6\n{} {}\n255\n", img.width, img.height).into_bytes();
                     b.extend_from_slice(&img.rgb);
+                    let h = tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"image/x-portable-pixmap"[..]).unwrap();
+                    send(rq, tiny_http::Response::from_data(b).with_header(h));
+                }
+                None => reply(rq, 404, &json!({ "ok": false, "error": "no picture yet" })),
+            };
+        }
+        ("GET", "/geoscan.ppm") => {
+            return match super::geoscan_image(i) {
+                Some((_, d)) => {
+                    let mut b = format!("P6\n{} {}\n255\n", sh_dsp::geoscan_pic::W, sh_dsp::geoscan_pic::H).into_bytes();
+                    b.extend_from_slice(&d.rgb);
                     let h = tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"image/x-portable-pixmap"[..]).unwrap();
                     send(rq, tiny_http::Response::from_data(b).with_header(h));
                 }

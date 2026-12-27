@@ -44,6 +44,12 @@ fn main() {
             frames += 1;
             let hex: String = f.data.iter().map(|b| format!("{b:02x}")).collect();
             println!("t={:7.3}s f={:+6.0} Hz {} B: {hex}", n as f64 / fs, f0, f.data.len());
+            if kind == "geoscan" {
+                // on stderr: what the frame says, and whether bits were repaired
+                use sh_dsp::geoscan_tm::{parse, plausible, sender};
+                let from = sender(&f.data).map(|s| s.1).unwrap_or("?");
+                eprintln!("  {} {from}: {}{}", if f.fixed > 0 { "repaired" } else { "good" }, parse(&f.data).map(|p| p.text()).unwrap_or_else(|| "-".into()), if plausible(&f.data) { "" } else { " (unknown head)" });
+            }
         }
     };
     for blk in data.chunks(4 * 16384) {

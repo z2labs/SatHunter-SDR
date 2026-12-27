@@ -5,6 +5,7 @@
 #![recursion_limit = "256"]
 
 pub mod config;
+mod geoscan;
 mod field;
 mod lab;
 mod load;
@@ -192,6 +193,8 @@ struct Inner {
     geoscan: Mutex<Option<sh_dsp::fsk9600::FskIqDecoder>>,
     /// Hors 1's telemetry out of the 38k4 frames, and when its last whole block came (unix time)
     hors: Mutex<(f64, sh_dsp::hors::HorsTelemetry)>,
+    /// Telemetry and pictures out of the Geoscan 9k6 frames
+    geoscan_out: Mutex<geoscan::Geoscan>,
     /// bit rate SatNOGS lists for the USP downlink (the panel's label until a frame comes)
     usp_tx_baud: Mutex<f64>,
     sstv_pics: Mutex<(u64, VecDeque<sh_dsp::sstv::SstvImage>)>,
@@ -359,6 +362,8 @@ enum Cmd {
     FieldScreen,
     /// A picture as base64 RGB: the one being received (`current`) or the last finished one
     SstvImage { current: Option<bool> },
+    /// The Geoscan picture being received, or the selected satellite's last one
+    GeoscanImage,
     /// Interference suppression: noise blanker on / off and its threshold (dB over the average
     /// power), automatic notches on stationary carriers on / off (remembered)
     Rfi { nb: Option<bool>, nb_threshold_db: Option<f32>, auto_notch: Option<bool> },
@@ -433,6 +438,7 @@ impl Engine {
             usp: Mutex::new(None),
             geoscan: Mutex::new(None),
             hors: Mutex::new(Default::default()),
+            geoscan_out: Mutex::new(geoscan::Geoscan::new(dir)),
             usp_tx_baud: Mutex::new(0.0),
             sstv_pics: Mutex::new((0, VecDeque::new())),
             quit: AtomicBool::new(false),
@@ -966,6 +972,9 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
         Cmd::SstvImage { current } => sstv_image(i, current.unwrap_or(false)).map(|(img, n)| {
             json!({ "n": n, "mode": img.mode.name(), "width": img.width, "height": img.height, "rows": img.rows, "rgb": base64(&img.rgb) })
         }).ok_or_else(|| "no picture yet".to_string()),
+        Cmd::GeoscanImage => geoscan_image(i)
+            .map(|(name, d)| json!({ "sat": name, "width": sh_dsp::geoscan_pic::W, "height": sh_dsp::geoscan_pic::H, "area": d.area, "rgb": base64(&d.rgb) }))
+            .ok_or_else(|| "no picture yet".to_string()),
         Cmd::Update { prerelease } => {
             let mut u = lock(&i.update_req);
             u.0 += 1;
@@ -1824,6 +1833,11 @@ fn satnogs_new(i: &Inner, sel: Option<u64>) -> Vec<Value> {
     new
 }
 
+/// The satellite a frame says it is from (another one than the tracked can be on the same frequency)
+fn frame_sender(f: &Value) -> Option<u64> {
+    f["from"].as_u64().or_else(|| geoscan::by_callsign(f["src"].as_str()?))
+}
+
 /// New decoded frames into the SatNOGS queue, and the queue to the server, once a second
 fn satnogs_tick(i: &Arc<Inner>) {
     let c = lock(&i.cfg).clone();
@@ -1837,12 +1851,14 @@ fn satnogs_tick(i: &Arc<Inner>) {
     }
     // Only what was really received now, from the satellite that is tracked and up
     let live = i.running.load(Ordering::SeqCst) && c.source != "demo" && !c.ground_aprs && lock(&i.time_shift).0 == 0.0 && lock(&i.sat).tracking;
-    if let Some(norad) = c.selected.filter(|n| !new.is_empty() && same && live && !c.satnogs_skip.contains(n)) {
+    if let Some(sel) = c.selected.filter(|_| !new.is_empty() && same && live) {
         if sat_detail(i)["look"]["el"].as_f64().is_some_and(|e| e > 0.0) {
             let (lat, lon) = satnogs::square(c.station.lat, c.station.lon);
             let f = new
                 .iter()
-                .filter_map(|f| Some(satnogs::Frame { norad, time: f["time"].as_f64()?, hex: satnogs::sendable(f)?.into(), source: c.satnogs_source.clone(), lat, lon }))
+                .map(|f| (frame_sender(f).unwrap_or(sel), f))
+                .filter(|(n, _)| !c.satnogs_skip.contains(n))
+                .filter_map(|(norad, f)| Some(satnogs::Frame { norad, time: f["time"].as_f64()?, hex: satnogs::sendable(f)?.into(), source: c.satnogs_source.clone(), lat, lon }))
                 .collect();
             lock(&i.satnogs).add(f);
         }
@@ -3362,13 +3378,19 @@ fn geoscan_feed(i: &Inner, iq: &[sh_dsp::Complex32], rate: f64, vfo_hz: f64) {
     let now = now_unix();
     let label = geoscan_label(baud);
     let mut q = lock(&i.aprs_frames);
+    let hors = (baud - HORS_BAUD).abs() < 1.0;
     for fr in &frames {
+        // Bits repaired with the CRC now and then make a packet of noise
+        if !hors && fr.fixed > 0 && !sh_dsp::geoscan_tm::plausible(&fr.data) {
+            continue;
+        }
         q.0 += 1;
         let n = q.0;
         let hex: String = fr.data.iter().map(|b| format!("{b:02x}")).collect();
-        let text = if (baud - HORS_BAUD).abs() < 1.0 { hors_text(i, now, &fr.data) } else { sh_dsp::smog::ascii_runs(&fr.data) };
+        let text = if hors { hors_text(i, now, &fr.data) } else { lock(&i.geoscan_out).push(now, &fr.data, fr.fixed == 0) };
+        let from = if hors { None } else { sh_dsp::geoscan_tm::sender(&fr.data).map(|s| s.0) };
         q.1.push_back(json!({
-            "n": n, "time": now, "freq_hz": vfo_hz, "src": "", "modem": "geoscan", "baud": baud, "raw": hex, "fixed": fr.fixed, "info": text,
+            "n": n, "time": now, "freq_hz": vfo_hz, "src": "", "from": from, "modem": "geoscan", "baud": baud, "raw": hex, "fixed": fr.fixed, "info": text,
             "tnc2": format!("[{label} {} B] {}{hex}", fr.data.len(), if text.is_empty() { String::new() } else { format!("{text} | ") }),
         }));
     }
@@ -3400,15 +3422,29 @@ fn hors_telemetry(i: &Inner, now: f64) -> Option<String> {
     ((now - h.0).abs() < 900.0).then(|| h.1.last.as_ref().map(|m| m.text())).flatten()
 }
 
+/// The Geoscan picture to show, drawn (takes a while: never on the receiver's thread)
+pub(crate) fn geoscan_image(i: &Inner) -> Option<(&'static str, sh_dsp::geoscan_pic::Drawn)> {
+    let sel = lock(&i.cfg).selected;
+    let (name, p) = lock(&i.geoscan_out).picture(now_unix(), sel).map(|p| (p.name, p.pic.clone()))?;
+    p.draw().map(|d| (name, d))
+}
+
 fn geoscan_status(i: &Inner, c: &Config) -> Value {
-    let telemetry = if (c.geoscan_baud - HORS_BAUD).abs() < 1.0 { hors_telemetry(i, now_unix()) } else { None };
+    let telemetry = if (c.geoscan_baud - HORS_BAUD).abs() < 1.0 { hors_telemetry(i, now_unix()) } else { lock(&i.geoscan_out).telemetry(now_unix()) };
+    let picture = if c.geoscan && (c.geoscan_baud - HORS_BAUD).abs() >= 1.0 {
+        lock(&i.geoscan_out).picture(now_unix(), c.selected).map(|p| {
+            json!({ "sat": p.name, "norad": p.norad, "file": format!("{:04x}", p.file), "time": p.last, "parts": p.pic.parts(), "total": p.pic.total() })
+        })
+    } else {
+        None
+    };
     let g = lock(&i.geoscan);
     let d = g.as_ref();
     json!({
         "on": c.geoscan, "baud": c.geoscan_baud, "label": geoscan_label(c.geoscan_baud),
         "count": d.map(|d| d.count).unwrap_or(0), "bad": d.map(|d| d.dec.bad_crc).unwrap_or(0),
         "bursts": d.map(|d| d.bursts).unwrap_or(0), "offset_hz": d.map(|d| d.offset_hz()).unwrap_or(0.0),
-        "telemetry": telemetry,
+        "telemetry": telemetry, "picture": picture,
     })
 }
 
@@ -4035,6 +4071,14 @@ mod tests {
         push(25544, true);
         push(25544, false);
         assert_eq!(ns(satnogs_new(i, Some(25544))), [4, 5], "not those of the satellite before");
+    }
+
+    #[test]
+    fn frames_name_their_satellite() {
+        assert_eq!(frame_sender(&json!({ "from": 64891, "src": "" })), Some(64891));
+        assert_eq!(frame_sender(&json!({ "src": "DP2TOA-1" })), Some(69872));
+        assert_eq!(frame_sender(&json!({ "from": null, "src": "HA7DCD" })), None);
+        assert_eq!(frame_sender(&json!({ "raw": "00" })), None);
     }
 
     #[test]
