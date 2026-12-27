@@ -140,13 +140,15 @@ private fun Saver(st: Status, detail: SatDetail?, onWake: () -> Unit) {
                 val last = st.plugins.lastOrNull() ?: st.aprs.frames.lastOrNull()?.tnc2
                 Text("APRS ${st.aprs.count}" + (last?.let { ": $it" } ?: ""), color = Grey, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
             }
+            st.load?.let { Text(it.short(), color = Grey, fontSize = 11.sp, fontFamily = FontFamily.Monospace) }
             battery(ctx)?.let { Text(it, color = Grey, fontSize = 11.sp, fontFamily = FontFamily.Monospace) }
             Text("tap to wake", color = Color(0x40B0B8C0), fontSize = 10.sp, fontFamily = FontFamily.Monospace)
         }
     }
 }
 
-data class Battery(val pct: Double, val volts: Double, val tempC: Double, val charging: Boolean)
+/** [thermal]: Android's thermal status, 0 none .. 3 severe .. 6 shutdown; null before Android 10 */
+data class Battery(val pct: Double, val volts: Double, val tempC: Double, val charging: Boolean, val thermal: Int? = null)
 
 /** From the sticky battery broadcast (no receiver needed). */
 fun readBattery(ctx: Context): Battery? {
@@ -159,10 +161,11 @@ fun readBattery(ctx: Context): Battery? {
         volts = i.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) / 1000.0,
         tempC = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0,
         charging = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0,
+        thermal = if (android.os.Build.VERSION.SDK_INT >= 29) ctx.getSystemService(android.os.PowerManager::class.java)?.currentThermalStatus else null,
     )
 }
 
-/** "battery 83 % 4.05 V charging" */
+/** "battery 83 % 4.05 V 21 °C charging" */
 private fun battery(ctx: Context): String? = readBattery(ctx)?.let {
-    "battery %.0f %% %.2f V".format(java.util.Locale.ROOT, it.pct, it.volts) + if (it.charging) " charging" else ""
+    "battery %.0f %% %.2f V %.0f °C".format(java.util.Locale.ROOT, it.pct, it.volts, it.tempC) + if (it.charging) " charging" else ""
 }
