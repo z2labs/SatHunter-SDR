@@ -8,6 +8,7 @@ pub mod config;
 mod field;
 mod lab;
 mod load;
+mod sysstats;
 mod plugins;
 pub mod record;
 pub mod sat;
@@ -166,6 +167,9 @@ struct Inner {
     fsk_seq: Mutex<Option<FskSeq>>,
     seq_load: Arc<load::SeqLoad>,
     load: Mutex<load::Load>,
+    /// Network and storage from the app, and when it came (sysstats)
+    device: Mutex<(f64, Value)>,
+    sys: Mutex<sysstats::SysStats>,
     /// Frames given out in the last seconds: the two detectors find mostly the same ones
     fsk_recent: Mutex<VecDeque<(f64, Vec<u8>)>>,
     /// LoRa decoder with its own mixer (frames join the same list)
@@ -304,6 +308,12 @@ enum Cmd {
     /// The phone's battery, from the app every 10 s: in the status, the field test log and the lab log
     /// (`thermal`: Android's 0 none ... 3 severe, the phone slows down ... 6 shutdown)
     Battery { pct: f64, volts: f64, temp_c: f64, charging: bool, thermal: Option<i64> },
+    /// The phone's network and free storage, from the app every 10 s: `net` = {wifi, rssi_dbm, channel,
+    /// link_down_mbps, link_up_mbps (the radio link's rate), down_kbps, up_kbps (this app's traffic),
+    /// ping_ms, loss_pct (to the router)}
+    Device { net: Value, storage_free_mb: Option<f64> },
+    /// System statistics of the last `hours` in at most `points` steps
+    SysStats { hours: f64, points: Option<usize> },
     /// Which app this is, from the app at its start: in the status, the recordings and the lab log
     App { version: String, rev: String },
     LabStop,
@@ -406,6 +416,8 @@ impl Engine {
             fsk_seq: Mutex::new(None),
             seq_load: Arc::default(),
             load: Mutex::default(),
+            device: Mutex::new((0.0, Value::Null)),
+            sys: Mutex::new(sysstats::SysStats::open(dir, now_unix())),
             fsk_recent: Mutex::new(VecDeque::new()),
             lora: Mutex::new(None),
             lora_low: AtomicBool::new(false),
@@ -767,6 +779,11 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
             }
             Ok(json!({}))
         }
+        Cmd::Device { net, storage_free_mb } => {
+            *lock(&i.device) = (now_unix(), json!({ "net": net, "storage_free_mb": storage_free_mb }));
+            Ok(json!({}))
+        }
+        Cmd::SysStats { hours, points } => Ok(sys_stats(i, hours, points.unwrap_or(300))),
         Cmd::App { version, rev } => {
             lab::log(i, format!("SatHunterSDR {version} ({rev})"));
             *lock(&i.app) = Some((version, rev));
@@ -1744,6 +1761,22 @@ fn field_stop(i: &Inner, why: &str) -> Value {
     r
 }
 
+/// The system statistics, once a second
+fn sys_tick(i: &Inner) {
+    let load = lock(&i.load).status(&i.seq_load);
+    let battery = lock(&i.battery).clone().unwrap_or(Value::Null);
+    let (device_t, device) = lock(&i.device).clone();
+    let dropped = lock(&i.dropped).as_ref().map(|d| d.load(Ordering::Relaxed)).unwrap_or(0);
+    let lines = lock(&i.sys).tick(sysstats::Now { t: now_unix(), load: &load, battery: &battery, device: &device, device_t, dropped });
+    for l in lines {
+        lab::log(i, l);
+    }
+}
+
+fn sys_stats(i: &Inner, hours: f64, points: usize) -> Value {
+    lock(&i.sys).query(now_unix(), hours, points)
+}
+
 /// Once a second while a field test runs: the receiver and the satellite, new decoded frames
 fn field_tick(i: &Inner) {
     if lock(&i.field).is_none() {
@@ -1763,7 +1796,7 @@ fn field_tick(i: &Inner) {
     let snap = json!({
         "t": now_unix(),
         "vfo_hz": st["vfo_hz"], "center_hz": st["center_hz"], "mode": st["mode"], "bw": st["bw"], "gain": st["gain"],
-        "level_db": st["level_db"], "dropped": st["dropped"], "battery": st["battery"], "load": st["load"], "source_status": st["source_status"],
+        "level_db": st["level_db"], "dropped": st["dropped"], "battery": st["battery"], "load": st["load"], "device": st["device"], "source_status": st["source_status"],
         "tracking": tracking, "user_offset_hz": offset,
         "look": det.get("look").cloned().unwrap_or(Value::Null),
         "aprs": { "count": st["aprs"]["count"], "bad_crc": st["aprs"]["bad_crc"] },
@@ -2283,6 +2316,7 @@ fn control(i: Arc<Inner>) {
         // Satellites overhead now (for the radar), once a second
         if tick % 5 == 0 {
             lock(&i.load).sample(&i.seq_load);
+            sys_tick(&i);
             field_tick(&i);
             let rows = lock(&i.sat).rows.clone();
             let mut others = Vec::new();
@@ -2396,6 +2430,8 @@ fn status(i: &Inner) -> Value {
         "battery": lock(&i.battery).clone(),
         "app": app_name(i),
         "load": lock(&i.load).status(&i.seq_load),
+        "device": lock(&i.device).1.clone(),
+        "issues": lock(&i.sys).open_issues(),
         "source_status": lock(&i.source).as_ref().map(|s| s.status()).unwrap_or_default(),
         "source_name": lock(&i.source).as_ref().map(|s| s.info().name).unwrap_or_default(),
         "devices": lock(&i.devices).iter().map(|d| d.kind).collect::<Vec<_>>(),
@@ -3827,6 +3863,19 @@ mod tests {
         assert_eq!(cmd(&e, r#"{"cmd":"battery","pct":48,"volts":3.81,"temp_c":17.5,"charging":false}"#)["ok"], true);
         let b = cmd(&e, r#"{"cmd":"status"}"#)["battery"].clone();
         assert_eq!((b["pct"].as_f64(), b["volts"].as_f64(), b["charging"].as_bool()), (Some(48.0), Some(3.81), Some(false)));
+    }
+
+    #[test]
+    fn device_and_system_statistics() {
+        let d = tmpdir("sysstats");
+        write_iss(&d);
+        Config { update_days: 0.0, ..Config::default() }.save(&d.join("config.json"));
+        let e = Engine::new(&d);
+        assert_eq!(cmd(&e, r#"{"cmd":"device","net":{"wifi":true,"rssi_dbm":-61},"storage_free_mb":5000}"#)["ok"], true);
+        let s = cmd(&e, r#"{"cmd":"status"}"#);
+        assert_eq!((s["device"]["net"]["rssi_dbm"].as_i64(), s["issues"].as_array().map(|a| a.len())), (Some(-61), Some(0)));
+        let q = cmd(&e, r#"{"cmd":"sys_stats","hours":6}"#);
+        assert_eq!((q["ok"].as_bool(), q["n"].as_u64(), q["series"]["cpu_pct"].as_array().map(|a| a.len())), (Some(true), Some(300), Some(300)));
     }
 
     #[test]

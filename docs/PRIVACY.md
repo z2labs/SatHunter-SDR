@@ -13,6 +13,7 @@ no analytics, no advertising and no crash reporting service.
 | Location (GPS or network, only when you allow it) | to compute satellite passes, look angles and Doppler for your position | stays on the phone; never sent anywhere |
 | USB device access (the SDR receiver you plug in) | to receive radio signals | stays on the phone |
 | Radio recordings, decoded frames and pictures | your own recordings | saved on the phone only when you ask; shared only if you share them |
+| System statistics (CPU, memory, battery, Wi-Fi signal and speed; no network name) of the last 7 days | to see whether the phone keeps up | stays on the phone |
 | Settings | your preferences | stays on the phone |
 
 ## Network connections
