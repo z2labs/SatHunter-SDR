@@ -182,6 +182,7 @@ class MainActivity : ComponentActivity() {
         }
         // Battery level and voltage into the status and the field test log
         LaunchedEffect(Unit) {
+            engine.app(BuildConfig.VERSION_NAME, BuildConfig.GIT_REV)
             while (true) {
                 io.z2labs.sathunter.ui.readBattery(this@MainActivity)?.let { engine.battery(it) }
                 kotlinx.coroutines.delay(10_000)

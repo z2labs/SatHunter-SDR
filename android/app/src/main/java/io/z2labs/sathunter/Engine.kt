@@ -501,6 +501,7 @@ class Engine(dataDir: String) {
     fun battery(b: io.z2labs.sathunter.ui.Battery) = async(
         "battery", JSONObject().put("pct", b.pct).put("volts", b.volts).put("temp_c", b.tempC).put("charging", b.charging),
     )
+    fun app(version: String, rev: String) = async("app", JSONObject().put("version", version).put("rev", rev))
     fun screenshotDone(n: Long) = async("screenshot_done", JSONObject().put("n", n))
     fun filter(f: FilterState) = async("filter", JSONObject().put("filter", f.toJson())) { refreshList() }
     fun favourite(norad: Long, on: Boolean) = async("favourite", JSONObject().put("norad", norad).put("on", on)) { refreshList() }

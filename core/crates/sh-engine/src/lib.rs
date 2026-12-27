@@ -147,6 +147,8 @@ struct Inner {
     /// to `<dir>/lab_screen.jpg`, then reports `screenshot_done`
     pub(crate) screenshot_req: AtomicU64,
     battery: Mutex<Option<Value>>,
+    /// Version and build of the app around this core (the core has a version number of its own)
+    app: Mutex<Option<(String, String)>>,
     pub(crate) screenshot_done: AtomicU64,
     /// APRS: the decoder (when on) and the frames decoded so far (total count, last ones)
     aprs: Mutex<Option<sh_dsp::afsk::AfskDecoder>>,
@@ -294,6 +296,8 @@ enum Cmd {
     ScreenshotDone { n: u64 },
     /// The phone's battery, from the app every 10 s: in the status, the field test log and the lab log
     Battery { pct: f64, volts: f64, temp_c: f64, charging: bool },
+    /// Which app this is, from the app at its start: in the status, the recordings and the lab log
+    App { version: String, rev: String },
     LabStop,
     /// APRS / AX.25 decoder (AFSK 1200 on the FM audio) on / off (remembered)
     Aprs { on: bool },
@@ -383,6 +387,7 @@ impl Engine {
             update_req: Mutex::new((0, true)),
             screenshot_req: AtomicU64::new(0),
             battery: Mutex::new(None),
+            app: Mutex::new(None),
             screenshot_done: AtomicU64::new(0),
             aprs: Mutex::new(None),
             aprs_frames: Mutex::new((0, VecDeque::new())),
@@ -748,6 +753,11 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
             if changed {
                 lab::log(i, format!("battery {pct:.0} %, {volts:.2} V, {temp_c:.0} C{}", if charging { ", charging" } else { "" }));
             }
+            Ok(json!({}))
+        }
+        Cmd::App { version, rev } => {
+            lab::log(i, format!("SatHunterSDR {version} ({rev})"));
+            *lock(&i.app) = Some((version, rev));
             Ok(json!({}))
         }
         Cmd::UtcOffset { minutes } => {
@@ -1638,7 +1648,7 @@ fn record_start(i: &Inner, dir: Option<String>, fd: Option<i32>, name: Option<St
     };
     let tx = selected_tx(i).map(|t| json!({ "description": t.description, "mode": t.mode, "downlink_low": t.down_low, "downlink_high": t.down_high }));
     let meta = json!({
-        "app": concat!("SatHunterSDR ", env!("CARGO_PKG_VERSION")),
+        "app": app_name(i),
         "start_unix": now_unix(),
         "sample_rate": rate,
         "center_hz": center,
@@ -1685,7 +1695,7 @@ fn field_start(i: &Inner, dir: &str, name: Option<String>) -> Result<Value, Stri
     });
     let tx = selected_tx(i).map(|t| json!({ "description": t.description, "mode": t.mode, "baud": t.baud, "downlink_low": t.down_low, "downlink_high": t.down_high, "good": t.good, "total": t.total }));
     let meta = json!({
-        "app": concat!("SatHunterSDR ", env!("CARGO_PKG_VERSION")),
+        "app": app_name(i),
         "start_unix": now_unix(),
         "source": c.source,
         "source_status": lock(&i.source).as_ref().map(|s| s.status()).unwrap_or_default(),
@@ -1705,6 +1715,14 @@ fn field_start(i: &Inner, dir: &str, name: Option<String>) -> Result<Value, Stri
     *lock(&i.field) = Some(f);
     i.note(format!("field test {name} started"));
     Ok(st)
+}
+
+/// "SatHunterSDR 0.2.0-beta19 (4238414)"; the core's own version when the app has not said
+fn app_name(i: &Inner) -> String {
+    match &*lock(&i.app) {
+        Some((v, rev)) => format!("SatHunterSDR {v} ({rev})"),
+        None => concat!("SatHunterSDR ", env!("CARGO_PKG_VERSION")).to_string(),
+    }
 }
 
 fn field_stop(i: &Inner, why: &str) -> Value {
@@ -2363,6 +2381,7 @@ fn status(i: &Inner) -> Value {
         "esp": esp_status(i),
         "dropped": dropped,
         "battery": lock(&i.battery).clone(),
+        "app": app_name(i),
         "source_status": lock(&i.source).as_ref().map(|s| s.status()).unwrap_or_default(),
         "source_name": lock(&i.source).as_ref().map(|s| s.info().name).unwrap_or_default(),
         "devices": lock(&i.devices).iter().map(|d| d.kind).collect::<Vec<_>>(),
@@ -3695,6 +3714,16 @@ mod tests {
         let ups = tail.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f64;
         let hz = ups * sh_dsp::demod::AUDIO_RATE / tail.len() as f64;
         assert!((hz - 1500.0).abs() < 20.0, "{hz}");
+    }
+
+    #[test]
+    fn app_version_is_in_the_status() {
+        let d = tmpdir("appversion");
+        write_iss(&d);
+        Config { update_days: 0.0, ..Config::default() }.save(&d.join("config.json"));
+        let e = Engine::new(&d);
+        assert_eq!(cmd(&e, r#"{"cmd":"app","version":"0.2.0-beta19-rc8","rev":"abc1234"}"#)["ok"], true);
+        assert_eq!(cmd(&e, r#"{"cmd":"status"}"#)["app"], "SatHunterSDR 0.2.0-beta19-rc8 (abc1234)");
     }
 
     #[test]
