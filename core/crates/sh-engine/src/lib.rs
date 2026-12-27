@@ -1811,16 +1811,23 @@ fn sys_tick(i: &Inner) {
     }
 }
 
+/// The frames that came since the last look and belong to the tracked satellite `sel`
+/// (`stamp_frames` has mostly written their satellite into them by now)
+fn satnogs_new(i: &Inner, sel: Option<u64>) -> Vec<Value> {
+    let last = lock(&i.satnogs).last_n;
+    let (n, new) = {
+        let q = lock(&i.aprs_frames);
+        let of_sel = |f: &Value| f.get("sat").is_none_or(|s| s.as_u64() == sel);
+        (q.0, q.1.iter().filter(|f| f["n"].as_u64().unwrap_or(0) > last && of_sel(f)).cloned().collect())
+    };
+    lock(&i.satnogs).last_n = n;
+    new
+}
+
 /// New decoded frames into the SatNOGS queue, and the queue to the server, once a second
 fn satnogs_tick(i: &Arc<Inner>) {
     let c = lock(&i.cfg).clone();
-    let new: Vec<Value> = {
-        let last = lock(&i.satnogs).last_n;
-        let q = lock(&i.aprs_frames);
-        let new = q.1.iter().filter(|f| f["n"].as_u64().unwrap_or(0) > last && f.get("sat").is_none()).cloned().collect();
-        lock(&i.satnogs).last_n = q.0;
-        new
-    };
+    let new = satnogs_new(i, c.selected);
     let same = {
         let mut s = lock(&i.satnogs);
         std::mem::replace(&mut s.last_norad, c.selected) == c.selected
@@ -3998,6 +4005,36 @@ mod tests {
         e.inner.satnogs.lock().unwrap().add(vec![f]);
         assert_eq!(cmd(&e, r#"{"cmd":"satnogs","on":false}"#)["ok"], true);
         assert_eq!(st(&e)["waiting"], 0);
+    }
+
+    #[test]
+    fn satnogs_takes_the_frames_of_the_tracked_satellite() {
+        let d = tmpdir("satnogs_new");
+        write_iss(&d);
+        Config { update_days: 0.0, ..Config::default() }.save(&d.join("config.json"));
+        let e = Engine::new(&d);
+        let i = &e.inner;
+        let push = |sat: u64, stamp: bool| {
+            lock(&i.cfg).selected = Some(sat);
+            {
+                let mut q = lock(&i.aprs_frames);
+                q.0 += 1;
+                let n = q.0;
+                q.1.push_back(json!({ "n": n, "time": 1.0, "raw": "a0b1c2d3e4f50601" }));
+            }
+            if stamp {
+                stamp_frames(i);
+            }
+        };
+        let ns = |v: Vec<Value>| v.iter().map(|f| f["n"].as_u64().unwrap()).collect::<Vec<_>>();
+        push(43784, true);
+        push(43784, true);
+        assert_eq!(ns(satnogs_new(i, Some(43784))), [1, 2], "stamped frames count");
+        assert!(satnogs_new(i, Some(43784)).is_empty(), "each once");
+        push(43784, true);
+        push(25544, true);
+        push(25544, false);
+        assert_eq!(ns(satnogs_new(i, Some(25544))), [4, 5], "not those of the satellite before");
     }
 
     #[test]
