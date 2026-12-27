@@ -23,6 +23,7 @@ STOP = os.path.join(out, "STOP")
 T_END = time.mktime(time.strptime(end, "%Y-%m-%dT%H:%M"))
 CLIP, MAX_GB = 20, 60.0
 CENTRES = (435.85e6, 437.45e6)
+seen_app = [None]  # version the phone reported last
 PIN_SATS = {57188, 61753, 61754}  # Hors 1, 3, 4: their telemetry is being worked out
 # decoder to switch on after selecting (Hors 1 is listed at 9k6 first, but was heard at 38k4)
 # (Hors 3 and 4: assumed to be the same)
@@ -275,6 +276,9 @@ def follow(m, until, pinned, name):
         if on:
             heard[m["name"]] = max(heard.get(m["name"], 0), round(max(burst, line), 1))
         quiet = 0 if on else quiet + (1 if d is not None else 0.4)
+        if st.get("app") != seen_app[0]:
+            seen_app[0] = st.get("app")
+            log("app: %s" % seen_app[0])
         b = st.get("battery") or {}
         log("%s %s burst %.1f line %.1f dB | vfo %.4f %s | batt %s%% %s V %s C%s" % (
             m["name"], "SIGNAL" if on else "quiet" if d is not None else "no IQ", burst, line, st["vfo_hz"] / 1e6, st["mode"], b.get("pct"), b.get("volts"), b.get("temp_c"), " charging" if b.get("charging") else ""))
