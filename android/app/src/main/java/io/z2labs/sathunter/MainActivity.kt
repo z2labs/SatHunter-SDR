@@ -137,6 +137,7 @@ class MainActivity : ComponentActivity() {
         val list by engine.satList.collectAsState()
         val detail by engine.detail.collectAsState()
         val sstvPic by engine.sstvPic.collectAsState()
+        val geoscanPic by engine.geoscanPic.collectAsState()
         val error by engine.error.collectAsState()
         val pose by compass.pose.collectAsState()
         val gpsInfo by gps.info.collectAsState()
@@ -280,7 +281,7 @@ class MainActivity : ComponentActivity() {
                 when (tab) {
                     0 -> ReceiverScreen(
                         // no lab console (PIN, addresses) in screenshots: they go into public reports
-                        st = if (shot) st.copy(lab = null) else st, sstvPic = sstvPic, detail = detail, pose = pose, compassOn = compassOn, radarOn = radarOn, muted = muted,
+                        st = if (shot) st.copy(lab = null) else st, sstvPic = sstvPic, geoscanPic = geoscanPic, detail = detail, pose = pose, compassOn = compassOn, radarOn = radarOn, muted = muted,
                         volume = volume,
                         onVolume = { volume = it; muted = false; prefs.edit().putFloat("volume", it).apply() },
                         fullscreen = full,

@@ -12,6 +12,8 @@ pub mod demod;
 pub mod filter;
 pub mod fsk9600;
 pub mod geoscan;
+pub mod geoscan_pic;
+pub mod geoscan_tm;
 pub mod g3seq;
 pub mod gfsk;
 pub mod hors;

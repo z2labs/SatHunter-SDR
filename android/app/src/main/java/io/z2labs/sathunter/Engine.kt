@@ -109,11 +109,13 @@ data class BpskState(
 data class Ax100State(val on: Boolean = false, val baud: Double = 9600.0, val count: Long = 0, val bad: Long = 0, val bursts: Long = 0) {
     val label: String get() = "AX100 " + rateLabel(baud)
 }
+/** A picture out of Geoscan packets: parts received, of how many (known once the last one came) */
+data class GeoscanPicture(val sat: String, val file: String, val time: Double, val parts: Int, val total: Int?)
 /** Geoscan burst decoder: 9k6 CC1125 framing (GEOSCAN-EDELVEIS, Geoscan-1 .. -6 ...) or Hors 1's 38k4
- *  coded frames (frames in the AX.25 list). label: "Geoscan 9k6" / "Hors 38k4"; telemetry: Hors 1's last whole
- *  telemetry block in words (docs/HORS.md), null without one */
+ *  coded frames (frames in the AX.25 list). label: "Geoscan 9k6" / "Hors 38k4"; telemetry: the last
+ *  beacon in words (Hors 1: docs/HORS.md), null without one */
 data class GeoscanState(val on: Boolean = false, val baud: Double = 9600.0, val label: String = "Geoscan 9k6", val count: Long = 0, val bad: Long = 0, val bursts: Long = 0,
-    val telemetry: String? = null)
+    val telemetry: String? = null, val picture: GeoscanPicture? = null)
 /** USP decoder (SPUTNIX / Geoscan GMSK: Viterbi + RS, 1k2 .. 9k6 at once; frames in the AX.25 list).
  *  label: "USP 9k6" (the rate of the last frame, before that the one SatNOGS lists) */
 data class UspState(val on: Boolean = false, val label: String = "USP", val count: Long = 0, val bad: Long = 0, val rate: Double = 0.0)
@@ -403,7 +405,7 @@ class Engine(dataDir: String) {
                 refreshStatus()
                 refreshDetail()
                 if (wantList && k % 4 == 0) refreshList()
-                if (k % 4 == 0) refreshSstv()
+                if (k % 4 == 0) { refreshSstv(); refreshGeoscan() }
                 k++
                 delay(250)
             }
@@ -503,19 +505,42 @@ class Engine(dataDir: String) {
     val sstvPic: StateFlow<android.graphics.Bitmap?> = _sstvPic
     private var sstvSeen = Pair(-1, -1L)
 
+    /** The Geoscan picture as far as it can be drawn, redrawn while parts come in (at most every 5 s) */
+    private val _geoscanPic = MutableStateFlow<android.graphics.Bitmap?>(null)
+    val geoscanPic: StateFlow<android.graphics.Bitmap?> = _geoscanPic
+    private var geoscanSeen: Pair<String, Int>? = null
+    private var geoscanJob: Job? = null
+
+    private fun refreshGeoscan() {
+        val p = _status.value.geoscan.picture ?: return
+        val key = Pair("${p.sat} ${p.file}", p.parts)
+        if (key == geoscanSeen || geoscanJob?.isActive == true) return
+        if (key.first != geoscanSeen?.first) _geoscanPic.value = null
+        geoscanSeen = key
+        // drawing takes up to a second: not on the status poller
+        geoscanJob = scope.launch {
+            rgbBitmap("""{"cmd":"geoscan_image"}""")?.let { _geoscanPic.value = it }
+            delay(5000)
+        }
+    }
+
+    private fun rgbBitmap(cmd: String): android.graphics.Bitmap? {
+        val j = try { JSONObject(Native.command(cmd)) } catch (_: Exception) { return null }
+        if (!j.optBoolean("ok")) return null
+        val w = j.optInt("width"); val h = j.optInt("height")
+        val rgb = try { android.util.Base64.decode(j.optString("rgb"), android.util.Base64.DEFAULT) } catch (_: Exception) { return null }
+        if (w <= 0 || h <= 0 || rgb.size < w * h * 3) return null
+        val px = IntArray(w * h) { k -> (0xFF shl 24) or ((rgb[3 * k].toInt() and 0xFF) shl 16) or ((rgb[3 * k + 1].toInt() and 0xFF) shl 8) or (rgb[3 * k + 2].toInt() and 0xFF) }
+        return android.graphics.Bitmap.createBitmap(px, w, h, android.graphics.Bitmap.Config.ARGB_8888)
+    }
+
     private fun refreshSstv() {
         val s = _status.value.sstv
         if (!s.on) return
         val key = Pair(s.rows, s.count)
         if (key == sstvSeen) return
         sstvSeen = key
-        val j = try { JSONObject(Native.command("""{"cmd":"sstv_image","current":true}""")) } catch (_: Exception) { return }
-        if (!j.optBoolean("ok")) return
-        val w = j.optInt("width"); val h = j.optInt("height")
-        val rgb = try { android.util.Base64.decode(j.optString("rgb"), android.util.Base64.DEFAULT) } catch (_: Exception) { return }
-        if (w <= 0 || h <= 0 || rgb.size < w * h * 3) return
-        val px = IntArray(w * h) { k -> (0xFF shl 24) or ((rgb[3 * k].toInt() and 0xFF) shl 16) or ((rgb[3 * k + 1].toInt() and 0xFF) shl 8) or (rgb[3 * k + 2].toInt() and 0xFF) }
-        _sstvPic.value = android.graphics.Bitmap.createBitmap(px, w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        rgbBitmap("""{"cmd":"sstv_image","current":true}""")?.let { _sstvPic.value = it }
     }
     fun decimation(factor: Int) = async("decimation", JSONObject().put("factor", factor))
     fun battery(b: io.z2labs.sathunter.ui.Battery) = async(
@@ -660,7 +685,8 @@ class Engine(dataDir: String) {
             } ?: UspState(),
             geoscan = j.optJSONObject("geoscan")?.let {
                 GeoscanState(it.optBoolean("on"), it.optDouble("baud", 9600.0), it.optString("label", "Geoscan 9k6"), it.optLong("count"), it.optLong("bad"), it.optLong("bursts"),
-                    if (it.isNull("telemetry")) null else it.optString("telemetry"))
+                    if (it.isNull("telemetry")) null else it.optString("telemetry"),
+                    it.optJSONObject("picture")?.let { p -> GeoscanPicture(p.optString("sat"), p.optString("file"), p.optDouble("time"), p.optInt("parts"), if (p.isNull("total")) null else p.optInt("total")) })
             } ?: GeoscanState(),
             rfi = j.optJSONObject("rfi")?.let { r ->
                 RfiState(
