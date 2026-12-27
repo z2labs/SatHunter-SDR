@@ -7,6 +7,7 @@
 pub mod config;
 mod field;
 mod lab;
+mod load;
 mod plugins;
 pub mod record;
 pub mod sat;
@@ -163,6 +164,8 @@ struct Inner {
     fsk_unsure: Mutex<VecDeque<sh_dsp::fsk9600::RawFrame>>,
     /// Second try at the same signal with the sequence detector, on a thread of its own
     fsk_seq: Mutex<Option<FskSeq>>,
+    seq_load: Arc<load::SeqLoad>,
+    load: Mutex<load::Load>,
     /// Frames given out in the last seconds: the two detectors find mostly the same ones
     fsk_recent: Mutex<VecDeque<(f64, Vec<u8>)>>,
     /// LoRa decoder with its own mixer (frames join the same list)
@@ -299,7 +302,8 @@ enum Cmd {
     /// The app has written `<dir>/lab_screen.jpg` for screenshot request `n`
     ScreenshotDone { n: u64 },
     /// The phone's battery, from the app every 10 s: in the status, the field test log and the lab log
-    Battery { pct: f64, volts: f64, temp_c: f64, charging: bool },
+    /// (`thermal`: Android's 0 none ... 3 severe, the phone slows down ... 6 shutdown)
+    Battery { pct: f64, volts: f64, temp_c: f64, charging: bool, thermal: Option<i64> },
     /// Which app this is, from the app at its start: in the status, the recordings and the lab log
     App { version: String, rev: String },
     LabStop,
@@ -400,6 +404,8 @@ impl Engine {
             fsk: Mutex::new(None),
             fsk_unsure: Mutex::new(VecDeque::new()),
             fsk_seq: Mutex::new(None),
+            seq_load: Arc::default(),
+            load: Mutex::default(),
             fsk_recent: Mutex::new(VecDeque::new()),
             lora: Mutex::new(None),
             lora_low: AtomicBool::new(false),
@@ -752,8 +758,8 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
             i.screenshot_done.fetch_max(n, Ordering::SeqCst);
             Ok(json!({}))
         }
-        Cmd::Battery { pct, volts, temp_c, charging } => {
-            let old = lock(&i.battery).replace(json!({ "pct": pct, "volts": volts, "temp_c": temp_c, "charging": charging }));
+        Cmd::Battery { pct, volts, temp_c, charging, thermal } => {
+            let old = lock(&i.battery).replace(json!({ "pct": pct, "volts": volts, "temp_c": temp_c, "charging": charging, "thermal": thermal }));
             // The lab log gets a line for each percent and when the charger comes or goes
             let changed = old.as_ref().is_none_or(|o| o["pct"].as_f64() != Some(pct) || o["charging"].as_bool() != Some(charging));
             if changed {
@@ -1757,7 +1763,7 @@ fn field_tick(i: &Inner) {
     let snap = json!({
         "t": now_unix(),
         "vfo_hz": st["vfo_hz"], "center_hz": st["center_hz"], "mode": st["mode"], "bw": st["bw"], "gain": st["gain"],
-        "level_db": st["level_db"], "dropped": st["dropped"], "battery": st["battery"], "source_status": st["source_status"],
+        "level_db": st["level_db"], "dropped": st["dropped"], "battery": st["battery"], "load": st["load"], "source_status": st["source_status"],
         "tracking": tracking, "user_offset_hz": offset,
         "look": det.get("look").cloned().unwrap_or(Value::Null),
         "aprs": { "count": st["aprs"]["count"], "bad_crc": st["aprs"]["bad_crc"] },
@@ -2276,6 +2282,7 @@ fn control(i: Arc<Inner>) {
         *lock(&i.sat_signal) = signal;
         // Satellites overhead now (for the radar), once a second
         if tick % 5 == 0 {
+            lock(&i.load).sample(&i.seq_load);
             field_tick(&i);
             let rows = lock(&i.sat).rows.clone();
             let mut others = Vec::new();
@@ -2388,6 +2395,7 @@ fn status(i: &Inner) -> Value {
         "dropped": dropped,
         "battery": lock(&i.battery).clone(),
         "app": app_name(i),
+        "load": lock(&i.load).status(&i.seq_load),
         "source_status": lock(&i.source).as_ref().map(|s| s.status()).unwrap_or_default(),
         "source_name": lock(&i.source).as_ref().map(|s| s.info().name).unwrap_or_default(),
         "devices": lock(&i.devices).iter().map(|d| d.kind).collect::<Vec<_>>(),
@@ -2507,7 +2515,7 @@ struct FskSeq {
 }
 
 impl FskSeq {
-    fn new(rate: f64, baud: f64, norad: Option<u64>) -> Option<Self> {
+    fn new(rate: f64, baud: f64, norad: Option<u64>, load: Arc<load::SeqLoad>) -> Option<Self> {
         let cut = sh_dsp::g3seq::Cutter::new(rate, baud)?;
         let (to, from) = std::sync::mpsc::sync_channel::<sh_dsp::g3seq::Piece>(2);
         let out = Arc::new(Mutex::new(Vec::new()));
@@ -2517,7 +2525,10 @@ impl FskSeq {
             .name("g3ruh-seq".into())
             .spawn(move || {
                 for p in from {
+                    let t = Instant::now();
                     let f = sh_dsp::g3seq::decode(&p);
+                    load.busy_us.fetch_add(t.elapsed().as_micros() as u64, Ordering::Relaxed);
+                    load.done.fetch_add(1, Ordering::Relaxed);
                     if !f.is_empty() {
                         lock(&o).extend(f);
                     }
@@ -2538,11 +2549,13 @@ fn fsk_seq_feed(i: &Inner, iq: &[sh_dsp::Complex32], rate: f64, baud: f64) -> Ve
         return Vec::new();
     }
     if !g.as_ref().is_some_and(|s| s.cut.is_for(rate, baud) && s.norad == norad) {
-        *g = FskSeq::new(rate, baud, norad);
+        *g = FskSeq::new(rate, baud, norad, i.seq_load.clone());
     }
     let Some(s) = g.as_mut() else { return Vec::new() };
     if let Some(p) = s.cut.push(iq) {
-        let _ = s.to.try_send(p);
+        if s.to.try_send(p).is_err() {
+            i.seq_load.skipped.fetch_add(1, Ordering::Relaxed);
+        }
     }
     let found = std::mem::take(&mut *lock(&s.out));
     found

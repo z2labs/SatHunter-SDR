@@ -50,6 +50,11 @@ data class LabState(
 )
 
 /** IQ recording in progress */
+/** How busy the phone is with the receiver; percent of one core. [seqMs]: the sensitive 9k6 detector's time per piece */
+data class Load(val cpu: Double, val cores: Int, val dsp: Double, val seq: Double, val seqMs: Double?, val seqDone: Long, val seqSkipped: Long) {
+    fun short() = "cpu %.0f %% of %d %%".format(java.util.Locale.ROOT, cpu, cores * 100)
+}
+
 data class Rec(val name: String, val secs: Double, val bytes: Long, val dropped: Long)
 
 /** Field test in progress */
@@ -178,6 +183,7 @@ data class Status(
     val decimation: Int = 1,
     /// Sample blocks the DSP could not keep up with (since the source started)
     val dropped: Long = 0,
+    val load: Load? = null,
     val markers: List<Marker> = emptyList(),
     val recording: Rec? = null,
     val field: FieldRun? = null,
@@ -499,7 +505,8 @@ class Engine(dataDir: String) {
     }
     fun decimation(factor: Int) = async("decimation", JSONObject().put("factor", factor))
     fun battery(b: io.z2labs.sathunter.ui.Battery) = async(
-        "battery", JSONObject().put("pct", b.pct).put("volts", b.volts).put("temp_c", b.tempC).put("charging", b.charging),
+        "battery", JSONObject().put("pct", b.pct).put("volts", b.volts).put("temp_c", b.tempC).put("charging", b.charging)
+            .apply { b.thermal?.let { put("thermal", it) } },
     )
     fun app(version: String, rev: String) = async("app", JSONObject().put("version", version).put("rev", rev))
     fun screenshotDone(n: Long) = async("screenshot_done", JSONObject().put("n", n))
@@ -533,6 +540,10 @@ class Engine(dataDir: String) {
             ppm = j.optDouble("ppm", 0.0),
             decimation = j.optInt("decimation", 1),
             dropped = j.optLong("dropped", 0),
+            load = j.optJSONObject("load")?.takeIf { it.has("cpu_pct") }?.let { l ->
+                Load(l.optDouble("cpu_pct"), l.optInt("cores"), l.optDouble("dsp_pct"), l.optDouble("seq_pct"),
+                    if (l.isNull("seq_ms")) null else l.optDouble("seq_ms"), l.optLong("seq_done"), l.optLong("seq_skipped"))
+            },
             rate = j.optDouble("rate"),
             mode = j.optString("mode"),
             bw = j.optDouble("bw"),

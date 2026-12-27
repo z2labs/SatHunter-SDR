@@ -454,6 +454,10 @@ fun SettingsScreen(
         }
 
         HorizontalDivider(Modifier.padding(top = 12.dp))
+        Section("Phone load")
+        LoadText(st)
+
+        HorizontalDivider(Modifier.padding(top = 12.dp))
         Section("About")
         Text("SatHunterSDR ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_REV})", fontSize = 14.sp)
         Text("Z2Labs · GPL-3.0-or-later · github.com/z2labs/SatHunter-SDR", color = Dim, fontSize = 12.sp)
@@ -461,6 +465,27 @@ fun SettingsScreen(
         var licences by remember { mutableStateOf(false) }
         Button(onClick = { licences = true }) { Text("Open-source licences") }
         if (licences) LicencesDialog { licences = false }
+    }
+}
+
+/** CPU use, the sensitive 9k6 detector and the temperature: does this phone keep up? */
+@Composable
+private fun LoadText(st: Status) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val l = st.load
+    if (l == null) Text("Measuring...", color = Dim, fontSize = 12.sp)
+    else {
+        val f = { s: String, a: Array<Any> -> s.format(java.util.Locale.ROOT, *a) }
+        Text(f("App: %.0f %% of %d %% (100 %% = one core)", arrayOf(l.cpu, l.cores * 100)), fontSize = 14.sp)
+        Text(f("Receiver: %.0f %%", arrayOf(l.dsp)) + if (st.dropped > 0) ", ${st.dropped} sample blocks lost" else ", nothing lost", color = Dim, fontSize = 12.sp)
+        Text(if (l.seqDone == 0L) "Sensitive 9k6 detector: not used yet"
+            else f("Sensitive 9k6 detector: %.0f %%", arrayOf(l.seq)) + (l.seqMs?.let { f(", %.0f ms per piece", arrayOf(it)) } ?: "") + ", ${l.seqDone} pieces, ${l.seqSkipped} skipped",
+            color = Dim, fontSize = 12.sp)
+    }
+    // the status changes several times a second, the battery is read anew with the load only
+    remember(l) { readBattery(ctx) }?.let { b ->
+        val t = when (b.thermal) { null, 0 -> ""; 1 -> ", slightly warm"; 2 -> ", warm"; else -> ", hot: the phone slows down" }
+        Text("Battery: %.0f °C".format(java.util.Locale.ROOT, b.tempC) + t, color = Dim, fontSize = 12.sp)
     }
 }
 
