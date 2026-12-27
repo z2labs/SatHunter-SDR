@@ -9,6 +9,7 @@ mod field;
 mod lab;
 mod load;
 mod sysstats;
+mod satnogs;
 mod plugins;
 pub mod record;
 pub mod sat;
@@ -170,6 +171,7 @@ struct Inner {
     /// Network and storage from the app, and when it came (sysstats)
     device: Mutex<(f64, Value)>,
     sys: Mutex<sysstats::SysStats>,
+    satnogs: Mutex<satnogs::Satnogs>,
     /// Frames given out in the last seconds: the two detectors find mostly the same ones
     fsk_recent: Mutex<VecDeque<(f64, Vec<u8>)>>,
     /// LoRa decoder with its own mixer (frames join the same list)
@@ -312,6 +314,8 @@ enum Cmd {
     /// link_down_mbps, link_up_mbps (the radio link's rate), down_kbps, up_kbps (this app's traffic),
     /// ping_ms, loss_pct (to the router)}
     Device { net: Value, storage_free_mb: Option<f64> },
+    /// Decoded frames to SatNOGS DB: on / off, the callsign or station name, satellites left out
+    Satnogs { on: Option<bool>, source: Option<String>, skip: Option<Vec<u64>>, url: Option<String> },
     /// System statistics of the last `hours` in at most `points` steps
     SysStats { hours: f64, points: Option<usize> },
     /// Which app this is, from the app at its start: in the status, the recordings and the lab log
@@ -418,6 +422,7 @@ impl Engine {
             load: Mutex::default(),
             device: Mutex::new((0.0, Value::Null)),
             sys: Mutex::new(sysstats::SysStats::open(dir, now_unix())),
+            satnogs: Mutex::new(satnogs::Satnogs::open(dir)),
             fsk_recent: Mutex::new(VecDeque::new()),
             lora: Mutex::new(None),
             lora_low: AtomicBool::new(false),
@@ -748,7 +753,14 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
             Ok(json!({}))
         }
         Cmd::AutoDemod { on } => {
-            lock(&i.cfg).auto_demod = on;
+            let (was, norad, tx) = {
+                let mut c = lock(&i.cfg);
+                (std::mem::replace(&mut c.auto_demod, on), c.selected, c.selected_tx.clone())
+            };
+            // back on: mode and decoder of the satellite selected now
+            if on && !was && norad.is_some() {
+                select(i, norad, tx);
+            }
             i.save();
             Ok(json!({}))
         }
@@ -781,6 +793,32 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
         }
         Cmd::Device { net, storage_free_mb } => {
             *lock(&i.device) = (now_unix(), json!({ "net": net, "storage_free_mb": storage_free_mb }));
+            Ok(json!({}))
+        }
+        Cmd::Satnogs { on, source, skip, url } => {
+            {
+                let mut c = lock(&i.cfg);
+                if let Some(s) = source {
+                    c.satnogs_source = satnogs::clean_source(&s);
+                }
+                if let Some(s) = skip {
+                    lock(&i.satnogs).skip(&s);
+                    c.satnogs_skip = s;
+                }
+                if let Some(u) = url {
+                    c.satnogs_url = u;
+                }
+                let on = on.unwrap_or(c.satnogs);
+                if on && c.satnogs_source.is_empty() {
+                    c.satnogs = false;
+                    return Err("give your callsign or station name first".into());
+                }
+                c.satnogs = on;
+                if !on {
+                    lock(&i.satnogs).clear();
+                }
+            }
+            i.save();
             Ok(json!({}))
         }
         Cmd::SysStats { hours, points } => Ok(sys_stats(i, hours, points.unwrap_or(300))),
@@ -1773,6 +1811,69 @@ fn sys_tick(i: &Inner) {
     }
 }
 
+/// New decoded frames into the SatNOGS queue, and the queue to the server, once a second
+fn satnogs_tick(i: &Arc<Inner>) {
+    let c = lock(&i.cfg).clone();
+    let new: Vec<Value> = {
+        let last = lock(&i.satnogs).last_n;
+        let q = lock(&i.aprs_frames);
+        let new = q.1.iter().filter(|f| f["n"].as_u64().unwrap_or(0) > last && f.get("sat").is_none()).cloned().collect();
+        lock(&i.satnogs).last_n = q.0;
+        new
+    };
+    let same = {
+        let mut s = lock(&i.satnogs);
+        std::mem::replace(&mut s.last_norad, c.selected) == c.selected
+    };
+    if !c.satnogs || c.satnogs_source.is_empty() {
+        return;
+    }
+    // Only what was really received now, from the satellite that is tracked and up
+    let live = i.running.load(Ordering::SeqCst) && c.source != "demo" && !c.ground_aprs && lock(&i.time_shift).0 == 0.0 && lock(&i.sat).tracking;
+    if let Some(norad) = c.selected.filter(|n| !new.is_empty() && same && live && !c.satnogs_skip.contains(n)) {
+        if sat_detail(i)["look"]["el"].as_f64().is_some_and(|e| e > 0.0) {
+            let (lat, lon) = satnogs::square(c.station.lat, c.station.lon);
+            let f = new
+                .iter()
+                .filter_map(|f| Some(satnogs::Frame { norad, time: f["time"].as_f64()?, hex: satnogs::sendable(f)?.into(), source: c.satnogs_source.clone(), lat, lon }))
+                .collect();
+            lock(&i.satnogs).add(f);
+        }
+    }
+    let batch = lock(&i.satnogs).take(now_unix());
+    if batch.is_empty() {
+        return;
+    }
+    let (i2, url) = (i.clone(), if c.satnogs_url.is_empty() { satnogs::URL.to_string() } else { c.satnogs_url });
+    let t = std::thread::Builder::new().name("satnogs".into()).spawn(move || {
+        let mut r = Vec::new();
+        for f in batch {
+            // switched off meanwhile: stop at once
+            if !lock(&i2.cfg).satnogs || i2.quit.load(Ordering::SeqCst) {
+                break;
+            }
+            let s = satnogs::send(&url, &f);
+            let stop = matches!(s, satnogs::Sent::Later(_));
+            r.push((f, s));
+            if stop {
+                break;
+            }
+        }
+        lock(&i2.satnogs).done(now_unix(), r);
+    });
+    if t.is_err() {
+        lock(&i.satnogs).busy = false;
+    }
+}
+
+fn satnogs_status(i: &Inner, c: &Config) -> Value {
+    let mut v = lock(&i.satnogs).status();
+    v["on"] = json!(c.satnogs);
+    v["source"] = json!(c.satnogs_source);
+    v["skip"] = json!(c.satnogs_skip);
+    v
+}
+
 fn sys_stats(i: &Inner, hours: f64, points: usize) -> Value {
     lock(&i.sys).query(now_unix(), hours, points)
 }
@@ -2317,6 +2418,7 @@ fn control(i: Arc<Inner>) {
         if tick % 5 == 0 {
             lock(&i.load).sample(&i.seq_load);
             sys_tick(&i);
+            satnogs_tick(&i);
             field_tick(&i);
             let rows = lock(&i.sat).rows.clone();
             let mut others = Vec::new();
@@ -2432,6 +2534,8 @@ fn status(i: &Inner) -> Value {
         "load": lock(&i.load).status(&i.seq_load),
         "device": lock(&i.device).1.clone(),
         "issues": lock(&i.sys).open_issues(),
+        "satnogs": satnogs_status(i, &c),
+        "auto_demod": c.auto_demod,
         "source_status": lock(&i.source).as_ref().map(|s| s.status()).unwrap_or_default(),
         "source_name": lock(&i.source).as_ref().map(|s| s.info().name).unwrap_or_default(),
         "devices": lock(&i.devices).iter().map(|d| d.kind).collect::<Vec<_>>(),
@@ -2490,6 +2594,7 @@ fn aprs_feed(i: &Inner, audio: &[f32], vfo_hz: f64) {
             q.1.push_back(json!({
                 "n": n, "time": now, "freq_hz": vfo_hz, "tnc2": f.tnc2(), "src": f.src, "dst": f.dst, "path": f.path,
                 "info": String::from_utf8_lossy(&f.info), "lat": pos.map(|p| p.0), "lon": pos.map(|p| p.1),
+                "raw": f.raw.iter().map(|b| format!("{b:02x}")).collect::<String>(),
             }));
             while q.1.len() > 200 {
                 q.1.pop_front();
@@ -3137,7 +3242,7 @@ fn bpsk_feed(i: &Inner, iq: &[sh_dsp::Complex32], rate: f64, vfo_hz: f64) {
                 Some(a) => {
                     let info = String::from_utf8_lossy(&a.info);
                     let pos = sh_dsp::afsk::aprs_position(&info).or_else(|| sh_dsp::afsk::mic_e_position(&a.dst, &info));
-                    ax.push(sh_dsp::fsk9600::RawFrame { data: fr.data.clone(), ax25: Some(a.clone()) });
+                    ax.push(sh_dsp::fsk9600::RawFrame { data: fr.data.clone(), ax25: Some(a.clone()), fixed: 0 });
                     json!({
                         "n": n, "time": now, "freq_hz": vfo_hz, "tnc2": a.tnc2(), "src": a.src, "dst": a.dst, "path": a.path,
                         "info": info, "lat": pos.map(|p| p.0), "lon": pos.map(|p| p.1), "modem": "bpsk", "baud": baud, "raw": hex,
@@ -3256,7 +3361,7 @@ fn geoscan_feed(i: &Inner, iq: &[sh_dsp::Complex32], rate: f64, vfo_hz: f64) {
         let hex: String = fr.data.iter().map(|b| format!("{b:02x}")).collect();
         let text = if (baud - HORS_BAUD).abs() < 1.0 { hors_text(i, now, &fr.data) } else { sh_dsp::smog::ascii_runs(&fr.data) };
         q.1.push_back(json!({
-            "n": n, "time": now, "freq_hz": vfo_hz, "src": "", "modem": "geoscan", "baud": baud, "raw": hex, "info": text,
+            "n": n, "time": now, "freq_hz": vfo_hz, "src": "", "modem": "geoscan", "baud": baud, "raw": hex, "fixed": fr.fixed, "info": text,
             "tnc2": format!("[{label} {} B] {}{hex}", fr.data.len(), if text.is_empty() { String::new() } else { format!("{text} | ") }),
         }));
     }
@@ -3879,8 +3984,25 @@ mod tests {
     }
 
     #[test]
+    fn satnogs_needs_a_name_and_forgets_when_off() {
+        let d = tmpdir("satnogs");
+        write_iss(&d);
+        Config { update_days: 0.0, ..Config::default() }.save(&d.join("config.json"));
+        let e = Engine::new(&d);
+        let st = |e: &Engine| cmd(e, r#"{"cmd":"status"}"#)["satnogs"].clone();
+        assert_eq!(st(&e)["on"], false);
+        assert_eq!(cmd(&e, r#"{"cmd":"satnogs","on":true}"#)["ok"], false);
+        assert_eq!(cmd(&e, r#"{"cmd":"satnogs","on":true,"source":"HA0TEST","skip":[25544],"url":"http://127.0.0.1:9/"}"#)["ok"], true);
+        assert_eq!((st(&e)["on"].as_bool(), st(&e)["source"].as_str(), st(&e)["skip"][0].as_u64()), (Some(true), Some("HA0TEST"), Some(25544)));
+        let f = satnogs::Frame { norad: 1, time: 0.0, hex: "00".into(), source: "HA0TEST".into(), lat: 47.5, lon: 19.0 };
+        e.inner.satnogs.lock().unwrap().add(vec![f]);
+        assert_eq!(cmd(&e, r#"{"cmd":"satnogs","on":false}"#)["ok"], true);
+        assert_eq!(st(&e)["waiting"], 0);
+    }
+
+    #[test]
     fn frames_both_detectors_find_come_once() {
-        let f = |d: &[u8]| sh_dsp::fsk9600::RawFrame { data: d.to_vec(), ax25: None };
+        let f = |d: &[u8]| sh_dsp::fsk9600::RawFrame { data: d.to_vec(), ax25: None, fixed: 0 };
         let mut r = VecDeque::new();
         // both found A, the sequence detector B as well
         let o = fsk_once(&mut r, vec![f(b"AAAA"), f(b"AAAA"), f(b"BBBB")], 1, 100.0, 0.65);
@@ -3895,7 +4017,7 @@ mod tests {
 
     #[test]
     fn single_non_ax25_frames_do_not_count() {
-        let f = |d: &[u8]| sh_dsp::fsk9600::RawFrame { data: d.to_vec(), ax25: None };
+        let f = |d: &[u8]| sh_dsp::fsk9600::RawFrame { data: d.to_vec(), ax25: None, fixed: 0 };
         let mut u = VecDeque::new();
         // The two false ones of the ITUPSAT-1 pass
         assert!(confirm_raw(&mut u, vec![f(&[0x13, 0x2d, 0xda, 0x44, 0x31])]).is_empty());

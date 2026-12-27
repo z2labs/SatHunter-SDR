@@ -84,6 +84,14 @@ pub struct Config {
     pub geoscan: bool,
     /// Its bit rate (38 400: the Hors 1 framing)
     pub geoscan_baud: f64,
+    /// Send the decoded frames to SatNOGS DB (off unless the user switches it on)
+    pub satnogs: bool,
+    /// The callsign or station name they are sent under
+    pub satnogs_source: String,
+    /// Satellites (NORAD ids) whose frames are not sent
+    pub satnogs_skip: Vec<u64>,
+    /// Another server (tests); empty = SatNOGS DB
+    pub satnogs_url: String,
     /// Terrestrial APRS mode: fixed frequency, no Doppler tracking, the generic APRS plugins
     /// (for testing the decoder and the map on the local APRS network)
     pub ground_aprs: bool,
@@ -152,6 +160,10 @@ impl Default for Config {
             usp: false,
             geoscan: false,
             geoscan_baud: 9600.0,
+            satnogs: false,
+            satnogs_source: String::new(),
+            satnogs_skip: Vec::new(),
+            satnogs_url: String::new(),
             ground_aprs: false,
             ground_aprs_hz: 144.800e6,
             nb: true,

@@ -28,6 +28,8 @@ pub struct RawFrame {
     pub data: Vec<u8>,
     /// Parsed when it is AX.25
     pub ax25: Option<Ax25Frame>,
+    /// Bits repaired with the help of the CRC (sequence detector): such a frame is probably right
+    pub fixed: u8,
 }
 
 pub struct G3ruhDecoder {
@@ -301,7 +303,7 @@ impl G3ruhDecoder {
             self.bad_crc = a.bad;
             while let Some(f) = a.frames.pop_front() {
                 self.count += 1;
-                self.frames.push_back(RawFrame { data: f.data, ax25: None });
+                self.frames.push_back(RawFrame { data: f.data, ax25: None, fixed: 0 });
                 while self.alt.is_none() && self.frames.len() > 100 {
                     self.frames.pop_front();
                 }
@@ -364,7 +366,7 @@ impl G3ruhDecoder {
             let body = &self.frame[..n - 2];
             if crc16(body) == got {
                 self.count += 1;
-                self.frames.push_back(RawFrame { data: body.to_vec(), ax25: Ax25Frame::parse(body) });
+                self.frames.push_back(RawFrame { data: body.to_vec(), ax25: Ax25Frame::parse(body), fixed: 0 });
                 while self.alt.is_none() && self.frames.len() > 100 {
                     self.frames.pop_front();
                 }
@@ -677,7 +679,7 @@ impl FskIqDecoder {
                     self.recent.pop_front();
                 }
                 self.count += 1;
-                self.frames.push_back(RawFrame { data: g.data, ax25: None });
+                self.frames.push_back(RawFrame { data: g.data, ax25: None, fixed: g.fixed.min(255) as u8 });
             }
         }
         // AX100 frames likewise
@@ -691,7 +693,7 @@ impl FskIqDecoder {
                     self.recent.pop_front();
                 }
                 self.count += 1;
-                self.frames.push_back(RawFrame { data, ax25: None });
+                self.frames.push_back(RawFrame { data, ax25: None, fixed: 0 });
             }
         }
         while self.frames.len() > 100 {

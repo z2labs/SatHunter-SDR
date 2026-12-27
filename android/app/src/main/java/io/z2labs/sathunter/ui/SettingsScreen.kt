@@ -184,158 +184,176 @@ fun SettingsScreen(
         Section("Decoders")
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("APRS / packet (AFSK 1200, AX.25)", fontSize = 14.sp)
-                Text("ISS digipeater on 145.825 MHz and APRS CubeSats, in NFM. The frames show in a panel on the receiver screen.", color = Dim, fontSize = 12.sp)
+                Text("Automatic", fontSize = 14.sp)
+                Text("The selected satellite sets the mode and the decoder.", color = Dim, fontSize = 12.sp)
+                Text("Now: " + activeDecoders(st).ifEmpty { "none" }, fontSize = 12.sp)
             }
-            Switch(checked = st.aprs.on, onCheckedChange = { engine.aprs(it) })
+            Switch(checked = st.autoDemod, onCheckedChange = { engine.autoDemod(it) })
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Decoder plugins", fontSize = 14.sp)
-                Text("Small Luau scripts turn the decoded frames into readable lines and map positions (ISS APRS, generic APRS).", color = Dim, fontSize = 12.sp)
+        var manual by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+        TextButton(onClick = { manual = !manual }) { Text((if (manual) "▾ " else "▸ ") + "Manual settings") }
+        if (manual) {
+            Text("Only needed when a satellite sends something else than SatNOGS lists. Selecting a satellite sets them again while Automatic is on.",
+                color = Dim, fontSize = 12.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("APRS / packet (AFSK 1200, AX.25)", fontSize = 14.sp)
+                    Text("ISS digipeater on 145.825 MHz and APRS CubeSats, in NFM. The frames show in a panel on the receiver screen.", color = Dim, fontSize = 12.sp)
+                }
+                Switch(checked = st.aprs.on, onCheckedChange = { engine.aprs(it) })
             }
-            Switch(checked = st.pluginsOn, onCheckedChange = { engine.plugins(it) })
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("SSTV pictures (Robot 36, PD120)", fontSize = 14.sp)
-                Text("ISS SSTV events on 145.800 MHz, in NFM. The picture builds up in a panel on the receiver screen.", color = Dim, fontSize = 12.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Decoder plugins", fontSize = 14.sp)
+                    Text("Small Luau scripts turn the decoded frames into readable lines and map positions (ISS APRS, generic APRS).", color = Dim, fontSize = 12.sp)
+                }
+                Switch(checked = st.pluginsOn, onCheckedChange = { engine.plugins(it) })
             }
-            Switch(checked = st.sstv.on, onCheckedChange = { engine.sstv(it) })
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("${st.fsk.baud.toInt()} bd FSK (G3RUH)", fontSize = 14.sp)
-                Text(
-                    "Telemetry of most FSK / GMSK cubesats (AX.25 and other HDLC frames). With auto demod the bit rate comes from the satellite's SatNOGS downlink. NFM is widened to fit when switched on. " +
-                        if (st.fsk.on) "${st.fsk.count} frames" else "",
-                    color = Dim, fontSize = 12.sp,
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("SSTV pictures (Robot 36, PD120)", fontSize = 14.sp)
+                    Text("ISS SSTV events on 145.800 MHz, in NFM. The picture builds up in a panel on the receiver screen.", color = Dim, fontSize = 12.sp)
+                }
+                Switch(checked = st.sstv.on, onCheckedChange = { engine.sstv(it) })
             }
-            Switch(checked = st.fsk.on, onCheckedChange = { engine.fsk9k6(it) })
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("LoRa ${st.lora.label} (CR 4/${st.lora.cr + 4})", fontSize = 14.sp)
-                Text(
-                    "LoRa cubesats: NORBY, NORBY-2, MULE-4T, TRISAT (SF10, 250 kHz, sync word 0x12). Its own channel around the VFO, " +
-                        "independent of the audio mode. With auto demod the settings come from the satellite's SatNOGS downlink. " +
-                        "Needs an RTL-SDR or a HackRF (the ESP boards' rate is too low). " +
-                        if (st.lora.on) (if (st.lora.rateOk) "${st.lora.count} frames, ${st.lora.badCrc} bad CRC" else "Sample rate too low.") else "",
-                    color = Dim, fontSize = 12.sp,
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("${st.fsk.baud.toInt()} bd FSK (G3RUH)", fontSize = 14.sp)
+                    Text(
+                        "Telemetry of most FSK / GMSK cubesats (AX.25 and other HDLC frames). With auto demod the bit rate comes from the satellite's SatNOGS downlink. NFM is widened to fit when switched on. " +
+                            if (st.fsk.on) "${st.fsk.count} frames" else "",
+                        color = Dim, fontSize = 12.sp,
+                    )
+                }
+                Switch(checked = st.fsk.on, onCheckedChange = { engine.fsk9k6(it) })
             }
-            Switch(checked = st.lora.on, onCheckedChange = { engine.lora(it) })
-        }
-        if (st.lora.on) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (sf in 7..12) {
-                    FilterChip(selected = st.lora.sf == sf, onClick = { engine.lora(true, sf = sf) }, label = { Text("SF$sf") })
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("LoRa ${st.lora.label} (CR 4/${st.lora.cr + 4})", fontSize = 14.sp)
+                    Text(
+                        "LoRa cubesats: NORBY, NORBY-2, MULE-4T, TRISAT (SF10, 250 kHz, sync word 0x12). Its own channel around the VFO, " +
+                            "independent of the audio mode. With auto demod the settings come from the satellite's SatNOGS downlink. " +
+                            "Needs an RTL-SDR or a HackRF (the ESP boards' rate is too low). " +
+                            if (st.lora.on) (if (st.lora.rateOk) "${st.lora.count} frames, ${st.lora.badCrc} bad CRC" else "Sample rate too low.") else "",
+                        color = Dim, fontSize = 12.sp,
+                    )
+                }
+                Switch(checked = st.lora.on, onCheckedChange = { engine.lora(it) })
+            }
+            if (st.lora.on) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (sf in 7..12) {
+                        FilterChip(selected = st.lora.sf == sf, onClick = { engine.lora(true, sf = sf) }, label = { Text("SF$sf") })
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for ((bw, name) in listOf(62_500.0 to "62.5 kHz", 125_000.0 to "125 kHz", 250_000.0 to "250 kHz", 500_000.0 to "500 kHz")) {
+                        FilterChip(selected = kotlin.math.abs(st.lora.bw - bw) < 1.0, onClick = { engine.lora(true, bw = bw) }, label = { Text(name) })
+                    }
                 }
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for ((bw, name) in listOf(62_500.0 to "62.5 kHz", 125_000.0 to "125 kHz", 250_000.0 to "250 kHz", 500_000.0 to "500 kHz")) {
-                    FilterChip(selected = kotlin.math.abs(st.lora.bw - bw) < 1.0, onClick = { engine.lora(true, bw = bw) }, label = { Text(name) })
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("HUNITY / SMOG (BME, RA FEC)", fontSize = 14.sp)
+                    Text(
+                        "The Hungarian BME PocketQubes: HUNITY (437.390 MHz), MRC-100, SMOG-1, SMOG-P, ATL-1. All four bit rates (1k25, 2k5, 5k, 12k5) at once, " +
+                            "as the satellite switches between them. Auto demod picks it for these satellites; NFM is widened to 31 kHz. " +
+                            if (st.smog.on) "${st.smog.count} frames" + (if (st.smog.rate > 0) ", last at ${rateLabel(st.smog.rate)}" else "") else "",
+                        color = Dim, fontSize = 12.sp,
+                    )
+                }
+                Switch(checked = st.smog.on, onCheckedChange = { engine.smog(it) })
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("${st.bpsk.label} (${st.bpsk.framingName})", fontSize = 14.sp)
+                    Text(
+                        "Costas loop and clock recovery on the channel IQ. AX.25 G3RUH: CRIMSON-1 (2k4) and most amateur BPSK; " +
+                            "CCSDS concatenated (Viterbi + Reed-Solomon): ASRTU-1 (9k6). Auto demod picks it with the satellite's rate and framing. " +
+                            if (st.bpsk.on) "${st.bpsk.count} frames, ${st.bpsk.bad} failed" else "",
+                        color = Dim, fontSize = 12.sp,
+                    )
+                }
+                Switch(checked = st.bpsk.on, onCheckedChange = { engine.bpsk(it) })
+            }
+            if (st.bpsk.on) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for ((b, name) in listOf(1200.0 to "1k2", 2400.0 to "2k4", 4800.0 to "4k8", 9600.0 to "9k6")) {
+                        FilterChip(selected = kotlin.math.abs(st.bpsk.baud - b) < 1.0, onClick = { engine.bpsk(true, baud = b) }, label = { Text(name) })
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for ((f, name) in listOf("G3RUH" to "AX.25 G3RUH", "CCSDS-DIFF" to "CCSDS diff.", "CCSDS" to "CCSDS")) {
+                        FilterChip(selected = st.bpsk.framing == f, onClick = { engine.bpsk(true, framing = f) }, label = { Text(name) })
+                    }
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("${st.ax100.label} (ASM + Golay, Reed-Solomon)", fontSize = 14.sp)
+                    Text(
+                        "GomSpace AX100 bursts: FORESAIL-1p (Skylink, 9k6 GMSK). Each burst is found within +-5 kHz of the VFO, centred and filtered " +
+                            "on its own, so a few kHz of Doppler error do not matter. Auto demod picks it for FORESAIL-1p. " +
+                            if (st.ax100.on) "${st.ax100.bursts} bursts, ${st.ax100.count} frames" else "",
+                        color = Dim, fontSize = 12.sp,
+                    )
+                }
+                Switch(checked = st.ax100.on, onCheckedChange = { engine.ax100(it) })
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("${st.geoscan.label} (Geoscan bursts)", fontSize = 14.sp)
+                    Text(
+                        "9k6: the CC1125 framing of Geoscan-built cubesats (GEOSCAN-EDELVEIS, Geoscan-1 .. -6, TUSUR-GO, VIZARD-ION ...: sync word, PN9, CRC). " +
+                            "38k4: Hors 1's fast downlink (convolutional code, ASM, CRC). Bursts are searched around the VFO; auto demod picks it for these satellites. " +
+                            if (st.geoscan.on) "${st.geoscan.bursts} bursts, ${st.geoscan.count} frames" else "",
+                        color = Dim, fontSize = 12.sp,
+                    )
+                }
+                Switch(checked = st.geoscan.on, onCheckedChange = { engine.geoscan(it) })
+            }
+            if (st.geoscan.on) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for ((b, name) in listOf(9600.0 to "9k6 Geoscan", 38400.0 to "38k4 Hors 1")) {
+                        FilterChip(selected = kotlin.math.abs(st.geoscan.baud - b) < 1.0, onClick = { engine.geoscan(true, baud = b) }, label = { Text(name) })
+                    }
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("USP (SPUTNIX / Geoscan GMSK)", fontSize = 14.sp)
+                    Text(
+                        "Telemetry of ~30 Russian cubesats (UmKA-1, CubeSX-HSE, VIZARD, Monitor ...): Viterbi + Reed-Solomon, AX.25 inside. All four bit rates " +
+                            "(1k2, 2k4, 4k8, 9k6) at once. Auto demod picks it when SatNOGS says USP; NFM is widened to 25 kHz. " +
+                            if (st.usp.on) "${st.usp.count} frames" + (if (st.usp.rate > 0) ", last at ${rateLabel(st.usp.rate)}" else "") else "",
+                        color = Dim, fontSize = 12.sp,
+                    )
+                }
+                Switch(checked = st.usp.on, onCheckedChange = { engine.usp(it) })
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Terrestrial APRS mode", fontSize = 14.sp, color = if (st.groundAprs) SatYellow else Color.Unspecified)
+                    Text(
+                        "For testing: the local APRS network on a fixed frequency, Doppler tracking off, all stations on the map. " +
+                            "Tracking a satellite again ends it.",
+                        color = Dim, fontSize = 12.sp,
+                    )
+                }
+                Switch(checked = st.groundAprs, onCheckedChange = { engine.groundAprs(it) })
+            }
+            if (st.groundAprs) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for ((hz, name) in listOf(144.800e6 to "144.800 Europe", 144.390e6 to "144.390 N. America", 145.175e6 to "145.175 Australia", 144.640e6 to "144.640 China", 145.825e6 to "145.825 ISS / sats")) {
+                        FilterChip(selected = kotlin.math.abs(st.groundAprsHz - hz) < 1.0, onClick = { engine.groundAprs(true, hz) }, label = { Text(name) })
+                    }
                 }
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("HUNITY / SMOG (BME, RA FEC)", fontSize = 14.sp)
-                Text(
-                    "The Hungarian BME PocketQubes: HUNITY (437.390 MHz), MRC-100, SMOG-1, SMOG-P, ATL-1. All four bit rates (1k25, 2k5, 5k, 12k5) at once, " +
-                        "as the satellite switches between them. Auto demod picks it for these satellites; NFM is widened to 31 kHz. " +
-                        if (st.smog.on) "${st.smog.count} frames" + (if (st.smog.rate > 0) ", last at ${rateLabel(st.smog.rate)}" else "") else "",
-                    color = Dim, fontSize = 12.sp,
-                )
-            }
-            Switch(checked = st.smog.on, onCheckedChange = { engine.smog(it) })
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("${st.bpsk.label} (${st.bpsk.framingName})", fontSize = 14.sp)
-                Text(
-                    "Costas loop and clock recovery on the channel IQ. AX.25 G3RUH: CRIMSON-1 (2k4) and most amateur BPSK; " +
-                        "CCSDS concatenated (Viterbi + Reed-Solomon): ASRTU-1 (9k6). Auto demod picks it with the satellite's rate and framing. " +
-                        if (st.bpsk.on) "${st.bpsk.count} frames, ${st.bpsk.bad} failed" else "",
-                    color = Dim, fontSize = 12.sp,
-                )
-            }
-            Switch(checked = st.bpsk.on, onCheckedChange = { engine.bpsk(it) })
-        }
-        if (st.bpsk.on) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for ((b, name) in listOf(1200.0 to "1k2", 2400.0 to "2k4", 4800.0 to "4k8", 9600.0 to "9k6")) {
-                    FilterChip(selected = kotlin.math.abs(st.bpsk.baud - b) < 1.0, onClick = { engine.bpsk(true, baud = b) }, label = { Text(name) })
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for ((f, name) in listOf("G3RUH" to "AX.25 G3RUH", "CCSDS-DIFF" to "CCSDS diff.", "CCSDS" to "CCSDS")) {
-                    FilterChip(selected = st.bpsk.framing == f, onClick = { engine.bpsk(true, framing = f) }, label = { Text(name) })
-                }
-            }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("${st.ax100.label} (ASM + Golay, Reed-Solomon)", fontSize = 14.sp)
-                Text(
-                    "GomSpace AX100 bursts: FORESAIL-1p (Skylink, 9k6 GMSK). Each burst is found within +-5 kHz of the VFO, centred and filtered " +
-                        "on its own, so a few kHz of Doppler error do not matter. Auto demod picks it for FORESAIL-1p. " +
-                        if (st.ax100.on) "${st.ax100.bursts} bursts, ${st.ax100.count} frames" else "",
-                    color = Dim, fontSize = 12.sp,
-                )
-            }
-            Switch(checked = st.ax100.on, onCheckedChange = { engine.ax100(it) })
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("${st.geoscan.label} (Geoscan bursts)", fontSize = 14.sp)
-                Text(
-                    "9k6: the CC1125 framing of Geoscan-built cubesats (GEOSCAN-EDELVEIS, Geoscan-1 .. -6, TUSUR-GO, VIZARD-ION ...: sync word, PN9, CRC). " +
-                        "38k4: Hors 1's fast downlink (convolutional code, ASM, CRC). Bursts are searched around the VFO; auto demod picks it for these satellites. " +
-                        if (st.geoscan.on) "${st.geoscan.bursts} bursts, ${st.geoscan.count} frames" else "",
-                    color = Dim, fontSize = 12.sp,
-                )
-            }
-            Switch(checked = st.geoscan.on, onCheckedChange = { engine.geoscan(it) })
-        }
-        if (st.geoscan.on) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for ((b, name) in listOf(9600.0 to "9k6 Geoscan", 38400.0 to "38k4 Hors 1")) {
-                    FilterChip(selected = kotlin.math.abs(st.geoscan.baud - b) < 1.0, onClick = { engine.geoscan(true, baud = b) }, label = { Text(name) })
-                }
-            }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("USP (SPUTNIX / Geoscan GMSK)", fontSize = 14.sp)
-                Text(
-                    "Telemetry of ~30 Russian cubesats (UmKA-1, CubeSX-HSE, VIZARD, Monitor ...): Viterbi + Reed-Solomon, AX.25 inside. All four bit rates " +
-                        "(1k2, 2k4, 4k8, 9k6) at once. Auto demod picks it when SatNOGS says USP; NFM is widened to 25 kHz. " +
-                        if (st.usp.on) "${st.usp.count} frames" + (if (st.usp.rate > 0) ", last at ${rateLabel(st.usp.rate)}" else "") else "",
-                    color = Dim, fontSize = 12.sp,
-                )
-            }
-            Switch(checked = st.usp.on, onCheckedChange = { engine.usp(it) })
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Terrestrial APRS mode", fontSize = 14.sp, color = if (st.groundAprs) SatYellow else Color.Unspecified)
-                Text(
-                    "For testing: the local APRS network on a fixed frequency, Doppler tracking off, all stations on the map. " +
-                        "Tracking a satellite again ends it.",
-                    color = Dim, fontSize = 12.sp,
-                )
-            }
-            Switch(checked = st.groundAprs, onCheckedChange = { engine.groundAprs(it) })
-        }
-        if (st.groundAprs) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for ((hz, name) in listOf(144.800e6 to "144.800 Europe", 144.390e6 to "144.390 N. America", 145.175e6 to "145.175 Australia", 144.640e6 to "144.640 China", 145.825e6 to "145.825 ISS / sats")) {
-                    FilterChip(selected = kotlin.math.abs(st.groundAprsHz - hz) < 1.0, onClick = { engine.groundAprs(true, hz) }, label = { Text(name) })
-                }
-            }
-        }
+
+        HorizontalDivider(Modifier.padding(top = 12.dp))
+        Section("Share with SatNOGS")
+        SatnogsRows(st.satnogs, engine)
 
         HorizontalDivider(Modifier.padding(top = 12.dp))
         Section("Interference")
@@ -474,6 +492,42 @@ fun SettingsScreen(
         Button(onClick = { licences = true }) { Text("Open-source licences") }
         if (licences) LicencesDialog { licences = false }
     }
+}
+
+/** What runs now, in words */
+private fun activeDecoders(st: Status): String = listOfNotNull(
+    "APRS / packet 1k2".takeIf { st.aprs.on },
+    "SSTV".takeIf { st.sstv.on },
+    "${st.fsk.baud.toInt()} bd FSK (G3RUH)".takeIf { st.fsk.on },
+    "LoRa ${st.lora.label}".takeIf { st.lora.on },
+    "HUNITY / SMOG".takeIf { st.smog.on },
+    st.bpsk.label.takeIf { st.bpsk.on },
+    "${st.ax100.label} (AX100)".takeIf { st.ax100.on },
+    "${st.geoscan.label} (Geoscan bursts)".takeIf { st.geoscan.on },
+    "USP".takeIf { st.usp.on },
+).joinToString(", ")
+
+/** Decoded frames to SatNOGS DB: off until the user gives a name and switches it on */
+@Composable
+private fun SatnogsRows(s: io.z2labs.sathunter.SatnogsState, engine: Engine) {
+    var name by remember(s.source) { mutableStateOf(s.source) }
+    var skip by remember(s.skip) { mutableStateOf(s.skip.joinToString(", ")) }
+    val ids = { skip.split(',', ' ', ';').mapNotNull { it.trim().toLongOrNull() } }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Send decoded frames to SatNOGS DB", fontSize = 14.sp)
+            Text("Your frames help the satellite's team and everyone who follows it. Public: the frame, the time, the name below and the middle of your " +
+                "locator square (about 150 x 110 km), never your exact place. Frames wait on the phone while there is no internet.", color = Dim, fontSize = 12.sp)
+        }
+        Switch(checked = s.on, enabled = s.on || name.isNotBlank(), onCheckedChange = { engine.satnogs(it, name, ids()) })
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(name, { name = it }, label = { Text("Callsign or station name") }, singleLine = true, modifier = Modifier.weight(1f))
+        OutlinedTextField(skip, { skip = it }, label = { Text("Not these (NORAD ids)") }, singleLine = true, modifier = Modifier.weight(1f))
+        Button(onClick = { engine.satnogs(s.on && name.isNotBlank(), name, ids()) }) { Text("Set") }
+    }
+    if (s.on || s.sent > 0) Text("${s.sent} sent, ${s.waiting} waiting" + (if (s.refused > 0) ", ${s.refused} refused" else "") + (if (s.error.isNotEmpty()) ". Last error: ${s.error}" else ""),
+        color = Dim, fontSize = 12.sp)
 }
 
 /** CPU use, the sensitive 9k6 detector and the temperature: does this phone keep up? */

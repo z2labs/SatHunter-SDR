@@ -135,7 +135,7 @@ impl GeoscanDeframer {
                 f.truncate(n - 2);
                 if once(&mut self.recent, &f) {
                     self.count += 1;
-                    self.frames.push_back(RawFrame { data: f, ax25: None });
+                    self.frames.push_back(RawFrame { data: f, ax25: None, fixed: 0 });
                     while self.frames.len() > 100 {
                         self.frames.pop_front();
                     }
@@ -256,7 +256,7 @@ impl Hors38k4Deframer {
             f.truncate(HORS_DATA);
             if once(&mut self.recent, &f) {
                 self.count += 1;
-                self.frames.push_back(RawFrame { data: f, ax25: None });
+                self.frames.push_back(RawFrame { data: f, ax25: None, fixed: 0 });
                 while self.frames.len() > 100 {
                     self.frames.pop_front();
                 }
