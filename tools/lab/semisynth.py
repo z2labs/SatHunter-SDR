@@ -129,7 +129,7 @@ def main():
                 print("missing:", c["name"])
                 continue
             x, fs = load(p, c["offset"], max(100000, 8 * c["baud"]))
-            np.save(q, np.round(x[:int(120 * fs)].view(np.float32)).astype(np.int16))     # 2 min is enough
+            np.save(q, np.round(x[:int(150 * fs)].view(np.float32)).astype(np.int16))     # 2.5 min is enough
             json.dump({"fs": fs}, open(q + ".json", "w"))
         x, fs = np.load(q).astype(np.float32).view(np.complex64), json.load(open(q + ".json"))["fs"]
         n0, sig = levels(x, fs, c.get("centre", 0), c["baud"])

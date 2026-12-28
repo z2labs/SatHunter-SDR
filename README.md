@@ -23,7 +23,7 @@ the Android UI, and the lab instruments that replace the sky for repeatable test
 - **Doppler tracking**: tunes to the selected downlink and follows it, gliding between updates (±9 Hz at 116 Hz/s). Your own retuning is kept as an offset (linear transponders).
 - **Radar**: the whole pass with AOS/LOS times, the satellite, others overhead. A compass mode follows the phone; aim mode guides you to the satellite.
 - **Receiver**: GPU spectrum and waterfall, NFM / WFM / AM / USB / LSB / CW, pinch zoom, drag to tune, full-screen mode with floating controls that fade away; satellite labels on the waterfall at their Doppler-shifted frequency.
-- **Decoders**: CW, APRS / AX.25 (AFSK1200, three merged detectors) with a frame list, 9600 bd G3RUH FSK telemetry (AX.25 and other HDLC frames), LoRa (NORBY, NORBY-2, MULE-4T, TRISAT: SF10 / 250 kHz, any SF 7-12 and bandwidth; needs an RTL-SDR or a HackRF), HUNITY / MRC-100 / SMOG-1 / SMOG-P / ATL-1 (the Hungarian BME satellites: RA FEC, all four bit rates 1k25-12k5 at once, [docs](docs/HUNITY.md)), USP (SPUTNIX / Geoscan GMSK telemetry of ~30 Russian cubesats: UmKA-1, CubeSX-HSE, VIZARD, Monitor ...; Viterbi + RS, 1k2-9k6 at once, [docs](docs/USP.md)), BPSK (AX.25 G3RUH: CRIMSON-1; CCSDS concatenated with Viterbi + Reed-Solomon: ASRTU-1), GomSpace AX100 ASM + Golay bursts (FORESAIL-1p), SSTV (Robot 36, PD120), Luau decoder plugins; checked in CI on real SatNOGS recordings (LoRa: on simulated packets so far, see [docs/DECODERS_ROADMAP.md](docs/DECODERS_ROADMAP.md#lora)).
+- **Decoders**: CW, APRS / AX.25 (AFSK1200, three merged detectors) with a frame list, 9600 bd G3RUH FSK telemetry (AX.25 and other HDLC frames), LoRa (NORBY, NORBY-2, MULE-4T, TRISAT: SF10 / 250 kHz, any SF 7-12 and bandwidth; needs an RTL-SDR or a HackRF), HUNITY / MRC-100 / SMOG-1 / SMOG-P / ATL-1 (the Hungarian BME satellites: RA FEC, all four bit rates 1k25-12k5 at once, [docs](docs/HUNITY.md)), USP (SPUTNIX / Geoscan GMSK telemetry of ~30 Russian cubesats: UmKA-1, CubeSX-HSE, VIZARD, Monitor ...; Viterbi + RS, 1k2-9k6 at once, [docs](docs/USP.md)), BPSK (AX.25 G3RUH: CRIMSON-1; CCSDS concatenated with Viterbi + Reed-Solomon: ASRTU-1), GomSpace AX100 ASM + Golay bursts (FORESAIL-1p, FrontierSat), SSTV (Robot 36, PD120), Luau decoder plugins; checked in CI on real SatNOGS recordings (LoRa: on simulated packets so far, see [docs/DECODERS_ROADMAP.md](docs/DECODERS_ROADMAP.md#lora)).
 - **World map** (offline): your station, the satellite's footprint and ground track, the APRS stations heard, with distances.
 - **Terrestrial APRS mode** (Settings): the local APRS network on 144.800 MHz (or 144.390 / 145.175 ...), tracking off, every station on the map; for testing the decoder and the map on the ground.
 - **SDRs**: RTL-SDR (bias tee, ppm correction).
@@ -90,6 +90,14 @@ The C5's Wi-Fi radio as a receiver: its RF dump alternates between two half bank
 ![C5: tuning range](measurements/2026-12-22_c5-conducted-overnight/tuning_range.png)
 
 ![C5: passband and aliasing](measurements/2026-12-22_c5-conducted-overnight/passband.png)
+
+### The phone in the field: temperature, CPU, memory
+
+23 hours outdoors in December, receiving on its own: the battery stayed under 17 °C, the app used about 115 % of one of
+the eight cores and 166 MB of memory on average, and it decoded 562 frames from 34 satellites
+([report with the satellite list](measurements/2026-12-28_phone-load-field/report.md)).
+
+![Phone load in the field](measurements/2026-12-28_phone-load-field/load.png)
 
 ### A satellite pass, replayed in the lab
 
