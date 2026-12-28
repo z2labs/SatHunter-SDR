@@ -56,6 +56,7 @@ def levels(x, fs, centre, baud):
     signal, the bands beside it; signal = the strong steps."""
     n = int(0.02 * fs)
     y = x[:len(x) // n * n].reshape(-1, n)
+    y = y[(y != 0).mean(1) > 0.9]              # without gaps in the recording
     f = np.fft.fftfreq(n, 1 / fs)
     P = np.abs(np.fft.fft(y, axis=1)) ** 2 / n / fs
     band = np.abs(f - centre) < 0.7 * baud
