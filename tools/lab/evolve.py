@@ -29,25 +29,25 @@ GENES = {
               "a_cut": (0.5, 1.0, 0.73, "f"), "a_df": (0.5, 2.5, 1, "f"), "a_sync": (3, 7, 4, "i"), "a_erase": (0, 24, 0, "i"),
               "a_iter": (0, 2, 0, "i"), "a_win": (4, 60, 16, "i"), "a_keep2": (0.85, 0.995, 0.96, "f")},
     "geoscan": {**BURST, "c_h": (0.8, 1.2, 1, "f"), "c_bt": (0.4, 2, 1, "f"), "c_cut": (0.5, 1.1, 0.73, "f"), "c_df": (0.5, 2.5, 1, "f"),
-                "c_keep1": (0.75, 0.98, 0.9, "f"), "c_keep2": (0.6, 0.95, 0.8, "f"), "c_weak": (4, 16, 10, "i"), "c_iter": (0, 2, 0, "i"),
+                "c_keep1": (0.75, 0.98, 0.9, "f"), "c_keep2": (0.6, 0.95, 0.8, "f"), "c_weak": (4, 16, 10, "i"), "c_ev": (0, 30, 0, "i"), "c_iter": (0, 2, 0, "i"),
                 "c_win": (4, 60, 16, "i"), "c_keep3": (0.85, 0.995, 0.96, "f")},
     "hors": {**BURST, "h_lp1": (0.4, 1.0, 0.7, "f"), "h_pll1": (0.005, 0.15, 0.03, "f"), "h_lp2": (0.4, 1.0, 0.55, "f"), "h_pll2": (0.005, 0.15, 0.03, "f")},
     "g3ruh": {"g_lp1": (0.4, 0.9, 0.55, "f"), "g_pll1": (0.01, 0.2, 0.1, "f"), "g_lp2": (0.4, 0.9, 0.7, "f"), "g_pll2": (0.01, 0.2, 0.05, "f"),
               "g_sig": (1.1, 2, 1.45, "f"), "g_h1": (0.4, 1.0, 0.5, "f"), "g_h2": (0.4, 1.0, 0.667, "f"), "g_bt": (0.3, 1.5, 0.5, "f"), "g_cut": (0.5, 1.0, 0.73, "f"),
               "g_keep": (0.7, 0.98, 0.9, "f"), "g_df": (0.4, 2, 1, "f"), "g_iter": (0, 2, 0, "i"), "g_win": (4, 60, 16, "i"), "g_keep2": (0.85, 0.995, 0.96, "f"),
-              "g_weak": (0, 14, 0, "i"), "g_best": (1, 6, 3, "i")},
+              "g_weak": (0, 30, 0, "i"), "g_ev": (0, 1, 1, "i"), "g_deep": (0, 12, 8, "i"), "g_best": (1, 6, 3, "i")},
     "bpsk": {"p_costas": (0.005, 0.1, 0.04, "f"), "p_timing": (0.02, 1, 0.4, "f"), "p_lp": (0.5, 1.0, 0.7, "f"), "p_acq": (11, 22, 16, "f"), "p_agc": (5, 100, 20, "f"), "p_jump": (0.005, 0.06, 0.02, "f")},
 }
 GENES["asrtu"] = GENES["bpsk"]
 # the variants, switched on alone or all together (for the first generation and the final table)
 VARIANTS = {
     "ax100": {"gate of beta19": {"b_loud": 2.5, "b_level": 1.0}, "erasures": {"a_erase": 16}, "second pass": {"a_iter": 1}, "both": {"a_erase": 16, "a_iter": 1}},
-    "geoscan": {"gate of beta19": {"b_loud": 2.5, "b_level": 1.0}, "second pass": {"c_iter": 1}, "more weak bits": {"c_weak": 14}},
+    "geoscan": {"gate of beta19": {"b_loud": 2.5, "b_level": 1.0}, "second pass": {"c_iter": 1}, "more weak bits": {"c_weak": 14}, "CRC repair, paths": {"c_ev": 20}, "paths + second pass": {"c_ev": 20, "c_iter": 1}},
     "hors": {"gate of beta19": {"b_loud": 2.5, "b_level": 1.0}},
-    "g3ruh": {"CRC repair": {"g_weak": 10}, "second pass": {"g_iter": 1}, "both": {"g_weak": 10, "g_iter": 1}},
+    "g3ruh": {"CRC repair, bits": {"g_weak": 12, "g_ev": 0}, "CRC repair, paths": {"g_weak": 20}, "second pass": {"g_iter": 1}, "paths + second pass": {"g_weak": 20, "g_iter": 1}},
     "bpsk": {"slow clock": {"p_timing": 0.15}, "narrow loop": {"p_costas": 0.02}}, "asrtu": {"slow clock": {"p_timing": 0.15}},
 }
-OFF = {"a_erase": 0, "a_iter": 0, "c_iter": 0, "g_weak": 0, "g_iter": 0}
+OFF = {"a_erase": 0, "a_iter": 0, "c_iter": 0, "c_ev": 0, "g_weak": 0, "g_iter": 0}
 HOLD = ("FORESAIL", "INNOCUBE", "Geoscan-4", "Geoscan-6", "Geoscan-3", "InnoSat", "BISONSAT", "OrigamiSat", "LASARsat", "S-Net", "Foresail", "ASRTU")
 BY_NAME = [("FrontierSat", "ax100"), ("FORESAIL", "ax100"), ("INNOCUBE", "ax100"), ("InnoCube", "ax100"), ("Geoscan", "geoscan"), ("InnoSat", "geoscan"), ("G2_", "geoscan"),
            ("Hors", "hors"), ("hors", "hors"), ("CRIMSON", "bpsk"), ("ASRTU", "asrtu")]
@@ -144,13 +144,17 @@ def cut(path, dst, width):
     return y, fs / d, sat
 
 
-def bench(work, genome, jobs):
+def bench(work, genome, jobs, limit=None):
     """jobs: [(id, file, rate, n0, kind, baud, levels, seed)] -> {(id, db): (cpu, set of hashes)}"""
     p = os.path.join(work, "tmp", f"{os.getpid()}_{time.time_ns()}_{abs(hash(str(jobs))) % 10**6}.txt")
     open(p, "w").write("".join(" ".join(map(str, j)) + "\n" for j in jobs))
     env = dict(os.environ, SH_TUNE=",".join(f"{k}={v:.6g}" for k, v in genome.items()))
-    r = subprocess.run([BENCH, p], capture_output=True, text=True, env=env)
-    os.remove(p)
+    try:
+        r = subprocess.run([BENCH, p], capture_output=True, text=True, env=env, timeout=limit)
+    except subprocess.TimeoutExpired:
+        return {}
+    finally:
+        os.remove(p)
     if r.returncode:
         print("bench failed", genome, r.stderr[-300:], flush=True)
     out = {}
@@ -257,15 +261,19 @@ class Scorer:
 
 def evaluate(work, sc, genomes, cases, seed, levels=None):
     """[(mean share, false frames, CPU s, {case: hits})] of each genome"""
-    tasks = [(i, c) for i in range(len(genomes)) for c in cases]
-    tasks.sort(key=lambda t: -t[1].get("cpu0", 1) * len(t[1]["levels"]))
+    # one level a task, the longest first: no waiting for one long recording at the end
+    tasks = [(i, c, v) for i in range(len(genomes)) for c in cases for v in (levels or c["levels"])]
+    tasks.sort(key=lambda t: -t[1].get("cpu0", 1))
     with ThreadPoolExecutor(JOBS) as ex:
-        res = list(ex.map(lambda t: bench(work, genomes[t[0]], [job(t[1], levels or t[1]["levels"], seed)]), tasks))
-    for (i, c), r in zip(tasks, res):
+        res = list(ex.map(lambda t: bench(work, genomes[t[0]], [job(t[1], [t[2]], seed)], 60 + 15 * t[1].get("cpu0", 1)), tasks))
+    for (i, c, v), r in zip(tasks, res):
+        if not r:
+            r[(c["id"], float(v))] = (15 * c.get("cpu0", 1), frozenset())     # far too slow: no frames
+    for (i, c, _), r in zip(tasks, res):
         for (cid, db), (_, h) in r.items():
             sc.learn(cid, db, seed, h)
     out = [[0.0, 0, 0.0, collections.Counter(), 0.0] for _ in genomes]
-    for (i, c), r in zip(tasks, res):
+    for (i, c, _), r in zip(tasks, res):
         w = min(len(sc.known[c["id"]]), 12) ** 0.5
         for (cid, db), (cpu, h) in r.items():
             hit, bad = sc.score(cid, h)
@@ -303,6 +311,7 @@ def run(work, until):
         end += 86400
     allc = json.load(open(os.path.join(work, "cases.json")))
     st = {}
+    old = json.load(open(os.path.join(work, "seed.json"))) if os.path.exists(os.path.join(work, "seed.json")) else {}
     for kind in GENES:
         cases = [c for c in allc if group(c["kind"]) == kind and not c["hold"]]
         if not cases:
@@ -318,6 +327,8 @@ def run(work, until):
         rng = np.random.default_rng(abs(hash(kind)) % 2**32)
         base = clip(kind, defaults(kind))
         pop = [base] + [clip(kind, {**base, **v}) for v in VARIANTS[kind].values()]
+        for g, _ in old.get(kind, {}).get("leaders", [])[:8]:
+            pop.append(clip(kind, {**base, **g}))
         full = {k: v for d in VARIANTS[kind].values() for k, v in d.items() if not k.startswith("b_")}
         while len(pop) < 24:
             pop.append(child(kind, clip(kind, {**base, **(full if rng.random() < 0.6 else {})}), base, rng, 0.35))

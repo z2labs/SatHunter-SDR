@@ -117,6 +117,29 @@ fn resample(x: &[Complex32], fs: f64, baud: f64, hz: f64, cut: f64) -> Vec<Compl
 
 /// Bits and their reliabilities for one symbol phase
 fn viterbi(x: &[Complex32], t: &Templates, keep: f32, rot: f32) -> (Vec<u8>, Vec<f32>) {
+    let (b, r, _) = viterbi_events(x, t, keep, rot);
+    (b, r)
+}
+
+/// A path that nearly won: how much it lost by, and the bits it would have changed: bit i of the
+/// mask is for the decided bit `end` - 1 - i. In GMSK that is mostly two neighbours together, so
+/// these are what an error looks like, not single bits.
+#[derive(Clone, Copy, Debug)]
+struct Event {
+    margin: f32,
+    end: usize,
+    mask: u16,
+}
+
+impl Event {
+    fn bits(self) -> impl Iterator<Item = usize> {
+        (0..16).filter(move |i| self.mask >> i & 1 == 1).map(move |i| self.end - 1 - i)
+    }
+}
+
+/// `viterbi` with the runner-up at every step (for list decoding: Hagenauer & Hoeher 1989, the
+/// soft-output Viterbi; Kanaan et al. 2025, a list of paths with the CRC for AIS from satellites)
+fn viterbi_events(x: &[Complex32], t: &Templates, keep: f32, rot: f32) -> (Vec<u8>, Vec<f32>, Vec<Event>) {
     let nb = x.len() / N;
     let mut m = [0f32; 4];
     let mut r = [Complex32::new(0.0, 0.0); 4];
@@ -170,7 +193,9 @@ fn viterbi(x: &[Complex32], t: &Templates, keep: f32, rot: f32) -> (Vec<u8>, Vec
     }
     let bits: Vec<u8> = (0..nb).map(|k| (path[k] & 1) as u8).collect();
     let mut rel = vec![f32::MAX; nb];
+    let mut events = Vec::with_capacity(nb);
     for k in 0..nb {
+        let mut mask = 0u16;
         let d = marg[k][path[k + 1]];
         // the other predecessor differs in the older bit
         let mut o = path[k] ^ 2;
@@ -180,13 +205,17 @@ fn viterbi(x: &[Complex32], t: &Templates, keep: f32, rot: f32) -> (Vec<u8>, Vec
             o = hist[j][o] as usize;
             if (o & 1) as u8 != bits[j] {
                 rel[j] = rel[j].min(d);
+                mask |= 1 << (k - 1 - j);
             }
             if o == path[j] {
+                if mask != 0 {
+                    events.push(Event { margin: d, end: k, mask });
+                }
                 break;
             }
         }
     }
-    (bits, rel)
+    (bits, rel, events)
 }
 
 /// The samples turned back by the phase the detected bits leave over (decision-directed phase
@@ -273,17 +302,17 @@ pub fn decode(x: &[Complex32], fs: f64, baud: f64, hint: f64, max_hz: f64, pk: &
             let mut seen = false;
             for keep in [tune!("c_keep1", 0.9) as f32, tune!("c_keep2", 0.8) as f32] {
                 for ph in 0..N.min(y.len()) {
-                    let (mut bits, mut rel) = viterbi(&y[ph..], &t, keep, (2.0 * PI * df) as f32);
+                    let (mut bits, mut rel, mut ev) = viterbi_events(&y[ph..], &t, keep, (2.0 * PI * df) as f32);
                     let n = cand.len();
-                    let sync = deframe(&bits, &rel, pk, &syn, &mut cand);
+                    let sync = deframe(&bits, &rel, &ev, pk, &syn, &mut cand);
                     seen |= sync;
                     if sync && cand.len() == n && tune!("c_iter", 0.0) >= 1.0 {
                         let rot = -2.0 * PI * df / N as f64;
                         let mut z: Vec<Complex32> = y[ph..].iter().enumerate().map(|(i, v)| v * Complex32::from_polar(1.0, (rot * i as f64) as f32)).collect();
                         for _ in 0..tune!("c_iter", 0.0) as usize {
                             z = rephase(&z, &bits, &t, tune!("c_win", 16.0) as usize);
-                            (bits, rel) = viterbi(&z, &t, tune!("c_keep3", 0.96) as f32, 0.0);
-                            deframe(&bits, &rel, pk, &syn, &mut cand);
+                            (bits, rel, ev) = viterbi_events(&z, &t, tune!("c_keep3", 0.96) as f32, 0.0);
+                            deframe(&bits, &rel, &ev, pk, &syn, &mut cand);
                         }
                     }
                 }
@@ -438,34 +467,34 @@ pub fn decode_g3ruh(x: &[Complex32], fs: f64, baud: f64, hint: f64, h: f64) -> V
     };
     let (iter, weak) = (tune!("g_iter", 0.0) as usize, tune!("g_weak", 0.0) as usize);
     // the readings with the clearest bits, for a second look
-    let mut best: Vec<(f32, f64, usize, Vec<u8>, Vec<f32>)> = Vec::new();
+    let mut best: Vec<(f32, f64, usize, Vec<u8>, Vec<Event>)> = Vec::new();
     for df in DF.map(|d| d * tune!("g_df", 1.0)) {
         for ph in (0..N.min(y.len())).step_by(2) {
-            let (bits, rel) = viterbi(&y[ph..], &t, tune!("g_keep", 0.9) as f32, (2.0 * PI * df) as f32);
+            let (bits, rel, ev) = viterbi_events(&y[ph..], &t, tune!("g_keep", 0.9) as f32, (2.0 * PI * df) as f32);
             frames(&bits).into_iter().for_each(|f| add(&mut out, f));
             if iter > 0 || weak > 0 {
                 let mut r = rel.clone();
                 let m = r.len() / 2;
                 let q = *r.select_nth_unstable_by(m, f32::total_cmp).1;
-                best.push((q, df, ph, bits, rel));
+                best.push((q, df, ph, bits, by_bit(ev, &rel)));
                 best.sort_by(|a, b| b.0.total_cmp(&a.0));
                 best.truncate(tune!("g_best", 3.0) as usize);
             }
         }
     }
-    for (_, df, ph, bits, rel) in best {
+    for (_, df, ph, bits, ev) in best {
         if weak > 0 {
-            g3ruh_repair(&bits, &rel, weak).into_iter().for_each(|f| add(&mut out, f));
+            g3ruh_repair(&bits, &ev, weak).into_iter().for_each(|f| add(&mut out, f));
         }
         let mut b = bits;
         let rot = -2.0 * PI * df / N as f64;
         let mut z: Vec<Complex32> = y[ph..].iter().enumerate().map(|(i, v)| v * Complex32::from_polar(1.0, (rot * i as f64) as f32)).collect();
         for _ in 0..iter {
             z = rephase(&z, &b, &t, tune!("g_win", 16.0) as usize);
-            let (n, r) = viterbi(&z, &t, tune!("g_keep2", 0.96) as f32, 0.0);
+            let (n, rel, ev) = viterbi_events(&z, &t, tune!("g_keep2", 0.96) as f32, 0.0);
             frames(&n).into_iter().for_each(|f| add(&mut out, f));
             if weak > 0 {
-                g3ruh_repair(&n, &r, weak).into_iter().for_each(|f| add(&mut out, f));
+                g3ruh_repair(&n, &by_bit(ev, &rel), weak).into_iter().for_each(|f| add(&mut out, f));
             }
             b = n;
         }
@@ -473,11 +502,19 @@ pub fn decode_g3ruh(x: &[Complex32], fs: f64, baud: f64, hint: f64, h: f64) -> V
     out
 }
 
-/// AX.25 frames one or two wrong line bits away: the least reliable bits between two flags are
-/// turned over until the CRC is right (as done for AIS from satellites: Prevost et al. 2012; list
-/// decoding, Kanaan et al. 2025). A repaired frame must have an AX.25 header, since with this many
-/// tries a wrong one passes the CRC now and then.
-fn g3ruh_repair(line: &[u8], rel: &[f32], weak: usize) -> Vec<crate::fsk9600::RawFrame> {
+/// The runner-up paths, or (g_ev = 0) single bits with their reliabilities
+fn by_bit(ev: Vec<Event>, rel: &[f32]) -> Vec<Event> {
+    if tune!("g_ev", 1.0) >= 1.0 {
+        return ev;
+    }
+    rel.iter().enumerate().map(|(k, &m)| Event { margin: m, end: k + 1, mask: 1 }).collect()
+}
+
+/// AX.25 frames one, two or three errors away: the runner-up paths between two flags are put in
+/// until the CRC is right (the CRC as a correction, as done for AIS from satellites: Prevost et al.
+/// 2011, 2012). A repaired frame must have an AX.25 header, since with this many tries a wrong one
+/// passes the CRC now and then.
+fn g3ruh_repair(line: &[u8], ev: &[Event], weak: usize) -> Vec<crate::fsk9600::RawFrame> {
     let n = line.len();
     let mut out = Vec::new();
     if n < 200 {
@@ -525,36 +562,53 @@ fn g3ruh_repair(line: &[u8], rel: &[f32], weak: usize) -> Vec<crate::fsk9600::Ra
         }
         // a wrong line bit reaches the frame's bits 0, 1, 12, 13, 17 and 18 later
         let lo = a.saturating_sub(18);
-        let mut c: Vec<usize> = (lo..b).collect();
-        let m = weak.min(c.len() - 1);
-        c.select_nth_unstable_by(m, |&i, &j| rel[i].total_cmp(&rel[j]));
-        c.truncate(m);
-        let flip = |v: &mut [u8], k: usize| {
-            for d in [0, 1, 12, 13, 17, 18] {
-                if (a..b).contains(&(k + d)) {
-                    v[k + d - a] ^= 1;
+        let i0 = ev.partition_point(|e| e.end <= lo);
+        let i1 = ev.partition_point(|e| e.end <= b);
+        let mut c: Vec<Event> = ev[i0..i1].to_vec();
+        c.sort_unstable_by(|p, q| p.margin.total_cmp(&q.margin));
+        c.truncate(weak);
+        let flip = |v: &mut [u8], e: &Event| {
+            for k in e.bits() {
+                for d in [0, 1, 12, 13, 17, 18] {
+                    if (a..b).contains(&(k + d)) {
+                        v[k + d - a] ^= 1;
+                    }
                 }
             }
         };
         let mut v = nz[a..b].to_vec();
-        'o: for i in 0..m {
-            flip(&mut v, c[i]);
-            for j in 0..=i {
-                if j < i {
-                    flip(&mut v, c[j]);
+        let try_it = |v: &[u8], n: u8| {
+            let f = read(v).filter(|f| good(f))?;
+            let data = f[..f.len() - 2].to_vec();
+            let x = crate::afsk::Ax25Frame::parse(&data)?;
+            Some(crate::fsk9600::RawFrame { data, ax25: Some(x), fixed: n })
+        };
+        let deep = tune!("g_deep", 8.0) as usize; // three at once only among the weakest
+        'o: for i in 0..c.len() {
+            flip(&mut v, &c[i]);
+            if let Some(f) = try_it(&v, 1) {
+                out.push(f);
+                break;
+            }
+            for j in 0..i {
+                flip(&mut v, &c[j]);
+                if let Some(f) = try_it(&v, 2) {
+                    out.push(f);
+                    break 'o;
                 }
-                if let Some(f) = read(&v).filter(|f| good(f)) {
-                    let data = f[..f.len() - 2].to_vec();
-                    if let Some(x) = crate::afsk::Ax25Frame::parse(&data) {
-                        out.push(crate::fsk9600::RawFrame { data, ax25: Some(x), fixed: if j < i { 2 } else { 1 } });
-                        break 'o;
+                if i < deep {
+                    for e in &c[..j] {
+                        flip(&mut v, e);
+                        if let Some(f) = try_it(&v, 3) {
+                            out.push(f);
+                            break 'o;
+                        }
+                        flip(&mut v, e);
                     }
                 }
-                if j < i {
-                    flip(&mut v, c[j]);
-                }
+                flip(&mut v, &c[j]);
             }
-            flip(&mut v, c[i]);
+            flip(&mut v, &c[i]);
         }
     }
     out
@@ -563,7 +617,7 @@ fn g3ruh_repair(line: &[u8], rel: &[f32], weak: usize) -> Vec<crate::fsk9600::Ra
 const DF: [f64; 9] = [0.0, -0.005, 0.005, -0.01, 0.01, -0.015, 0.015, -0.02, 0.02];
 
 /// Look for sync words and frames in detected bits; true if a sync word was there
-fn deframe(bits: &[u8], rel: &[f32], pk: &Packet, syn: &[Vec<u16>], cand: &mut Vec<(usize, Vec<u8>, usize, usize)>) -> bool {
+fn deframe(bits: &[u8], rel: &[f32], ev: &[Event], pk: &Packet, syn: &[Vec<u16>], cand: &mut Vec<(usize, Vec<u8>, usize, usize)>) -> bool {
     let mut reg = 0u32;
     let mut seen = false;
     for k in 0..bits.len() {
@@ -598,6 +652,35 @@ fn deframe(bits: &[u8], rel: &[f32], pk: &Packet, syn: &[Vec<u16>], cand: &mut V
                         if syn[i] ^ syn[j] == s {
                             flip = Some(vec![i, j]);
                             break 'o;
+                        }
+                    }
+                }
+            }
+            let nev = tune!("c_ev", 0.0) as usize;
+            if flip.is_none() && nev > 0 {
+                // then the runner-up paths, one or two of them
+                let i0 = ev.partition_point(|e| e.end < a + 16);
+                let i1 = ev.partition_point(|e| e.end <= a + size * 8);
+                let mut c: Vec<Event> = ev[i0..i1].to_vec();
+                c.sort_unstable_by(|p, q| p.margin.total_cmp(&q.margin));
+                c.truncate(nev);
+                let sy: Vec<u16> = c.iter().map(|e| e.bits().fold(0, |x, k| x ^ syn[k - a])).collect();
+                'e: for i in 0..c.len() {
+                    if sy[i] == s {
+                        flip = Some(c[i].bits().map(|k| k - a).collect());
+                        break;
+                    }
+                    for j in 0..i {
+                        if sy[i] ^ sy[j] == s {
+                            let mut f: Vec<usize> = c[i].bits().map(|k| k - a).collect();
+                            for k in c[j].bits().map(|k| k - a) {
+                                match f.iter().position(|&x| x == k) {
+                                    Some(p) => drop(f.remove(p)),
+                                    None => f.push(k),
+                                }
+                            }
+                            flip = Some(f);
+                            break 'e;
                         }
                     }
                 }
@@ -655,15 +738,17 @@ mod tests {
     fn g3ruh_frame_with_two_wrong_bits() {
         let f = crate::afsk::Ax25Frame::ui("HG0SAT", "CQ", &[], b"telemetry 123, two bits of this were lost");
         let mut b = crate::fsk9600::g3ruh_bits(&f, 20, 4);
-        let mut rel = vec![1.0f32; b.len()];
-        for k in [260, 391] {
-            b[k] ^= 1;
-            rel[k] = 0.1;
+        let mut ev: Vec<Event> = (2..b.len()).map(|k| Event { margin: 1.0, end: k, mask: 3 }).collect();
+        for k in [262, 395] {
+            b[k] ^= 1; // two neighbours each: what a GMSK error looks like
+            b[k + 1] ^= 1;
+            ev[k].margin = 0.1;
         }
-        rel[300] = 0.05; // and one that is weak but right
-        let got = g3ruh_repair(&b, &rel, 6);
+        ev[300].margin = 0.05; // and one that is weak but right
+        let got = g3ruh_repair(&b, &ev, 6);
         assert_eq!(got.len(), 1);
         assert_eq!((got[0].data.clone(), got[0].fixed), (f, 2));
-        assert!(g3ruh_repair(&b, &vec![1.0; b.len()], 4).is_empty());
+        ev.iter_mut().for_each(|e| e.margin = 1.0);
+        assert!(g3ruh_repair(&b, &ev, 4).is_empty());
     }
 }
