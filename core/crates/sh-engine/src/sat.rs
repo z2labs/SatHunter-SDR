@@ -205,10 +205,26 @@ pub fn data_dir(root: &Path) -> PathBuf {
     root.join("sat")
 }
 
-/// Age of the cached transmitter list in hours (None = no cache).
+/// Age of the cached data in hours (None = no cache): the transmitter list or the fresher of the
+/// two orbit files, whichever is older.
 pub fn cache_age_hours(root: &Path) -> Option<f64> {
-    let m = std::fs::metadata(data_dir(root).join("transmitters.json")).ok()?.modified().ok()?;
-    Some(SystemTime::now().duration_since(m).unwrap_or(Duration::ZERO).as_secs_f64() / 3600.0)
+    let age = |f: &str| {
+        let m = std::fs::metadata(data_dir(root).join(f)).ok()?.modified().ok()?;
+        Some(SystemTime::now().duration_since(m).unwrap_or(Duration::ZERO).as_secs_f64() / 3600.0)
+    };
+    let tx = age("transmitters.json")?;
+    let tle = [age("tle_satnogs.json"), age("tle_celestrak.txt")].into_iter().flatten().reduce(f64::min);
+    Some(tx.max(tle.unwrap_or(0.0)))
+}
+
+/// Is it time to download by itself? `days`: how old the data may get (0 = never by itself; at most
+/// one day: orbits age, and older settings still say three). `since_try`: hours since the last attempt.
+pub fn update_due(age_hours: Option<f64>, days: f64, since_try: Option<f64>) -> bool {
+    let old = match age_hours {
+        None => true,
+        Some(a) => days > 0.0 && a > days.min(1.0) * 24.0,
+    };
+    old && since_try.is_none_or(|h| h >= 0.5)
 }
 
 pub fn read_cache(root: &Path) -> RawData {
@@ -345,6 +361,35 @@ pub fn make_track(s: &Satellite, st: &Station, p: &Pass) -> TrackData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_updates_itself_daily_while_running() {
+        assert!(update_due(None, 0.0, None)); // no data yet: always
+        assert!(!update_due(Some(23.0), 3.0, None));
+        assert!(update_due(Some(25.0), 3.0, None)); // the old setting of 3 days: once a day too
+        assert!(update_due(Some(49.0), 1.0, Some(48.0)));
+        assert!(!update_due(Some(49.0), 1.0, Some(0.1))); // failed a moment ago: wait half an hour
+        assert!(!update_due(Some(500.0), 0.0, None)); // switched off
+    }
+
+    #[test]
+    fn data_is_as_old_as_its_oldest_part() {
+        let root = std::env::temp_dir().join(format!("sh-age-{}", std::process::id()));
+        std::fs::create_dir_all(data_dir(&root)).unwrap();
+        assert_eq!(cache_age_hours(&root), None);
+        let put = |f: &str, h: u64| {
+            let p = data_dir(&root).join(f);
+            std::fs::write(&p, "x").unwrap();
+            std::fs::File::options().write(true).open(&p).unwrap().set_modified(SystemTime::now() - Duration::from_secs(h * 3600)).unwrap();
+        };
+        put("transmitters.json", 1);
+        put("tle_satnogs.json", 60);
+        put("tle_celestrak.txt", 50);
+        assert!((cache_age_hours(&root).unwrap() - 50.0).abs() < 0.1); // fresh list, old orbits
+        put("tle_celestrak.txt", 0);
+        assert!((cache_age_hours(&root).unwrap() - 1.0).abs() < 0.1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn favourites_then_visible_then_soonest() {

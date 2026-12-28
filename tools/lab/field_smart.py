@@ -24,6 +24,7 @@ T_END = time.mktime(time.strptime(end, "%Y-%m-%dT%H:%M"))
 CLIP, MAX_GB = 20, 60.0
 CENTRES = (435.85e6, 437.45e6)
 seen_app = [None]  # version the phone reported last
+asked = [0.0]  # when a satellite data update was last asked for
 PIN_SATS = {57188, 61753, 61754}  # Hors 1, 3, 4: their telemetry is being worked out
 # decoder to switch on after selecting (Hors 1 is listed at 9k6 first, but was heard at 38k4)
 # (Hors 3 and 4: assumed to be the same)
@@ -279,6 +280,14 @@ def follow(m, until, pinned, name):
         if st.get("app") != seen_app[0]:
             seen_app[0] = st.get("app")
             log("app: %s" % seen_app[0])
+        s = st.get("sat_data") or {}
+        if (s.get("age_hours") or 0) > 30 and time.time() - asked[0] > 3600:
+            asked[0] = time.time()
+            log("  SATELLITE DATA %.0f h OLD, asking for an update (%s)" % (s["age_hours"], s.get("status") or "no error"))
+            try:
+                cmd(cmd="sat_update")
+            except Exception as e:  # noqa: BLE001
+                log("  sat_update: %r" % e)
         b = st.get("battery") or {}
         l = st.get("load") or {}
         load = " | cpu %s%% dsp %s%% seq %s%% %s ms, %s skipped, mem %s MB, %s free" % tuple(l.get(k) for k in ("cpu_pct", "dsp_pct", "seq_pct", "seq_ms", "seq_skipped", "mem_mb", "mem_free_mb")) if "cpu_pct" in l else ""

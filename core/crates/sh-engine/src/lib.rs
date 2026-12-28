@@ -2240,13 +2240,16 @@ fn load_cache(i: &Inner) -> usize {
 
 fn sat_worker(i: Arc<Inner>, rx: Receiver<Work>) {
     load_cache(&i);
-    let age = sat::cache_age_hours(&i.dir);
-    let days = lock(&i.cfg).update_days;
-    let mut pending_download = age.is_none() || (days > 0.0 && age.unwrap_or(0.0) > days * 24.0);
+    let mut tried: Option<Instant> = None;
+    let mut pending_download = false;
     let mut pending_calc = true;
     while !i.quit.load(Ordering::SeqCst) {
+        // checked every minute, not only at the start: the app may run for days
+        let days = lock(&i.cfg).update_days;
+        pending_download |= sat::update_due(sat::cache_age_hours(&i.dir), days, tried.map(|t| t.elapsed().as_secs_f64() / 3600.0));
         if pending_download {
             pending_download = false;
+            tried = Some(Instant::now());
             lock(&i.sat).busy = true;
             let ii = i.clone();
             let err = sat::download(&i.dir, |f| lock(&ii.sat).status = format!("Downloading {f} ..."));
@@ -2530,6 +2533,11 @@ fn status(i: &Inner) -> Value {
     let o = lock(&i.out);
     let dropped = lock(&i.dropped).as_ref().map(|d| d.load(Ordering::Relaxed)).unwrap_or(0);
     let (shift, _) = *lock(&i.time_shift);
+    let sat_data = {
+        let age = sat::cache_age_hours(&i.dir);
+        let s = lock(&i.sat);
+        json!({ "age_hours": age, "busy": s.busy, "status": s.status })
+    };
     json!({
         "running": i.running.load(Ordering::SeqCst),
         "source": c.source,
@@ -2558,6 +2566,7 @@ fn status(i: &Inner) -> Value {
         "device": lock(&i.device).1.clone(),
         "issues": lock(&i.sys).open_issues(),
         "satnogs": satnogs_status(i, &c),
+        "sat_data": sat_data,
         "auto_demod": c.auto_demod,
         "source_status": lock(&i.source).as_ref().map(|s| s.status()).unwrap_or_default(),
         "source_name": lock(&i.source).as_ref().map(|s| s.info().name).unwrap_or_default(),
