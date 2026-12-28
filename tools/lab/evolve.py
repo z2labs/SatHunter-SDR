@@ -45,12 +45,46 @@ VARIANTS = {
     "geoscan": {"gate of beta19": {"b_loud": 2.5, "b_level": 1.0}, "second pass": {"c_iter": 1}, "more weak bits": {"c_weak": 14}},
     "hors": {"gate of beta19": {"b_loud": 2.5, "b_level": 1.0}},
     "g3ruh": {"CRC repair": {"g_weak": 10}, "second pass": {"g_iter": 1}, "both": {"g_weak": 10, "g_iter": 1}},
-    "bpsk": {}, "asrtu": {},
+    "bpsk": {"slow clock": {"p_timing": 0.15}, "narrow loop": {"p_costas": 0.02}}, "asrtu": {"slow clock": {"p_timing": 0.15}},
 }
 OFF = {"a_erase": 0, "a_iter": 0, "c_iter": 0, "g_weak": 0, "g_iter": 0}
-HOLD = ("FORESAIL", "INNOCUBE", "Geoscan-4", "Geoscan-6", "Geoscan-3", "InnoSat", "BISONSAT", "OrigamiSat", "LASARsat", "S-Net", "baseband")
+HOLD = ("FORESAIL", "INNOCUBE", "Geoscan-4", "Geoscan-6", "Geoscan-3", "InnoSat", "BISONSAT", "OrigamiSat", "LASARsat", "S-Net", "Foresail", "ASRTU")
 BY_NAME = [("FrontierSat", "ax100"), ("FORESAIL", "ax100"), ("INNOCUBE", "ax100"), ("InnoCube", "ax100"), ("Geoscan", "geoscan"), ("InnoSat", "geoscan"), ("G2_", "geoscan"),
            ("Hors", "hors"), ("hors", "hors"), ("CRIMSON", "bpsk"), ("ASRTU", "asrtu")]
+
+
+def group(kind):
+    return "bpsk" if kind == "asrtu" else kind         # the same demodulator
+
+
+def noise(y, rate, baud):
+    """Noise power per Hz; a recording that is only as wide as the channel has none beside it"""
+    n = int(0.02 * rate)
+    f = np.abs(np.fft.fftfreq(n, 1 / rate)) < 0.7 * min(baud, 0.4 * rate)
+    z = y[:len(y) // n * n].reshape(-1, n)
+    z = z[(z != 0).mean(1) > 0.9]
+    inb = np.percentile((np.abs(np.fft.fft(z, axis=1)) ** 2 / n / rate)[:, f].mean(1), 10)
+    n0 = levels(y, rate, 0, baud)[0]
+    return float(n0 if n0 > 0.2 * inb else inb)
+
+
+def pick_levels(work, keep):
+    """Noise levels where the present decoder gets some of the known frames but not all"""
+    lv = [0, 0.5, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 14, 17, 20, 24]
+    with ThreadPoolExecutor(JOBS) as ex:
+        res = list(ex.map(lambda t: bench(work, defaults(t[0]["kind"]), [job(t[0], [t[1]], t[2])]), [(c, v, sd) for c in keep for v in lv for sd in (2, 3)]))
+    it = iter(res)
+    for c in keep:
+        k = set(c["known"])
+        share = [np.mean([len(next(iter(next(it).values()), (0, set()))[1] & k) for _ in (2, 3)]) / len(k) for _ in lv]
+        c["share0"] = [round(float(s), 3) for s in share]
+        # half and nearly nothing: where a better decoder shows
+        good = [v for v, s in zip(lv, share) if 0.05 <= s <= 0.9]
+        edge = next((v for v, s in zip(lv, share) if s < 0.05), 24)
+        c["levels"] = sorted(set(([good[len(good) // 3], good[-1]] if good else []) + [edge]))
+        c["hold"] = any(h in c["sat"] or h in c["id"] for h in HOLD)
+    # a "frame" of noise passes a CRC-16 now and then: gone with the first bit of added noise
+    return [c for c in keep if not (c["kind"] in ("g3ruh", "bpsk") and len(c["known"]) <= 2 and max(c["share0"][1:4]) == 0)]
 
 
 def log(work, s):
@@ -160,7 +194,7 @@ def prepare(rec, work):
         for k in kinds:
             bauds = {"hors": [38400], "bpsk": [2400, 1200, 9600], "asrtu": [9600]}.get(k, [9600])
             for baud in bauds:
-                n0, _ = levels(y, rate, 0, baud)
+                n0 = noise(y, rate, baud)
                 out.append({"id": f"{base}|{k}|{baud}", "sat": name.replace(" ", "_"), "cut": dst, "rate": rate, "n0": float(n0), "kind": k, "baud": baud, "secs": len(y) / rate})
         return out
 
@@ -193,19 +227,7 @@ def prepare(rec, work):
             c["known"] = sorted(t)
             keep.append(c)
     log(work, f"{len(keep)} of {len(cases)} cases have frames")
-    # noise levels where the present decoder gets some but not all
-    lv = [0, 0.5, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 14, 17, 20, 24]
-    with ThreadPoolExecutor(JOBS) as ex:
-        res = list(ex.map(lambda c: bench(work, defaults(c["kind"]), [job(c, lv, 2), job(dict(c, id=c["id"] + "#"), lv, 3)]), keep))
-    for c, r in zip(keep, res):
-        k = set(c["known"])
-        share = [np.mean([len(r.get((i, v), (0, set()))[1] & k) for i in (c["id"], c["id"] + "#")]) / len(k) for v in lv]
-        c["share0"] = [round(float(s), 3) for s in share]
-        # half and nearly nothing: where a better decoder shows
-        good = [v for v, s in zip(lv, share) if 0.05 <= s <= 0.9]
-        edge = next((v for v, s in zip(lv, share) if s < 0.05), 24)
-        c["levels"] = sorted(set(([good[len(good) // 3], good[-1]] if good else []) + [edge]))
-        c["hold"] = any(h in c["sat"] or h in c["id"] for h in HOLD)
+    keep = pick_levels(work, keep)
     json.dump(keep, open(os.path.join(work, "cases.json"), "w"), indent=1)
     for k in GENES:
         for hold in (0, 1):
@@ -282,16 +304,16 @@ def run(work, until):
     allc = json.load(open(os.path.join(work, "cases.json")))
     st = {}
     for kind in GENES:
-        cases = [c for c in allc if c["kind"] == kind and not c["hold"]]
+        cases = [c for c in allc if group(c["kind"]) == kind and not c["hold"]]
         if not cases:
             cases = []
         if sum(len(c["known"]) for c in cases) < 4:
             continue
         # one generation in a few minutes: the cases with most frames per second of CPU
         cases.sort(key=lambda c: -min(len(c["known"]), 12) / (c.get("cpu0", 1) + 0.5))
-        lim, use = 40.0 * JOBS / 4, []
+        lim, use = 120.0, []          # CPU s per individual
         for c in cases:
-            if sum(q["cpu0"] * len(q["levels"]) for q in use) < lim * 4 / 24:
+            if sum(q["cpu0"] * len(q["levels"]) for q in use) < lim:
                 use.append(c)
         rng = np.random.default_rng(abs(hash(kind)) % 2**32)
         base = clip(kind, defaults(kind))
@@ -342,7 +364,7 @@ def final(work, seeds=6):
         if off:
             rows.append(("evolved 1, variants off", clip(kind, {**lead[0], **off})))
         for hold in (False, True):
-            cases = [c for c in allc if c["kind"] == kind and c["hold"] == hold]
+            cases = [c for c in allc if group(c["kind"]) == kind and c["hold"] == hold and c.get("cpu0", 0) < 60]
             if not cases:
                 continue
             sc = Scorer(cases)
