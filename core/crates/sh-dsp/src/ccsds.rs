@@ -19,6 +19,9 @@ use std::collections::VecDeque;
 
 /// CCSDS attached sync marker
 pub const ASM: u32 = 0x1ACF_FC1D;
+/// Factory sync word of the GomSpace AX100 radios ("AX.100 Mode 5": FrontierSat ...); FORESAIL-1p
+/// sends the CCSDS one instead
+pub const AX100_SYNC: u32 = 0x930B_51DE;
 
 // ---------------------------------------------------------------------------------------------
 // Scrambler
@@ -502,6 +505,8 @@ impl Viterbi {
 /// `len` bits after it.
 pub struct SyncCollector {
     sync: u32,
+    /// A second sync word taken as well
+    alt: Option<u32>,
     max_err: u32,
     len: usize,
     reg: u32,
@@ -514,7 +519,13 @@ pub struct SyncCollector {
 
 impl SyncCollector {
     pub fn new(sync: u32, max_err: u32, len: usize) -> Self {
-        SyncCollector { sync, max_err, len, reg: 0, nreg: 0, collecting: None, found: VecDeque::new(), last_err: 0 }
+        SyncCollector { sync, alt: None, max_err, len, reg: 0, nreg: 0, collecting: None, found: VecDeque::new(), last_err: 0 }
+    }
+
+    /// Take `alt` as a sync word too
+    pub fn or(mut self, alt: u32) -> Self {
+        self.alt = Some(alt);
+        self
     }
 
     pub fn set_len(&mut self, len: usize) {
@@ -534,7 +545,13 @@ impl SyncCollector {
         if self.nreg < 32 || self.collecting.is_some() {
             return;
         }
-        let e = (self.reg ^ self.sync).count_ones();
+        let mut e = (self.reg ^ self.sync).count_ones();
+        if let Some(alt) = self.alt {
+            let a = (self.reg ^ alt).count_ones();
+            if a.min(32 - a) < e.min(32 - e) {
+                e = a;
+            }
+        }
         if e <= self.max_err {
             self.last_err = e;
             self.collecting = Some((false, Vec::with_capacity(self.len)));
@@ -582,7 +599,7 @@ impl Default for AsmGolayDeframer {
 impl AsmGolayDeframer {
     pub fn new() -> Self {
         AsmGolayDeframer {
-            sync: SyncCollector::new(ASM, 4, 24),
+            sync: SyncCollector::new(ASM, 4, 24).or(AX100_SYNC),
             body: None,
             seq: scrambler_sequence(255),
             frames: VecDeque::new(),
@@ -603,7 +620,7 @@ impl AsmGolayDeframer {
         if done {
             let (_, se, want, bits) = self.body.take().unwrap();
             self.frame(&bits, want, se);
-            self.sync = SyncCollector::new(ASM, 4, 24);
+            self.sync = SyncCollector::new(ASM, 4, 24).or(AX100_SYNC);
             return;
         }
         self.sync.push(bit);
@@ -638,6 +655,11 @@ impl AsmGolayDeframer {
 
     /// Line bits of one frame (for tests / simulators): ASM, Golay header, scrambled RS block
     pub fn encode(payload: &[u8]) -> Vec<u8> {
+        Self::encode_sync(payload, ASM)
+    }
+
+    /// `encode` with the given sync word
+    pub fn encode_sync(payload: &[u8], sync: u32) -> Vec<u8> {
         assert!(payload.len() + NROOTS <= 255);
         let mut cw = payload.to_vec();
         cw.extend_from_slice(&rs_encode(payload));
@@ -649,7 +671,7 @@ impl AsmGolayDeframer {
         let hdr = golay24_encode(0x600 | len as u32);
         let mut bits = Vec::new();
         for i in (0..32).rev() {
-            bits.push(((ASM >> i) & 1) as u8);
+            bits.push(((sync >> i) & 1) as u8);
         }
         for i in (0..24).rev() {
             bits.push(((hdr >> i) & 1) as u8);
@@ -970,5 +992,20 @@ mod libfec_vectors {
         let hex = |p: [u8; NROOTS]| p.iter().map(|b| format!("{b:02x}")).collect::<String>();
         assert_eq!(hex(rs_encode(&d)), "3f56af8183b8ad235310d48f4ce7c60e458d1948b674923ab100c186f0bc1519");
         assert_eq!(hex(rs_encode_dual(&d)), "0c29d565dd7fb9654ba23207f8d9962e04699784e7e28d63c017bad54b582bc4");
+    }
+
+    #[test]
+    fn ax100_takes_both_sync_words() {
+        let payload: Vec<u8> = (0..60u32).map(|i| (i * 13 + 5) as u8).collect();
+        for sync in [ASM, AX100_SYNC] {
+            for inv in [0u8, 1] {
+                let mut d = AsmGolayDeframer::new();
+                let mut bits: Vec<u8> = (0..64).map(|i| i & 1).collect();
+                bits.extend(AsmGolayDeframer::encode_sync(&payload, sync));
+                bits.iter().for_each(|b| d.push_bit(b ^ inv));
+                assert_eq!(d.frames.len(), 1, "sync {sync:08x} inverted {inv}");
+                assert_eq!(d.frames[0].data, payload);
+            }
+        }
     }
 }

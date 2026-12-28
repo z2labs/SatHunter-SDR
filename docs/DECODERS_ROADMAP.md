@@ -56,7 +56,9 @@ Written for and checked on the user's own RTL-SDR recordings of 2026-12-25 (clip
   CRIMSON-1 27 AX.25 frames 9V1CRM>CQ in 106 s (8 bursts); ASRTU-1 12 + 3 TM frames, most without an RS
   correction. Lab: `{"cmd":"bpsk","on":true,"baud":9600,"framing":"CCSDS-DIFF"}`.
 - **AX100 ASM + Golay** (`ccsds::AsmGolayDeframer`, `fsk9600::FskIqDecoder`, Settings: AX100, or auto
-  demod for FORESAIL-1p / "Skylink"): 0x1ACFFC1D, Golay(24,12) length, CCSDS scrambler, RS(255,223).
+  demod for FORESAIL-1p / "Skylink" and every "AX.100 Mode 5" downlink): sync word 0x1ACFFC1D
+  (FORESAIL-1p) or the radios' factory one, 0x930B51DE (FrontierSat, 39 frames from four 20 s recordings of
+  2026-12-26; none before the second word was known), Golay(24,12) length, CCSDS scrambler, RS(255,223).
   FORESAIL-1p's bursts are 0.1-0.3 s long and were 3 kHz off the Doppler prediction, at ~10 dB SNR: the
   burst receiver buffers each burst, measures its frequency, filters it at 1.25 x the bit rate and
   demodulates it (three times, +-0.04 x baud). 3-4 frames of the 4 sent (the NFM path got 0-1).
