@@ -9,6 +9,7 @@
 
 use crate::afsk::{crc16, Ax25Frame};
 use crate::filter::{lowpass, Fir};
+use crate::tune::tune;
 use std::collections::VecDeque;
 
 pub const BAUD: f64 = 9600.0;
@@ -18,13 +19,6 @@ const DC_FAST_BITS: f64 = 64.0;
 
 /// Frequency estimates per burst in the burst-mode receiver
 const PASSES: usize = 3;
-/// Burst gate: opens when the channel holds this many times the noise floor. At 2.5, single blocks,
-/// it missed FrontierSat transmissions that decode (3 - 4 dB over the floor of a 33 kHz channel).
-const LOUD: f32 = 1.6;
-/// Smoothing of the 1 ms block powers for the gate (about 9 blocks)
-const LEVEL_RATE: f32 = 0.2;
-/// A single block this many times the floor, three times in a row: a packet begins
-const STRONG: f32 = 2.5;
 /// Blocks (ms) the noise floor is first measured over
 const WARM: u32 = 60;
 
@@ -90,8 +84,8 @@ impl G3ruhDecoder {
     pub fn with_rate(fs: f64, baud: f64) -> Self {
         // tuned on the phone's own discriminator (lab /fm recordings, 2026-11-07) and on SatNOGS
         // audio (testdata/satnogs): low-pass 0.55 x baud, clock gain 0.1; plus 0.7 / 0.05
-        let mut d = Self::with_params(fs, baud, 0.55, 0.1);
-        d.alt = Some(Box::new(Self::with_params(fs, baud, 0.7, 0.05)));
+        let mut d = Self::with_params(fs, baud, tune!("g_lp1", 0.55), tune!("g_pll1", 0.1));
+        d.alt = Some(Box::new(Self::with_params(fs, baud, tune!("g_lp2", 0.7), tune!("g_pll2", 0.05))));
         d
     }
 
@@ -129,10 +123,10 @@ impl G3ruhDecoder {
     pub fn hors38k4(fs: f64, baud: f64) -> Self {
         // tuned on the 2026-12-25 recording: +-10 kHz deviation, a filter just over the bit
         // rate and a slow clock loop
-        let mut d = Self::with_params(fs, baud, 0.7, 0.03);
+        let mut d = Self::with_params(fs, baud, tune!("h_lp1", 0.7), tune!("h_pll1", 0.03));
         d.hors = Some(crate::geoscan::Hors38k4Deframer::new());
         d.dc_k = (DC_FAST_BITS * baud.recip() * fs).recip() as f32;
-        let mut alt = Self::with_params(fs, baud, 0.55, 0.03);
+        let mut alt = Self::with_params(fs, baud, tune!("h_lp2", 0.55), tune!("h_pll2", 0.03));
         alt.hors = Some(crate::geoscan::Hors38k4Deframer::new());
         alt.dc_k = d.dc_k;
         d.alt = Some(Box::new(alt));
@@ -477,9 +471,9 @@ impl FskIqDecoder {
         FskIqDecoder {
             fs,
             baud,
-            cut: 0.625 * baud,
+            cut: tune!("b_cut", 0.625) * baud,
             pre: VecDeque::new(),
-            pre_n: (0.01 * fs) as usize,
+            pre_n: (tune!("b_pre", 0.01) * fs) as usize,
             burst: Vec::new(),
             in_burst: false,
             quiet: 0,
@@ -550,16 +544,19 @@ impl FskIqDecoder {
                 }
                 continue;
             }
+            // The gate opens when the smoothed power (about 9 blocks) is 1.6 x the floor: at 2.5, single
+            // blocks, it missed FrontierSat transmissions that decode (3 - 4 dB over the floor of a
+            // 33 kHz channel). Three single blocks in a row at 2.5 x: a packet begins.
             // smoothed: a single block of a 9k6 channel jitters by +-17 %, too much for a low threshold
-            if p > STRONG * self.floor {
+            if p > tune!("b_strong", 2.5) as f32 * self.floor {
                 self.strong_n += 1;
             } else {
                 self.weak_n = if self.strong_n >= 3 { 1 } else { self.weak_n + self.strong_n + 1 };
                 self.strong_n = 0;
             }
-            self.level += (p - self.level) * LEVEL_RATE;
+            self.level += (p - self.level) * tune!("b_level", 0.2) as f32;
             let p = self.level;
-            let loud = p > LOUD * self.floor;
+            let loud = p > tune!("b_loud", 1.6) as f32 * self.floor;
             // (Upwards in a burst only when a piece of it held no frame: a floor caught too low at the
             // start recovers, and a carrier does not keep the receiver busy for good. It must not
             // rise otherwise: at 7 dB it closed the gate after 0.5 s, in the middle of a transmission.)
@@ -578,7 +575,7 @@ impl FskIqDecoder {
                     self.strong.push(self.burst.len().saturating_sub(3 * blk + self.pre_n));
                 }
                 self.quiet = if loud { 0 } else { self.quiet + blk };
-                let end = self.quiet as f64 > 0.02 * self.fs;
+                let end = self.quiet as f64 > tune!("b_quiet", 0.02) * self.fs;
                 if end || self.burst.len() as f64 > self.fs {
                     let n = self.count;
                     self.run_burst(end);
@@ -690,7 +687,7 @@ impl FskIqDecoder {
         // demodulate at the estimate and either side of it (the estimate is a few hundred Hz
         // off on weak bursts); a frame is kept once
         for df in TRIES {
-            self.demod(f + df * self.baud, 0);
+            self.demod(f + df * tune!("b_try", 1.0) * self.baud, 0);
             let disc = std::mem::take(&mut self.disc);
             self.dec.process(&disc);
             // a gap of silence between pieces, so frames do not run into each other (and a

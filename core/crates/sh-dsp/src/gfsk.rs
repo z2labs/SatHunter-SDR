@@ -13,14 +13,13 @@
 //! - Up to two of the ten least reliable bits may be corrected by the CRC, and only behind a sync
 //!   word with at most two wrong bits, so noise does not turn into frames.
 
+use crate::tune::tune;
 use crate::Complex32;
 use rustfft::FftPlanner;
 use std::f64::consts::PI;
 
 /// Samples per symbol the detector works at
 const N: usize = 8;
-/// Bits the CRC may correct are looked for among this many least reliable ones
-const WEAK: usize = 10;
 
 /// How a packet looks on the air
 pub struct Packet<'a> {
@@ -190,6 +189,31 @@ fn viterbi(x: &[Complex32], t: &Templates, keep: f32, rot: f32) -> (Vec<u8>, Vec
     (bits, rel)
 }
 
+/// The samples turned back by the phase the detected bits leave over (decision-directed phase
+/// estimate, smoothed over `win` symbols either side): the second detection of a packet can then
+/// lean on a longer phase memory. `x`, `bits` as given to and got from `viterbi`.
+fn rephase(x: &[Complex32], bits: &[u8], t: &Templates, win: usize) -> Vec<Complex32> {
+    let nb = bits.len();
+    let mut p = Complex32::new(1.0, 0.0);
+    let mut z = Vec::with_capacity(nb + 1);
+    z.push(Complex32::new(0.0, 0.0)); // running sum
+    for k in 0..nb {
+        let b = |i: usize| bits.get(i).copied().unwrap_or(0) as usize;
+        let c = if k > 0 { b(k - 1) << 2 } else { 0 } | b(k) << 1 | b(k + 1);
+        let v: Complex32 = (0..N).map(|i| x[k * N + i] * t.t[c][i]).sum::<Complex32>() * p;
+        z.push(z[k] + v);
+        p *= Complex32::new(t.step[c].cos(), -t.step[c].sin());
+        p /= p.norm().max(1e-9);
+    }
+    let mut out = Vec::with_capacity(nb * N);
+    for k in 0..nb {
+        let v = z[(k + win + 1).min(nb)] - z[k.saturating_sub(win)];
+        let r = if v.norm() > 0.0 { v.conj() / v.norm() } else { Complex32::new(1.0, 0.0) };
+        out.extend(x[k * N..(k + 1) * N].iter().map(|s| s * r));
+    }
+    out
+}
+
 /// Centre of a 0101 preamble: the frequency with lines half a bit rate either side (Hz)
 fn preamble_centre(x: &[Complex32], fs: f64, baud: f64, max_hz: f64) -> f64 {
     // the preamble is in the first part of the burst (with up to 10 ms of noise before it)
@@ -237,20 +261,31 @@ pub fn decode(x: &[Complex32], fs: f64, baud: f64, hint: f64, max_hz: f64, pk: &
     }
     let syn: Vec<Vec<u16>> = pk.sizes.iter().map(|&s| syndromes(s, pk.crc)).collect();
     let f0 = preamble_centre(x, fs, baud, max_hz);
-    let t = Templates::new(1.0, 1.0);
+    let t = Templates::new(tune!("c_h", 1.0), tune!("c_bt", 1.0));
     for f in [f0, hint] {
         if f == hint && (hint - f0).abs() < 0.015 * baud {
             continue;
         }
-        let y = resample(x, fs, baud, f, 0.73 * baud);
+        let y = resample(x, fs, baud, f, tune!("c_cut", 0.73) * baud);
         // (bit position, data, wrong bits corrected, votes)
         let mut cand: Vec<(usize, Vec<u8>, usize, usize)> = Vec::new();
-        for (turn, df) in [0.0, -0.004, 0.004, -0.008, 0.008].into_iter().enumerate() {
+        for (turn, df) in [0.0, -0.004, 0.004, -0.008, 0.008].into_iter().map(|d| d * tune!("c_df", 1.0)).enumerate() {
             let mut seen = false;
-            for keep in [0.9f32, 0.8] {
+            for keep in [tune!("c_keep1", 0.9) as f32, tune!("c_keep2", 0.8) as f32] {
                 for ph in 0..N.min(y.len()) {
-                    let (bits, rel) = viterbi(&y[ph..], &t, keep, (2.0 * PI * df) as f32);
-                    seen |= deframe(&bits, &rel, pk, &syn, &mut cand);
+                    let (mut bits, mut rel) = viterbi(&y[ph..], &t, keep, (2.0 * PI * df) as f32);
+                    let n = cand.len();
+                    let sync = deframe(&bits, &rel, pk, &syn, &mut cand);
+                    seen |= sync;
+                    if sync && cand.len() == n && tune!("c_iter", 0.0) >= 1.0 {
+                        let rot = -2.0 * PI * df / N as f64;
+                        let mut z: Vec<Complex32> = y[ph..].iter().enumerate().map(|(i, v)| v * Complex32::from_polar(1.0, (rot * i as f64) as f32)).collect();
+                        for _ in 0..tune!("c_iter", 0.0) as usize {
+                            z = rephase(&z, &bits, &t, tune!("c_win", 16.0) as usize);
+                            (bits, rel) = viterbi(&z, &t, tune!("c_keep3", 0.96) as f32, 0.0);
+                            deframe(&bits, &rel, pk, &syn, &mut cand);
+                        }
+                    }
                 }
                 if !seen {
                     break;
@@ -294,20 +329,36 @@ pub fn decode_ax100(x: &[Complex32], fs: f64, baud: f64, hint: f64, max_hz: f64)
         if f == hint && (hint - f0).abs() < 0.015 * baud {
             continue;
         }
-        let y = resample(x, fs, baud, f, 0.73 * baud);
-        for h in [0.667, 0.5] {
-            let t = Templates::new(h, 0.5);
-            for (turn, df) in [0.0, -0.005, 0.005, -0.01, 0.01].into_iter().enumerate() {
+        let y = resample(x, fs, baud, f, tune!("a_cut", 0.73) * baud);
+        for h in [tune!("a_h1", 0.667), tune!("a_h2", 0.5)] {
+            let t = Templates::new(h, tune!("a_bt", 0.5));
+            for (turn, df) in [0.0, -0.005, 0.005, -0.01, 0.01].into_iter().map(|d| d * tune!("a_df", 1.0)).enumerate() {
                 let mut seen = false;
                 for ph in 0..N.min(y.len()) {
-                    let (bits, _) = viterbi(&y[ph..], &t, 0.9, (2.0 * PI * df) as f32);
-                    let mut d = crate::ccsds::AsmGolayDeframer::new();
-                    bits.iter().for_each(|&b| d.push_bit(b));
-                    seen |= d.bad > 0 || d.count > 0;
-                    for fr in d.frames.drain(..) {
-                        if !out.contains(&fr.data) {
-                            out.push(fr.data);
+                    let mut rot = (2.0 * PI * df) as f32;
+                    let mut keep = tune!("a_keep", 0.9) as f32;
+                    let mut z = std::borrow::Cow::Borrowed(&y[ph..]);
+                    for again in 0..=tune!("a_iter", 0.0) as usize {
+                        let (bits, rel) = viterbi(&z, &t, keep, rot);
+                        let (sync, failed, frames) = ax100_frames(&bits, &rel);
+                        seen |= sync;
+                        for f in frames {
+                            if !out.contains(&f) {
+                                out.push(f);
+                            }
                         }
+                        if !failed || again == tune!("a_iter", 0.0) as usize {
+                            break;
+                        }
+                        // (the turn of `rot` per symbol first, then what is left)
+                        if again == 0 {
+                            let mut w = z.to_vec();
+                            w.iter_mut().enumerate().for_each(|(i, v)| *v *= Complex32::from_polar(1.0, -rot * i as f32 / N as f32));
+                            z = w.into();
+                            rot = 0.0;
+                        }
+                        z = rephase(&z, &bits, &t, tune!("a_win", 16.0) as usize).into();
+                        keep = tune!("a_keep2", 0.96) as f32;
                     }
                 }
                 if !out.is_empty() {
@@ -323,6 +374,46 @@ pub fn decode_ax100(x: &[Complex32], fs: f64, baud: f64, hint: f64, max_hz: f64)
     out
 }
 
+/// AX100 frames in detected bits: (a sync word was there, one of them gave no frame, frames)
+fn ax100_frames(bits: &[u8], rel: &[f32]) -> (bool, bool, Vec<Vec<u8>>) {
+    use crate::ccsds::{ax100_body, golay24_decode, ASM, AX100_SYNC};
+    let (mut seen, mut failed, mut out) = (false, false, Vec::new());
+    let max = tune!("a_sync", 4.0) as u32;
+    let mut reg = 0u32;
+    let mut k = 0;
+    while k < bits.len() {
+        reg = reg << 1 | bits[k] as u32;
+        k += 1;
+        if k < 32 {
+            continue;
+        }
+        let e = (reg ^ ASM).count_ones();
+        let a = (reg ^ AX100_SYNC).count_ones();
+        let inv = if e <= max || a <= max { 0 } else if 32 - e <= max || 32 - a <= max { 1 } else { continue };
+        if k + 24 > bits.len() {
+            break;
+        }
+        seen = true;
+        let hdr = bits[k..k + 24].iter().fold(0u32, |r, &b| r << 1 | (b ^ inv) as u32);
+        let Some((cw, _)) = golay24_decode(hdr) else { continue };
+        let len = (cw & 0xff) as usize;
+        if len <= 32 || k + 24 + len * 8 > bits.len() {
+            continue;
+        }
+        let r = k + 24..k + 24 + len * 8;
+        let body: Vec<u8> = bits[r.clone()].iter().map(|b| b ^ inv).collect();
+        match ax100_body(&body, &rel[r.clone()], tune!("a_erase", 0.0) as usize) {
+            Some(f) => {
+                out.push(f);
+                k = r.end;
+                reg = 0;
+            }
+            None => failed = true,
+        }
+    }
+    (seen, failed, out)
+}
+
 /// AX.25 frames (G3RUH scrambler, NRZI, HDLC) in a piece of channel IQ centred on `hint` to
 /// within a few percent of the bit rate, for the frames the discriminator loses. The check is the
 /// frame's CRC-16; each frame comes once. (With 36 tries per piece a noise frame passes the CRC now
@@ -333,22 +424,142 @@ pub fn decode_g3ruh(x: &[Complex32], fs: f64, baud: f64, hint: f64, h: f64) -> V
     if x.len() < (150.0 * fs / baud) as usize || fs < 2.0 * baud {
         return out;
     }
-    let t = Templates::new(h, 0.5);
-    let y = resample(x, fs, baud, hint, 0.73 * baud);
-    for df in DF {
+    let t = Templates::new(h, tune!("g_bt", 0.5));
+    let y = resample(x, fs, baud, hint, tune!("g_cut", 0.73) * baud);
+    let add = |out: &mut Vec<crate::fsk9600::RawFrame>, fr: crate::fsk9600::RawFrame| {
+        if !out.iter().any(|o| o.data == fr.data) {
+            out.push(fr);
+        }
+    };
+    let frames = |bits: &[u8]| {
+        let mut d = crate::fsk9600::G3ruhDecoder::with_rate(fs.max(2.0 * baud), baud);
+        bits.iter().for_each(|&b| d.push_line_bit(b));
+        d.frames
+    };
+    let (iter, weak) = (tune!("g_iter", 0.0) as usize, tune!("g_weak", 0.0) as usize);
+    // the readings with the clearest bits, for a second look
+    let mut best: Vec<(f32, f64, usize, Vec<u8>, Vec<f32>)> = Vec::new();
+    for df in DF.map(|d| d * tune!("g_df", 1.0)) {
         for ph in (0..N.min(y.len())).step_by(2) {
-            let (bits, _) = viterbi(&y[ph..], &t, 0.9, (2.0 * PI * df) as f32);
-            let mut d = crate::fsk9600::G3ruhDecoder::with_rate(fs.max(2.0 * baud), baud);
-            bits.iter().for_each(|&b| d.push_line_bit(b));
-            for fr in d.frames.drain(..) {
-                if !out.iter().any(|o| o.data == fr.data) {
-                    out.push(fr);
-                }
+            let (bits, rel) = viterbi(&y[ph..], &t, tune!("g_keep", 0.9) as f32, (2.0 * PI * df) as f32);
+            frames(&bits).into_iter().for_each(|f| add(&mut out, f));
+            if iter > 0 || weak > 0 {
+                let mut r = rel.clone();
+                let m = r.len() / 2;
+                let q = *r.select_nth_unstable_by(m, f32::total_cmp).1;
+                best.push((q, df, ph, bits, rel));
+                best.sort_by(|a, b| b.0.total_cmp(&a.0));
+                best.truncate(tune!("g_best", 3.0) as usize);
             }
+        }
+    }
+    for (_, df, ph, bits, rel) in best {
+        if weak > 0 {
+            g3ruh_repair(&bits, &rel, weak).into_iter().for_each(|f| add(&mut out, f));
+        }
+        let mut b = bits;
+        let rot = -2.0 * PI * df / N as f64;
+        let mut z: Vec<Complex32> = y[ph..].iter().enumerate().map(|(i, v)| v * Complex32::from_polar(1.0, (rot * i as f64) as f32)).collect();
+        for _ in 0..iter {
+            z = rephase(&z, &b, &t, tune!("g_win", 16.0) as usize);
+            let (n, r) = viterbi(&z, &t, tune!("g_keep2", 0.96) as f32, 0.0);
+            frames(&n).into_iter().for_each(|f| add(&mut out, f));
+            if weak > 0 {
+                g3ruh_repair(&n, &r, weak).into_iter().for_each(|f| add(&mut out, f));
+            }
+            b = n;
         }
     }
     out
 }
+
+/// AX.25 frames one or two wrong line bits away: the least reliable bits between two flags are
+/// turned over until the CRC is right (as done for AIS from satellites: Prevost et al. 2012; list
+/// decoding, Kanaan et al. 2025). A repaired frame must have an AX.25 header, since with this many
+/// tries a wrong one passes the CRC now and then.
+fn g3ruh_repair(line: &[u8], rel: &[f32], weak: usize) -> Vec<crate::fsk9600::RawFrame> {
+    let n = line.len();
+    let mut out = Vec::new();
+    if n < 200 {
+        return out;
+    }
+    let at = |v: &[u8], k: usize, d: usize| if k >= d { v[k - d] } else { 0 };
+    let ds: Vec<u8> = (0..n).map(|k| line[k] ^ at(line, k, 12) ^ at(line, k, 17)).collect();
+    let nz: Vec<u8> = (0..n).map(|k| (ds[k] == at(&ds, k, 1)) as u8).collect();
+    let mut flags = Vec::new();
+    let mut reg = 0u8;
+    for (k, &b) in nz.iter().enumerate() {
+        reg = reg << 1 | b;
+        if reg == 0x7e {
+            flags.push(k + 1);
+        }
+    }
+    let read = |v: &[u8]| -> Option<Vec<u8>> {
+        let (mut ones, mut f, mut cur, mut nb) = (0, Vec::with_capacity(v.len() / 8), 0u8, 0);
+        for &b in v {
+            if ones == 5 {
+                if b == 1 {
+                    return None;
+                }
+                ones = 0;
+                continue;
+            }
+            ones = if b == 1 { ones + 1 } else { 0 };
+            cur = cur >> 1 | b << 7;
+            nb += 1;
+            if nb == 8 {
+                f.push(cur);
+                nb = 0;
+            }
+        }
+        (nb == 0 && f.len() >= 18).then_some(f)
+    };
+    let good = |f: &[u8]| crate::afsk::crc16(&f[..f.len() - 2]) == u16::from_le_bytes([f[f.len() - 2], f[f.len() - 1]]);
+    for w in flags.windows(2) {
+        let (a, b) = (w[0], w[1] - 8);
+        if b < a + 144 || b > a + 2700 {
+            continue;
+        }
+        if read(&nz[a..b]).is_some_and(|f| good(&f)) {
+            continue; // found already
+        }
+        // a wrong line bit reaches the frame's bits 0, 1, 12, 13, 17 and 18 later
+        let lo = a.saturating_sub(18);
+        let mut c: Vec<usize> = (lo..b).collect();
+        let m = weak.min(c.len() - 1);
+        c.select_nth_unstable_by(m, |&i, &j| rel[i].total_cmp(&rel[j]));
+        c.truncate(m);
+        let flip = |v: &mut [u8], k: usize| {
+            for d in [0, 1, 12, 13, 17, 18] {
+                if (a..b).contains(&(k + d)) {
+                    v[k + d - a] ^= 1;
+                }
+            }
+        };
+        let mut v = nz[a..b].to_vec();
+        'o: for i in 0..m {
+            flip(&mut v, c[i]);
+            for j in 0..=i {
+                if j < i {
+                    flip(&mut v, c[j]);
+                }
+                if let Some(f) = read(&v).filter(|f| good(f)) {
+                    let data = f[..f.len() - 2].to_vec();
+                    if let Some(x) = crate::afsk::Ax25Frame::parse(&data) {
+                        out.push(crate::fsk9600::RawFrame { data, ax25: Some(x), fixed: if j < i { 2 } else { 1 } });
+                        break 'o;
+                    }
+                }
+                if j < i {
+                    flip(&mut v, c[j]);
+                }
+            }
+            flip(&mut v, c[i]);
+        }
+    }
+    out
+}
+
 const DF: [f64; 9] = [0.0, -0.005, 0.005, -0.01, 0.01, -0.015, 0.015, -0.02, 0.02];
 
 /// Look for sync words and frames in detected bits; true if a sync word was there
@@ -374,8 +585,10 @@ fn deframe(bits: &[u8], rel: &[f32], pk: &Packet, syn: &[Vec<u16>], cand: &mut V
             let mut flip: Option<Vec<usize>> = (s == 0).then(Vec::new);
             if s != 0 {
                 let mut w: Vec<usize> = (0..size * 8).collect();
-                w.select_nth_unstable_by(WEAK, |&i, &j| rel[a + i].total_cmp(&rel[a + j]));
-                w.truncate(WEAK);
+                // bits the CRC may correct: the least reliable ones
+                let weak = tune!("c_weak", 10.0) as usize;
+                w.select_nth_unstable_by(weak, |&i, &j| rel[a + i].total_cmp(&rel[a + j]));
+                w.truncate(weak);
                 'o: for (n, &i) in w.iter().enumerate() {
                     if syn[i] == s {
                         flip = Some(vec![i]);
@@ -436,5 +649,21 @@ mod tests {
             x.push(Complex32::new((v.0 + r * a.cos()) as f32, (v.1 + r * a.sin()) as f32));
         }
         assert_eq!(decode_ax100(&x, fs, baud, 1400.0, 5000.0), vec![payload]);
+    }
+
+    #[test]
+    fn g3ruh_frame_with_two_wrong_bits() {
+        let f = crate::afsk::Ax25Frame::ui("HG0SAT", "CQ", &[], b"telemetry 123, two bits of this were lost");
+        let mut b = crate::fsk9600::g3ruh_bits(&f, 20, 4);
+        let mut rel = vec![1.0f32; b.len()];
+        for k in [260, 391] {
+            b[k] ^= 1;
+            rel[k] = 0.1;
+        }
+        rel[300] = 0.05; // and one that is weak but right
+        let got = g3ruh_repair(&b, &rel, 6);
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0].data.clone(), got[0].fixed), (f, 2));
+        assert!(g3ruh_repair(&b, &vec![1.0; b.len()], 4).is_empty());
     }
 }

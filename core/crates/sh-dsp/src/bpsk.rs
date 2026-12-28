@@ -19,6 +19,7 @@ use crate::ccsds::{ConcatDeframer, ConcatParams};
 use crate::filter::{lowpass, FirDecim};
 use crate::fsk9600::G3ruhDecoder;
 use crate::{Complex32, Nco};
+use crate::tune::tune;
 use rustfft::{Fft, FftPlanner};
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -82,7 +83,7 @@ impl BpskDemod {
             acq: Vec::with_capacity(ACQ_N),
             fft: FftPlanner::<f32>::new().plan_fft_forward(ACQ_N),
             scratch: Vec::new(),
-            lp: FirDecim::new(lowpass(0.7 * baud, 0.4 * baud, fs), 1),
+            lp: FirDecim::new(lowpass(tune!("p_lp", 0.7) * baud, 0.4 * baud, fs), 1),
             agc: 1e-6,
             ph: 0.0,
             fr: 0.0,
@@ -100,7 +101,7 @@ impl BpskDemod {
             carrier_hz: 0.0,
             since_seen: u64::MAX,
         };
-        d.set_loops(COSTAS_BW, TIMING_GAIN);
+        d.set_loops(tune!("p_costas", COSTAS_BW), tune!("p_timing", TIMING_GAIN));
         d
     }
 
@@ -188,7 +189,7 @@ impl BpskDemod {
         let snr = 10.0 * (best.1 / mean.max(1e-30)).log10();
         self.scratch = s;
         self.acq_db = snr;
-        if snr < 16.0 {
+        if snr < tune!("p_acq", 16.0) as f32 {
             self.since_seen = self.since_seen.saturating_add(ACQ_N as u64);
             return;
         }
@@ -197,7 +198,7 @@ impl BpskDemod {
         let fine = self.fr as f64 * self.fs / (2.0 * std::f64::consts::PI);
         self.carrier_hz = self.coarse_hz + off;
         // the Costas loop is off by more than it can pull in: hand it the estimate
-        if (off - fine).abs() > 0.02 * self.baud {
+        if (off - fine).abs() > tune!("p_jump", 0.02) * self.baud {
             self.coarse_hz += off;
             self.nco.set(self.coarse_hz, self.fs);
             self.fr = 0.0;
@@ -208,7 +209,7 @@ impl BpskDemod {
     fn sample(&mut self, v: Complex32) {
         // AGC to unit power
         let p = v.norm_sqr();
-        self.agc += (p - self.agc) * (1.0 / (self.sps as f32 * 20.0));
+        self.agc += (p - self.agc) * (1.0 / (self.sps as f32 * tune!("p_agc", 20.0) as f32));
         let v = v / self.agc.max(1e-20).sqrt();
         // Costas
         let (sn, cs) = self.ph.sin_cos();

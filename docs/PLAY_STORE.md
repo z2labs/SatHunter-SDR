@@ -89,12 +89,13 @@ The decoder and its bit rate are chosen for you.
 ✅ IQ recordings open in SDR++
 
 🔬 MEASURED, NOT PROMISED
+✅ 562 frames from 34 satellites in one December day outdoors, on its own, with a home-made antenna
 With an RTL-SDR Blog V3 and a Spacewalker LNA 434:
 ✅ System noise figure 2.0 dB at 436.6 MHz
 ✅ Morse decoded down to -145 dBm
 ✅ 90 % of APRS packets at -122.5 dBm
 ✅ Doppler held within ±13 Hz in a simulated overhead pass
-Decoded from real satellites in the field: UmKA-1, SPIRONE, SPRITE, SNUGLITE, TIGRISAT, UNISAT-7, Geoscan-4, HUNITY and more. All reports and raw data are on GitHub.
+Decoded from real satellites in the field: CANVAS, UmKA-1, SPIRONE, SPRITE, SNUGLITE, BISONSAT, TIGRISAT, UNISAT-7, Geoscan-5, HUNITY and more. Reports are on GitHub.
 
 🔌 WHAT YOU NEED
 • A phone with USB OTG
