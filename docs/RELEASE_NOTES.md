@@ -1,4 +1,4 @@
-# SatHunterSDR 0.2.0 beta 15
+# SatHunterSDR 0.2.0 beta 19
 
 Android satellite-hunting SDR receiver. Install the APK below (allow installs from your browser or
 file manager when asked).
@@ -6,6 +6,21 @@ file manager when asked).
 **Coming from beta 1 or beta 2: uninstall the old app once** (Android says it "conflicts with an
 existing package"). Those builds had a throw-away signature; from beta 3 on every APK is signed
 with the same Z2Labs key and installs over the previous one.
+
+## New in beta 19
+
+- **Decoders**: USP (SPUTNIX family), HUNITY / MRC-100 / SMOG, Geoscan (telemetry in words, pictures put together), Hors 1 telemetry, BPSK (CRIMSON-1, ASRTU-1), GomSpace AX100 (FORESAIL-1p, FrontierSat), LoRa.
+- **AX100**: the radios' factory sync word is known too. FrontierSat did not decode before; four recordings now give 39 frames.
+- **The decoder sets itself** from the satellite's SatNOGS downlink; the manual switches are folded away.
+- **9600 bd G3RUH**: a second, more sensitive detector runs beside the first.
+- **Spectrum**: tap a satellite's name to tune to it, level scale in dB over the noise floor, pass clock.
+- **Interference suppression**: noise blanker and notches for steady carriers.
+- **Share with SatNOGS** (optional, off by default): decoded frames go to the SatNOGS database.
+- **System statistics**: CPU, memory, temperature, Wi-Fi and problems over 7 days.
+- **Field tests**: battery log, screenshots with the spectrum, download over the lab link.
+- **Fixes**: long transmissions decoded to the end, a stalled lab link download no longer blocks the rest, CW follows tuning steps.
+
+Every decoder change was checked on real recordings (`tools/lab/iq_regression.py`).
 
 ## New in beta 15
 

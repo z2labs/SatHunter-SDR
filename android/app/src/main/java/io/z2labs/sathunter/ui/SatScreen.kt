@@ -100,6 +100,7 @@ private fun SatHeader(list: SatList, engine: Engine, showFilter: Boolean, onShow
                     else -> "${list.rows.size} passes · data ${(age / 24).toInt()} days old"
                 },
                 fontWeight = FontWeight.SemiBold,
+                color = if (age != null && age > 36) SatYellow else Color.Unspecified, // updates itself daily: no network?
             )
             Text("${list.satellites} satellites, ${list.transmitters} downlinks", color = Dim, fontSize = 12.sp)
             if (list.status.isNotEmpty()) Text(list.status, color = SatYellow, fontSize = 12.sp)

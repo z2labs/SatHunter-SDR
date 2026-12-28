@@ -131,10 +131,15 @@ impl BpskDemod {
             Some(p) => p.process(x, &mut buf),
             None => buf.extend_from_slice(x),
         }
-        self.nco.mix(&mut buf);
-        // acquisition on the coarse-corrected stream
-        for &v in buf.iter() {
-            self.acq.push(v);
+        // acquisition on the coarse-corrected stream, block by block: a correction must be in the
+        // samples before the next estimate is made from them (else a long input adds it twice)
+        let mut at = 0;
+        while at < buf.len() {
+            let n = (ACQ_N - self.acq.len()).min(buf.len() - at);
+            let part = &mut buf[at..at + n];
+            self.nco.mix(part);
+            self.acq.extend_from_slice(part);
+            at += n;
             if self.acq.len() == ACQ_N {
                 self.acquire();
             }
@@ -440,6 +445,10 @@ mod tests {
             for c in iq.chunks(1000) {
                 d.process_iq(c);
             }
+            // the whole recording in one call gives the same (the frequency correction once)
+            let mut w = BpskDecoder::new(fs, 2400.0, BpskFraming::G3ruhHdlc);
+            w.process_iq(&iq);
+            assert_eq!(w.frames.len(), 1, "one block, df {df}");
             assert_eq!(d.frames.len(), 1, "df {df}");
             assert_eq!(d.frames[0].data, raw);
             assert_eq!(d.frames[0].ax25.as_ref().unwrap().src, "9V1CRM");

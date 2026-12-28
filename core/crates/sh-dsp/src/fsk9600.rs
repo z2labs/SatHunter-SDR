@@ -18,6 +18,15 @@ const DC_FAST_BITS: f64 = 64.0;
 
 /// Frequency estimates per burst in the burst-mode receiver
 const PASSES: usize = 3;
+/// Burst gate: opens when the channel holds this many times the noise floor. At 2.5, single blocks,
+/// it missed FrontierSat transmissions that decode (3 - 4 dB over the floor of a 33 kHz channel).
+const LOUD: f32 = 1.6;
+/// Smoothing of the 1 ms block powers for the gate (about 9 blocks)
+const LEVEL_RATE: f32 = 0.2;
+/// A single block this many times the floor, three times in a row: a packet begins
+const STRONG: f32 = 2.5;
+/// Blocks (ms) the noise floor is first measured over
+const WARM: u32 = 60;
 
 /// Offsets (in bit rates) each burst is demodulated at, around its measured centre
 const TRIES: [f64; 7] = [0.0, -0.02, 0.02, -0.04, 0.04, -0.06, 0.06];
@@ -406,6 +415,15 @@ pub struct FskIqDecoder {
     rise: f32,
     blk_p: f64,
     blk_n: usize,
+    /// block power smoothed over about 9 ms
+    level: f32,
+    /// blocks seen while the noise floor is first measured
+    warm: u32,
+    /// where in `burst` the power got well over the floor (packets' starts, when the gate opened
+    /// early on noise or did not close between them), and the blocks in a row over / not over it
+    strong: Vec<usize>,
+    strong_n: u32,
+    weak_n: u32,
     /// last burst's centre (Hz from the channel centre)
     freq: f64,
     /// how far from the channel centre a burst is searched for
@@ -470,6 +488,11 @@ impl FskIqDecoder {
             rise: 0.0,
             blk_p: 0.0,
             blk_n: 0,
+            level: 0.0,
+            warm: 0,
+            strong: Vec::new(),
+            strong_n: 0,
+            weak_n: 100,
             freq: 0.0,
             max_hz: Self::search_hz(baud).min(0.45 * fs - 0.5 * baud).max(0.3 * baud),
             up,
@@ -517,10 +540,26 @@ impl FskIqDecoder {
             let p = (self.blk_p / self.blk_n as f64) as f32;
             self.blk_p = 0.0;
             self.blk_n = 0;
-            if self.floor == f32::MAX {
-                self.floor = p;
+            // the first floor: the mean of 50 ms, after the channel filter has filled
+            if self.warm < WARM {
+                self.warm += 1;
+                if self.warm > WARM / 5 {
+                    let k = (self.warm - WARM / 5) as f32;
+                    self.floor = if k == 1.0 { p } else { self.floor + (p - self.floor) / k };
+                    self.level = self.floor;
+                }
+                continue;
             }
-            let loud = p > 2.5 * self.floor;
+            // smoothed: a single block of a 9k6 channel jitters by +-17 %, too much for a low threshold
+            if p > STRONG * self.floor {
+                self.strong_n += 1;
+            } else {
+                self.weak_n = if self.strong_n >= 3 { 1 } else { self.weak_n + self.strong_n + 1 };
+                self.strong_n = 0;
+            }
+            self.level += (p - self.level) * LEVEL_RATE;
+            let p = self.level;
+            let loud = p > LOUD * self.floor;
             // (Upwards in a burst only when a piece of it held no frame: a floor caught too low at the
             // start recovers, and a carrier does not keep the receiver busy for good. It must not
             // rise otherwise: at 7 dB it closed the gate after 0.5 s, in the middle of a transmission.)
@@ -532,7 +571,12 @@ impl FskIqDecoder {
                 self.rise = 0.0;
                 self.burst.clear();
                 self.burst.extend(self.pre.drain(..));
+                self.strong.clear();
             } else if self.in_burst {
+                // a packet starts: three strong blocks after 20 ms without
+                if self.strong_n == 3 && self.weak_n >= 20 && self.strong.len() < 8 {
+                    self.strong.push(self.burst.len().saturating_sub(3 * blk + self.pre_n));
+                }
                 self.quiet = if loud { 0 } else { self.quiet + blk };
                 let end = self.quiet as f64 > 0.02 * self.fs;
                 if end || self.burst.len() as f64 > self.fs {
@@ -633,6 +677,7 @@ impl FskIqDecoder {
             return;
         }
         self.bursts += 1;
+        let late: Vec<usize> = self.strong.drain(..).filter(|&at| at as f64 > 0.005 * self.fs && at < self.burst.len()).collect();
         // frequency: the spectrum's estimate, then passes through the narrow filter, each
         // better centred
         let mut f = self.coarse();
@@ -670,7 +715,13 @@ impl FskIqDecoder {
         }
         // Geoscan packets: the sequence detector finds the weak ones the discriminator loses
         if self.dec.geo.is_some() {
-            for g in crate::geoscan::detect_9k6(&self.burst, self.fs, self.baud, f, self.max_hz) {
+            // (the detector looks for the preamble at the beginning: again from where packets seem
+            // to start later on)
+            let mut found = crate::geoscan::detect_9k6(&self.burst, self.fs, self.baud, f, self.max_hz);
+            for &at in &late {
+                found.extend(crate::geoscan::detect_9k6(&self.burst[at..], self.fs, self.baud, f, self.max_hz));
+            }
+            for g in found {
                 if self.recent.contains(&g.data) {
                     continue;
                 }
@@ -684,7 +735,14 @@ impl FskIqDecoder {
         }
         // AX100 frames likewise
         if self.dec.is_asm() {
-            for data in crate::gfsk::decode_ax100(&self.burst, self.fs, self.baud, f, self.max_hz) {
+            let mut found = crate::gfsk::decode_ax100(&self.burst, self.fs, self.baud, f, self.max_hz);
+            for &at in &late {
+                if !found.is_empty() {
+                    break;
+                }
+                found = crate::gfsk::decode_ax100(&self.burst[at..], self.fs, self.baud, f, self.max_hz);
+            }
+            for data in found {
                 if self.recent.contains(&data) {
                     continue;
                 }

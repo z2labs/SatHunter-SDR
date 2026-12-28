@@ -127,7 +127,7 @@ impl Default for Config {
             follow_gps: true,
             filter: Filter::default(),
             favourites: BTreeSet::new(),
-            update_days: 3.0,
+            update_days: 1.0,
             step_hz: 10.0,
             auto_demod: true,
             selected: None,

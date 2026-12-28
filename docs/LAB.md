@@ -220,6 +220,29 @@ The cases and their baselines (frames per recording) are in `tools/lab/iq_regres
 HUNITY, CubeSX-HSE-3, UmKA-1, VIZARD-meteo, CRIMSON-1, ASRTU-1, CUBEBUG-2, plus Foresail-1p and
 Hors 1 at 0 until their decoders improve. Add every new real recording that decodes as a case.
 
+## How much margin is left: semi-synthetic test
+
+`tools/lab/semisynth.py` makes real recordings worse by a known amount (added noise, frequency offset, fading, a
+carrier) and decodes them with the app's decoders. It shows what the regression test cannot: how close a decoder is
+to losing frames. Cases are in `semisynth.json`; those marked `hold` are for checking, not for tuning.
+
+    python3 tools/lab/semisynth.py <dir with the IQ WAVs> <out dir> --impair noise,offset,fade,cw --seeds 8
+
+First result (2026-12-28), mean frames of 8 noise runs, burst receiver before / after its gate was made more
+sensitive:
+
+| Added noise | FrontierSat | FrontierSat b (hold) | FORESAIL-1p (hold) | Hors 1 |
+|---|---|---|---|---|
+| none | 19 / 25 | 14 / 15 | 4 / 4 | 41 / 42 |
+| 1 dB | 12.2 / 22.5 | 2.6 / 13.2 | 4 / 4 | 32.9 / 32.8 |
+| 2 dB | 4.1 / 19.1 | 1.9 / 12.5 | 4 / 3.6 | 28.4 / 28.4 |
+| 3 dB | 1.2 / 13.2 | 1.5 / 8.8 | 3.8 / 3.8 | 24.9 / 25.2 |
+| 4 dB | 0 / 8.0 | 0.1 / 1.1 | 2.0 / 3.5 | 18.8 / 18.6 |
+| 5 dB | 0 / 1.8 | 0 / 0 | 0.2 / 3.4 | 16.0 / 16.1 |
+
+The gate opened at 2.5 times the noise power, in single 1 ms blocks. FrontierSat's transmissions sit right there, so
+whether they were decoded at all was luck.
+
 ## Unattended reception: `tools/lab/field_smart.py`
 
 `python tools/lab/field_smart.py PHONE_IP PIN 2026-12-27T08:00 OUTDIR` leaves the phone receiving on its own. It sweeps

@@ -1,0 +1,10 @@
+{"note": "Cases of semisynth.py: recordings with enough frames for a curve. offset: Hz from the file centre to the VFO, centre: the signal's own offset from it.",
+ "cases": [
+  {"name": "FrontierSat AX100 9k6", "file": "FrontierSat_1226-230739.wav", "kind": "burst", "offset": 55295, "centre": 1000, "baud": 9600, "args": ["ax100"]},
+  {"name": "FrontierSat AX100 9k6 b", "file": "FrontierSat_1226-230703.wav", "kind": "burst", "offset": 59102, "centre": 1100, "baud": 9600, "args": ["ax100"], "hold": true},
+  {"name": "CRIMSON-1 BPSK 2k4", "file": "baseband_437060476Hz_20-30-09_25-12-2026.wav", "kind": "bpsk", "offset": 59530, "baud": 2400, "args": [2400, "g3ruh"]},
+  {"name": "ASRTU-1 BPSK 9k6", "file": "baseband_435200877Hz_20-35-23_25-12-2026.wav", "kind": "bpsk", "offset": 202797, "baud": 9600, "args": [9600, "asrtu"]},
+  {"name": "Hors 1 38k4", "file": "hors1_435309631Hz_20-08-52_100k.wav", "kind": "burst", "offset": 0, "baud": 38400, "args": ["hors"]},
+  {"name": "FORESAIL-1p AX100 9k6", "file": "baseband_437007718Hz_20-19-24_25-12-2026.wav", "kind": "burst", "offset": 114556, "centre": -3300, "baud": 9600, "args": ["ax100"], "hold": true},
+  {"name": "Geoscan-6 9k6", "file": "2026-12-26_1325_Geoscan-6.wav", "kind": "burst", "offset": 0, "baud": 9600, "args": ["geoscan"], "hold": true}
+ ]}
