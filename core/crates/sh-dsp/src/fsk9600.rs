@@ -18,6 +18,11 @@ const DC_FAST_BITS: f64 = 64.0;
 
 /// Frequency estimates per burst in the burst-mode receiver
 const PASSES: usize = 3;
+/// Burst gate: opens when the channel holds this many times the noise floor. At 2.5, single blocks,
+/// it missed FrontierSat transmissions that decode (3 - 4 dB over the floor of a 33 kHz channel).
+const LOUD: f32 = 1.6;
+/// Smoothing of the 1 ms block powers for the gate (about 9 blocks)
+const LEVEL_RATE: f32 = 0.2;
 
 /// Offsets (in bit rates) each burst is demodulated at, around its measured centre
 const TRIES: [f64; 7] = [0.0, -0.02, 0.02, -0.04, 0.04, -0.06, 0.06];
@@ -406,6 +411,8 @@ pub struct FskIqDecoder {
     rise: f32,
     blk_p: f64,
     blk_n: usize,
+    /// block power smoothed over about 9 ms
+    level: f32,
     /// last burst's centre (Hz from the channel centre)
     freq: f64,
     /// how far from the channel centre a burst is searched for
@@ -470,6 +477,7 @@ impl FskIqDecoder {
             rise: 0.0,
             blk_p: 0.0,
             blk_n: 0,
+            level: 0.0,
             freq: 0.0,
             max_hz: Self::search_hz(baud).min(0.45 * fs - 0.5 * baud).max(0.3 * baud),
             up,
@@ -519,8 +527,12 @@ impl FskIqDecoder {
             self.blk_n = 0;
             if self.floor == f32::MAX {
                 self.floor = p;
+                self.level = p;
             }
-            let loud = p > 2.5 * self.floor;
+            // smoothed: a single block of a 9k6 channel jitters by +-17 %, too much for a low threshold
+            self.level += (p - self.level) * LEVEL_RATE;
+            let p = self.level;
+            let loud = p > LOUD * self.floor;
             // (Upwards in a burst only when a piece of it held no frame: a floor caught too low at the
             // start recovers, and a carrier does not keep the receiver busy for good. It must not
             // rise otherwise: at 7 dB it closed the gate after 0.5 s, in the middle of a transmission.)
