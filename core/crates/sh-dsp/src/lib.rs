@@ -22,6 +22,7 @@ pub mod usp;
 pub mod rfi;
 pub mod smog;
 pub mod spectrum;
+pub mod tune;
 pub mod sstv;
 
 /// Numerically controlled oscillator (complex mixer). A rotating phasor (one complex multiply

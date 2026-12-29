@@ -32,9 +32,6 @@ fn main() {
     }
     let mut ch = Channel::new(fs as f64, off, bw, (baud * 8.0).max(48_000.0));
     let mut d = BpskDecoder::new(ch.rate(), baud, framing);
-    if let (Ok(c), Ok(t)) = (std::env::var("COSTAS_BW"), std::env::var("TIMING_GAIN")) {
-        d.demod.set_loops(c.parse().unwrap(), t.parse().unwrap());
-    }
     eprintln!("fs {fs}, channel {} S/s, {}", ch.rate(), framing.name());
     let (mut tmp, mut out) = (Vec::new(), Vec::new());
     let mut n = 0usize;
@@ -59,10 +56,10 @@ fn main() {
         }
         d.process_iq(&out);
         let t = n as f64 / fs as f64;
-        if d.demod.since_seen == 0 && last_db < 0.0 {
-            eprintln!("t={t:6.1}s carrier at {:+.0} Hz ({:.0} dB line)", d.demod.carrier_hz, d.demod.acq_db);
+        if d.demod().since_seen == 0 && last_db < 0.0 {
+            eprintln!("t={t:6.1}s carrier at {:+.0} Hz ({:.0} dB line)", d.demod().carrier_hz, d.demod().acq_db);
         }
-        last_db = if d.demod.since_seen == 0 { d.demod.acq_db } else { -1.0 };
+        last_db = if d.demod().since_seen == 0 { d.demod().acq_db } else { -1.0 };
         for f in d.frames.drain(..) {
             frames += 1;
             let hex: String = f.data.iter().map(|b| format!("{b:02x}")).collect();

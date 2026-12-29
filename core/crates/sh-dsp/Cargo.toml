@@ -11,3 +11,7 @@ rustfft.workspace = true
 
 [dev-dependencies]
 lewton = "0.10"
+
+[features]
+# parameters from the environment (SH_TUNE), for the optimiser in tools/lab/evolve.py; never in the app
+tune = []

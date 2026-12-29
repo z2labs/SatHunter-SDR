@@ -19,13 +19,38 @@ use crate::ccsds::{ConcatDeframer, ConcatParams};
 use crate::filter::{lowpass, FirDecim};
 use crate::fsk9600::G3ruhDecoder;
 use crate::{Complex32, Nco};
+use crate::tune::tune;
 use rustfft::{Fft, FftPlanner};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
 const ACQ_N: usize = 4096;
-const COSTAS_BW: f64 = 0.04;
-const TIMING_GAIN: f64 = 0.4;
+
+/// Loop constants of a demodulator
+#[derive(Debug, Clone, Copy)]
+pub struct Loops {
+    /// Costas loop bandwidth as a fraction of the symbol rate
+    pub costas: f64,
+    /// Timing correction in samples per symbol per unit of Gardner error
+    pub timing: f64,
+    /// Low-pass, as a fraction of the symbol rate
+    pub lp: f64,
+    /// The carrier line counts from here (dB)
+    pub acq_db: f64,
+    /// Retune when the estimate and the loop differ by more than this fraction of the symbol rate
+    pub jump: f64,
+    /// Time constant of the AGC, symbols
+    pub agc: f64,
+}
+
+/// Locks within a few symbols: every packet of a good signal
+pub const QUICK: Loops = Loops { costas: 0.04, timing: 0.4, lp: 0.7, acq_db: 16.0, jump: 0.02, agc: 20.0 };
+
+/// Narrow carrier loop for weak signals (found with tools/lab/evolve.py on noisy recordings): holds
+/// where QUICK slips, but needs longer to lock
+fn weak() -> Loops {
+    Loops { costas: tune!("p_costas", 0.0123), timing: tune!("p_timing", 0.32), lp: tune!("p_lp", 0.64), acq_db: tune!("p_acq", 12.7), jump: tune!("p_jump", 0.0095), agc: tune!("p_agc", 10.5) }
+}
 
 pub struct BpskDemod {
     fs: f64,
@@ -62,10 +87,15 @@ pub struct BpskDemod {
     pub carrier_hz: f64,
     /// Symbols since the carrier was last seen (0 = locked now)
     pub since_seen: u64,
+    set: Loops,
 }
 
 impl BpskDemod {
     pub fn new(fs_in: f64, baud: f64) -> Self {
+        Self::with(fs_in, baud, QUICK)
+    }
+
+    pub fn with(fs_in: f64, baud: f64, set: Loops) -> Self {
         let dec = ((fs_in / baud / 10.0).floor() as usize).max(1);
         let pre = (dec > 1).then(|| FirDecim::new(lowpass(1.5 * baud, baud, fs_in), dec));
         let fs = fs_in / dec as f64;
@@ -82,7 +112,7 @@ impl BpskDemod {
             acq: Vec::with_capacity(ACQ_N),
             fft: FftPlanner::<f32>::new().plan_fft_forward(ACQ_N),
             scratch: Vec::new(),
-            lp: FirDecim::new(lowpass(0.7 * baud, 0.4 * baud, fs), 1),
+            lp: FirDecim::new(lowpass(set.lp * baud, 0.4 * baud, fs), 1),
             agc: 1e-6,
             ph: 0.0,
             fr: 0.0,
@@ -99,8 +129,9 @@ impl BpskDemod {
             acq_db: 0.0,
             carrier_hz: 0.0,
             since_seen: u64::MAX,
+            set,
         };
-        d.set_loops(COSTAS_BW, TIMING_GAIN);
+        d.set_loops(set.costas, set.timing);
         d
     }
 
@@ -188,7 +219,7 @@ impl BpskDemod {
         let snr = 10.0 * (best.1 / mean.max(1e-30)).log10();
         self.scratch = s;
         self.acq_db = snr;
-        if snr < 16.0 {
+        if snr < self.set.acq_db as f32 {
             self.since_seen = self.since_seen.saturating_add(ACQ_N as u64);
             return;
         }
@@ -197,7 +228,7 @@ impl BpskDemod {
         let fine = self.fr as f64 * self.fs / (2.0 * std::f64::consts::PI);
         self.carrier_hz = self.coarse_hz + off;
         // the Costas loop is off by more than it can pull in: hand it the estimate
-        if (off - fine).abs() > 0.02 * self.baud {
+        if (off - fine).abs() > self.set.jump * self.baud {
             self.coarse_hz += off;
             self.nco.set(self.coarse_hz, self.fs);
             self.fr = 0.0;
@@ -208,7 +239,7 @@ impl BpskDemod {
     fn sample(&mut self, v: Complex32) {
         // AGC to unit power
         let p = v.norm_sqr();
-        self.agc += (p - self.agc) * (1.0 / (self.sps as f32 * 20.0));
+        self.agc += (p - self.agc) * (1.0 / (self.sps as f32 * self.set.agc as f32));
         let v = v / self.agc.max(1e-20).sqrt();
         // Costas
         let (sn, cs) = self.ph.sin_cos();
@@ -301,24 +332,75 @@ pub struct BpskFrame {
     pub corrected: usize,
 }
 
-pub struct BpskDecoder {
-    pub demod: BpskDemod,
-    framing: BpskFraming,
+/// One demodulator with its deframer
+struct Branch {
+    demod: BpskDemod,
     hdlc: Option<G3ruhDecoder>,
     concat: Option<ConcatDeframer>,
-    pub frames: VecDeque<BpskFrame>,
-    pub count: u64,
-    pub bad: u64,
-    fs_in: f64,
+    bad: u64,
 }
 
-impl BpskDecoder {
-    pub fn new(fs: f64, baud: f64, framing: BpskFraming) -> Self {
+impl Branch {
+    fn new(fs: f64, baud: f64, framing: BpskFraming, set: Loops) -> Self {
         let (hdlc, concat) = match framing {
             BpskFraming::G3ruhHdlc => (Some(G3ruhDecoder::with_params(baud * 4.0, baud, 0.55, 0.1)), None),
             BpskFraming::Concat(p) => (None, Some(ConcatDeframer::new(p))),
         };
-        BpskDecoder { demod: BpskDemod::new(fs, baud), framing, hdlc, concat, frames: VecDeque::new(), count: 0, bad: 0, fs_in: fs }
+        Branch { demod: BpskDemod::with(fs, baud, set), hdlc, concat, bad: 0 }
+    }
+
+    /// Frames in `x`; None = end of the recording: the Viterbi decoder gives out what it still holds
+    fn process(&mut self, x: Option<&[Complex32]>) -> Vec<BpskFrame> {
+        let mut out = Vec::new();
+        self.demod.syms.clear();
+        if let Some(x) = x {
+            self.demod.process(x);
+        }
+        if let Some(h) = self.hdlc.as_mut() {
+            for &s in &self.demod.syms {
+                h.push_line_bit((s > 0.0) as u8);
+            }
+            out.extend(h.frames.drain(..).map(|f| BpskFrame { data: f.data, ax25: f.ax25, corrected: 0 }));
+            self.bad = h.bad_crc;
+        }
+        if let Some(c) = self.concat.as_mut() {
+            c.push(&self.demod.syms);
+            if x.is_none() {
+                c.flush();
+            }
+            out.extend(c.frames.drain(..).map(|f| BpskFrame { data: f.data, ax25: None, corrected: f.corrected }));
+            self.bad = c.bad;
+        }
+        out
+    }
+}
+
+/// Two demodulators side by side: one locks quickly, the other holds weak signals. A frame that both
+/// get counts once.
+pub struct BpskDecoder {
+    branches: [Branch; 2],
+    framing: BpskFraming,
+    pub frames: VecDeque<BpskFrame>,
+    pub count: u64,
+    pub bad: u64,
+    fs_in: f64,
+    /// Samples so far; (sample, branch, data) of the last frames
+    at: u64,
+    recent: VecDeque<(u64, usize, Vec<u8>)>,
+}
+
+impl BpskDecoder {
+    pub fn new(fs: f64, baud: f64, framing: BpskFraming) -> Self {
+        BpskDecoder {
+            branches: [QUICK, weak()].map(|l| Branch::new(fs, baud, framing, l)),
+            framing,
+            frames: VecDeque::new(),
+            count: 0,
+            bad: 0,
+            fs_in: fs,
+            at: 0,
+            recent: VecDeque::new(),
+        }
     }
 
     pub fn rate(&self) -> f64 {
@@ -326,56 +408,53 @@ impl BpskDecoder {
     }
 
     pub fn baud(&self) -> f64 {
-        self.demod.baud
+        self.demod().baud
     }
 
     pub fn framing(&self) -> BpskFraming {
         self.framing
     }
 
+    /// The demodulator that saw the carrier last (for the display)
+    pub fn demod(&self) -> &BpskDemod {
+        let [a, b] = &self.branches;
+        if b.demod.since_seen < a.demod.since_seen { &b.demod } else { &a.demod }
+    }
+
     /// End of a recording: let the Viterbi decoder give out what it still holds
     pub fn flush(&mut self) {
-        if let Some(c) = self.concat.as_mut() {
-            c.flush();
-        }
-        self.collect(Vec::new());
+        self.run(None);
     }
 
     pub fn process_iq(&mut self, x: &[Complex32]) {
-        self.demod.process(x);
-        if self.demod.syms.is_empty() {
-            return;
+        // in short pieces, so that the same frame of both comes at nearly the same time
+        for c in x.chunks((0.1 * self.fs_in) as usize + 1) {
+            self.at += c.len() as u64;
+            self.run(Some(c));
         }
-        let syms = std::mem::take(&mut self.demod.syms);
-        self.collect(syms);
     }
 
-    fn collect(&mut self, syms: Vec<f32>) {
-        if let Some(h) = self.hdlc.as_mut() {
-            for &s in &syms {
-                h.push_line_bit((s > 0.0) as u8);
-            }
-            for f in h.frames.drain(..) {
-                self.count += 1;
-                self.frames.push_back(BpskFrame { data: f.data, ax25: f.ax25, corrected: 0 });
-            }
-            self.bad = h.bad_crc;
+    fn run(&mut self, x: Option<&[Complex32]>) {
+        let near = (400.0 / self.baud() * self.fs_in).max(0.3 * self.fs_in) as u64;
+        while self.recent.front().is_some_and(|r| r.0 + near < self.at) {
+            self.recent.pop_front();
         }
-        if let Some(c) = self.concat.as_mut() {
-            c.push(&syms);
-            // (flush() comes here with no symbols)
-            for f in c.frames.drain(..) {
+        for (k, b) in self.branches.iter_mut().enumerate() {
+            for f in b.process(x) {
+                // the other one had it: the same frame, not one sent again
+                if let Some(p) = self.recent.iter().position(|r| r.1 != k && r.2 == f.data) {
+                    self.recent.remove(p);
+                    continue;
+                }
+                self.recent.push_back((self.at, k, f.data.clone()));
                 self.count += 1;
-                self.frames.push_back(BpskFrame { data: f.data, ax25: None, corrected: f.corrected });
+                self.frames.push_back(f);
             }
-            self.bad = c.bad;
         }
+        self.bad = self.branches.iter().map(|b| b.bad).min().unwrap_or(0);
         while self.frames.len() > 100 {
             self.frames.pop_front();
         }
-        let mut s = syms;
-        s.clear();
-        self.demod.syms = s;
     }
 }
 

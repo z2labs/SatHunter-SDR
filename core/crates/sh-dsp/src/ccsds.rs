@@ -150,9 +150,16 @@ pub fn rs_encode(data: &[u8]) -> [u8; NROOTS] {
 /// Decode a (shortened) codeword in place: `cw` = data + 32 parity bytes, at most 255 bytes,
 /// conventional basis. Returns the number of corrected bytes, or None when it cannot be decoded.
 pub fn rs_decode(cw: &mut [u8]) -> Option<usize> {
+    rs_decode_erasures(cw, &[])
+}
+
+/// `rs_decode` with the positions of bytes known to be doubtful: each costs one parity byte, an
+/// unknown error two (at most 32 together). Returns the bytes located, erased ones included.
+pub fn rs_decode_erasures(cw: &mut [u8], erased: &[usize]) -> Option<usize> {
     let g = gf();
     let n = cw.len();
-    if !(NROOTS + 1..=NN).contains(&n) {
+    let ne = erased.len();
+    if !(NROOTS + 1..=NN).contains(&n) || ne > NROOTS || erased.iter().any(|&k| k >= n) {
         return None;
     }
     let pad = NN - n;
@@ -174,14 +181,21 @@ pub fn rs_decode(cw: &mut [u8]) -> Option<usize> {
     // Berlekamp-Massey: lambda(x) = prod (1 - X_e x)
     let mut lambda = [0u8; NROOTS + 1];
     let mut b = [0u8; NROOTS + 1];
+    // starts from the erasures' locator
     lambda[0] = 1;
-    b[0] = 1;
-    let mut l = 0usize;
+    for (j, &k) in erased.iter().enumerate() {
+        let x = g.alpha[(PRIM * (NN - 1 - (pad + k))) % NN];
+        for i in (1..=j + 1).rev() {
+            lambda[i] ^= gmul(g, lambda[i - 1], x);
+        }
+    }
+    b.copy_from_slice(&lambda);
+    let mut l = ne;
     let mut m = 1usize;
     let mut bd = 1u8;
-    for r in 0..NROOTS {
+    for r in ne..NROOTS {
         let mut d = s[r];
-        for i in 1..=l {
+        for i in 1..=l.min(r) {
             d ^= gmul(g, lambda[i], s[r - i]);
         }
         if d == 0 {
@@ -193,8 +207,8 @@ pub fn rs_decode(cw: &mut [u8]) -> Option<usize> {
         for i in 0..=NROOTS - m {
             lambda[i + m] ^= gmul(g, coef, b[i]);
         }
-        if 2 * l <= r {
-            l = r + 1 - l;
+        if 2 * l <= r + ne {
+            l = r + 1 + ne - l;
             b = t;
             bd = d;
             m = 1;
@@ -203,7 +217,7 @@ pub fn rs_decode(cw: &mut [u8]) -> Option<usize> {
         }
     }
     let deg = (0..=NROOTS).rev().find(|&i| lambda[i] != 0).unwrap_or(0);
-    if deg == 0 || deg != l || deg > NROOTS / 2 {
+    if deg == 0 || deg != l || 2 * deg > NROOTS + ne {
         return None;
     }
     // Omega(x) = S(x) lambda(x) mod x^NROOTS
@@ -688,6 +702,36 @@ impl AsmGolayDeframer {
 // ---------------------------------------------------------------------------------------------
 // CCSDS concatenated: Viterbi -> (differential) -> ASM -> descramble -> RS
 
+/// An AX100 frame (scrambled bits after the Golay header) with the help of the detector's bit
+/// reliabilities: when the code alone fails, the least reliable bytes are given up as erasures, more
+/// and more of them (generalised minimum distance decoding, Forney 1966).
+pub fn ax100_body(bits: &[u8], rel: &[f32], max_erase: usize) -> Option<Vec<u8>> {
+    let len = bits.len() / 8;
+    let mut pkt = pack(&bits[..len * 8]);
+    for (d, s) in pkt.iter_mut().zip(scrambler_sequence(len)) {
+        *d ^= s;
+    }
+    let raw = pkt.clone();
+    if rs_decode(&mut pkt).is_some() {
+        pkt.truncate(len - NROOTS);
+        return Some(pkt);
+    }
+    if max_erase < 2 {
+        return None;
+    }
+    let byte: Vec<f32> = rel[..len * 8].chunks(8).map(|c| c.iter().cloned().fold(f32::MAX, f32::min)).collect();
+    let mut order: Vec<usize> = (0..len).collect();
+    order.sort_by(|&a, &b| byte[a].total_cmp(&byte[b]));
+    for ne in (4..=max_erase.min(len)).step_by(4) {
+        let mut p = raw.clone();
+        if rs_decode_erasures(&mut p, &order[..ne]).is_some() {
+            p.truncate(len - NROOTS);
+            return Some(p);
+        }
+    }
+    None
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ConcatParams {
     pub code: ConvCode,
@@ -1005,6 +1049,34 @@ mod libfec_vectors {
                 bits.iter().for_each(|b| d.push_bit(b ^ inv));
                 assert_eq!(d.frames.len(), 1, "sync {sync:08x} inverted {inv}");
                 assert_eq!(d.frames[0].data, payload);
+            }
+        }
+    }
+
+    #[test]
+    fn rs_with_erasures_corrects_more() {
+        let mut seed = 7u64;
+        let mut u = |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        for len in [60usize, 143, 223] {
+            for (ne, t) in [(0usize, 16usize), (4, 14), (12, 10), (20, 6), (32, 0)] {
+                let mut cw: Vec<u8> = (0..len).map(|_| u(256) as u8).collect();
+                let par = rs_encode(&cw);
+                cw.extend_from_slice(&par);
+                let mut pos: Vec<usize> = (0..cw.len()).collect();
+                for i in 0..ne + t {
+                    let j = i + u(pos.len() - i);
+                    pos.swap(i, j);
+                }
+                let mut r = cw.clone();
+                for (i, &p) in pos[..ne + t].iter().enumerate() {
+                    // an erased byte may also happen to be right
+                    r[p] ^= if i < ne && i % 3 == 0 { 0 } else { 1 + u(255) as u8 };
+                }
+                assert!(rs_decode_erasures(&mut r, &pos[..ne]).is_some() || ne + t == 0, "len {len} ne {ne} t {t}");
+                assert_eq!(r, cw, "len {len} ne {ne} t {t}");
             }
         }
     }

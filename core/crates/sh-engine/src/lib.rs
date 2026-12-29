@@ -3315,8 +3315,8 @@ fn bpsk_status(i: &Inner, c: &Config) -> Value {
         "on": c.bpsk, "baud": c.bpsk_baud, "framing": c.bpsk_framing,
         "count": d.map(|d| d.count).unwrap_or(0), "bad": d.map(|d| d.bad).unwrap_or(0),
         // carrier: where the acquisition last saw it (Hz from the VFO) and how strong its line was
-        "locked": d.map(|d| d.demod.since_seen < (d.demod.rate() as u64)).unwrap_or(false),
-        "carrier_hz": d.map(|d| d.demod.carrier_hz).unwrap_or(0.0), "line_db": d.map(|d| d.demod.acq_db).unwrap_or(0.0),
+        "locked": d.map(|d| d.demod().since_seen < (d.demod().rate() as u64)).unwrap_or(false),
+        "carrier_hz": d.map(|d| d.demod().carrier_hz).unwrap_or(0.0), "line_db": d.map(|d| d.demod().acq_db).unwrap_or(0.0),
     })
 }
 

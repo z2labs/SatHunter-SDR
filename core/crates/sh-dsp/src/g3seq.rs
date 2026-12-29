@@ -4,6 +4,7 @@
 //! The detector takes about 60 ms of a fast core for half a second of 9k6, so the cutting
 //! ([`Cutter`], in the DSP thread) and the decoding ([`decode`], on a thread of its own) are apart.
 use crate::fsk9600::RawFrame;
+use crate::tune::tune;
 use crate::Complex32;
 use rustfft::FftPlanner;
 
@@ -84,7 +85,7 @@ fn centre(p: &Piece) -> Option<f64> {
             best = best.max(s / w as f32);
         }
     }
-    if best < 1.45 * noise {
+    if best < tune!("g_sig", 1.45) as f32 * noise {
         return None;
     }
     let mut over: Vec<(f64, f64)> = (0..N).filter(|&k| hz(k).abs() < reach).map(|k| (hz(k), (psd[k] - noise).max(0.0) as f64)).collect();
@@ -98,7 +99,7 @@ fn centre(p: &Piece) -> Option<f64> {
 /// one: frames that are not AX.25 need a second sign (see `confirm_raw` in the engine).
 pub fn decode(p: &Piece) -> Vec<RawFrame> {
     let Some(f) = centre(p) else { return Vec::new() };
-    for h in [0.5, 0.667] {
+    for h in [tune!("g_h1", 0.5), tune!("g_h2", 0.527)] {
         let out = crate::gfsk::decode_g3ruh(&p.iq, p.fs, p.baud, f, h);
         if out.iter().any(|f| f.data.len() >= 16) {
             return out;
