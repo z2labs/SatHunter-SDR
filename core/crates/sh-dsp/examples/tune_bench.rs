@@ -36,16 +36,18 @@ fn decode(kind: &str, x: &[Complex32], fs: f64, baud: f64) -> BTreeSet<Vec<u8>> 
                 "ax100" => G3ruhDecoder::ax100_asm,
                 _ => G3ruhDecoder::hors38k4,
             };
+            // as the app: a packet with repaired bits counts only when it begins like a real one
+            let real = |f: &sh_dsp::fsk9600::RawFrame| kind != "geoscan" || f.fixed == 0 || sh_dsp::geoscan_tm::plausible(&f.data);
             let mut ch = sh_dsp::channel::Channel::new(fs, 0.0, FskIqDecoder::channel_bw(baud), 48_000.0);
             let mut d = FskIqDecoder::build(ch.rate(), baud, mk);
             for b in blocks {
                 out.clear();
                 ch.process(b, &mut tmp, &mut out);
                 d.process_iq(&out);
-                got.extend(d.frames.drain(..).map(|f| f.data));
+                got.extend(d.frames.drain(..).filter(real).map(|f| f.data));
             }
             d.process_iq(&vec![Complex32::new(0.0, 0.0); (0.05 * ch.rate()) as usize]);
-            got.extend(d.frames.drain(..).map(|f| f.data));
+            got.extend(d.frames.drain(..).filter(real).map(|f| f.data));
         }
         "g3ruh" => {
             // the FM discriminator's decoder and the sequence detector beside it

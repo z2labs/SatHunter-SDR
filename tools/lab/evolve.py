@@ -3,6 +3,7 @@
 
     evolve.py prepare RECORDINGS_DIR WORK     cut the channels, find what decodes, choose noise levels
     evolve.py run WORK --until 07:00          evolve every kind of signal in turn
+    evolve.py redo OLD_WORK WORK KIND         cases of one kind again, from the channels already cut
     evolve.py final WORK                      best against the present decoder on the held-out satellites
 
 Each decoder kind has a genome: thresholds, filter widths, loop constants, and switches for the
@@ -207,6 +208,16 @@ def prepare(rec, work):
     for c in [c for c in cases if isinstance(c, str)]:
         log(work, "skipped " + c)
     cases = [c for c in cases if not isinstance(c, str)]
+    known(work, cases)
+
+
+def redo(old, work, kind):
+    """The cases of one kind again from the channels of an earlier `prepare` (after a change in the bench)"""
+    os.makedirs(os.path.join(work, "tmp"), exist_ok=True)
+    known(work, [c for c in json.load(open(os.path.join(old, "cases.json"))) if c["kind"] == kind])
+
+
+def known(work, cases):
     # what decodes at all, with the present decoder or with every variant on
     todo = []
     for c in cases:
@@ -401,6 +412,8 @@ if __name__ == "__main__":
     a = sys.argv[1:]
     if a[0] == "prepare":
         prepare(a[1], a[2])
+    elif a[0] == "redo":
+        redo(a[1], a[2], a[3])
     elif a[0] == "run":
         run(a[1], a[a.index("--until") + 1])
     else:
