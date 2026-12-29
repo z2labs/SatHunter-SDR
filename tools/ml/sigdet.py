@@ -153,9 +153,9 @@ def synth(kind):
     k = kind == 1                                                       # BPSK
     if k.any():
         m = int(k.sum())
-        baud = torch.tensor([1200., 2400., 9600.], device=dev)[torch.randint(3, (m,), device=dev)][:, None]
+        baud = torch.tensor([1200., 2400., 4800., 9600., 19200.], device=dev)[torch.randint(5, (m,), device=dev)][:, None]
         bits = (torch.rand(m, T, device=dev) < 0.5).float() * 2 - 1
-        s = lowpass(torch.gather(bits, 1, (t * baud / FS).long()).to(torch.complex64), (baud * u(m, 0.55, 0.9))[:, 0])
+        s = lowpass(torch.gather(bits, 1, (t * baud / FS).long()).to(torch.complex64), (baud * u(m, 0.5, 1.2))[:, 0])
         out[k] = s / s.abs().pow(2).mean(1, keepdim=True).sqrt()
     k = kind == 2                                                       # Morse
     if k.any():
@@ -202,7 +202,7 @@ def noise_density(y):
     return s.flatten(1).median(1).values / np.log(2) / w * (10000 / FS)
 
 
-def mix(bg, n, snr=None, frac=0.6, kind=None):
+def mix(bg, n, snr=None, frac=0.6, kind=None, spurs=False):
     """(IQ, labels, SNR in 10 kHz): share `frac` of the windows gets a signal"""
     y = bg.draw(n)
     lab = torch.zeros(n, len(KINDS), device=dev)
@@ -213,6 +213,13 @@ def mix(bg, n, snr=None, frac=0.6, kind=None):
     db = db - (kind == 2) * 8.0                                          # a narrow one shows earlier
     a = (noise_density(y) * 10 ** (db / 10)).sqrt()
     y = y + s * (a * has)[:, None]
+    if spurs:                                                            # steady carriers of the receiver and of the house: no signal
+        t = torch.arange(T, device=dev)[None].float() / FS
+        for _ in range(2):
+            on = torch.rand(n, device=dev) < 0.25
+            c = torch.exp(2j * np.pi * (u(n, -23000, 23000) * t + 0.5 * u(n, -60, 60) * t ** 2 + torch.rand(n, 1, device=dev)))
+            w = torch.where(torch.rand(n, 1, device=dev) < 0.3, 1 + u(n, 0, 0.5) * torch.sin(2 * np.pi * (u(n, 40, 400) * t)), torch.ones(n, 1, device=dev))
+            y = y + c * w * ((noise_density(y) * 10 ** (u(n, -20, 8)[:, 0] / 10)).sqrt() * on)[:, None]
     lab[has, kind[has]] = 1
     return y, lab, db
 
@@ -258,7 +265,7 @@ def scores(net, make, n, bs=128):
     a, b = [], []
     for _ in range(0, n, bs):
         y = make(bs)
-        a.append(net(y).amax(1)); b.append(energy(y))
+        a.append(net(y)); b.append(energy(y))
     return torch.cat(a), torch.cat(b)
 
 
@@ -267,14 +274,15 @@ def evaluate(work, net, full=False):
     net.eval()
     bg = Backgrounds(os.path.join(work, "bg_test.pt"))
     torch.manual_seed(1)
-    n0, e0 = scores(net, bg.draw, 12000 if full else 4000)
-    tn, te = n0.quantile(0.99).item(), e0.quantile(0.99).item()           # 1 % false alarms on real background
-    res = {"threshold": tn, "energy_threshold_db": te, "synthetic": {}, "real": {}}
+    n0, e0 = scores(net, bg.draw, 24000 if full else 12000)
+    tn = torch.stack([n0[:, i].quantile(1 - 0.01 / len(KINDS)) for i in range(len(KINDS))])       # 1 % false alarms on real
+    te = e0.quantile(0.99).item()                                       # background, a fifth for each kind
+    res = {"threshold": tn.tolist(), "false_alarms": (n0 > tn).any(1).float().mean().item(), "energy_threshold_db": te, "synthetic": {}, "real": {}}
     for k, name in enumerate(KINDS):
         rows = []
         for snr in range(-9, 13, 3 if not full else 1):
             a, b = scores(net, lambda n: mix(bg, n, snr, 1.0, k)[0], 1024 if full else 384)
-            rows.append((snr, (a > tn).float().mean().item(), (b > te).float().mean().item()))
+            rows.append((snr, (a > tn).any(1).float().mean().item(), (b > te).float().mean().item()))
         res["synthetic"][name] = rows
     # real signals: windows that hold one (the energy detector sees it clearly), then noise on top
     real = torch.load(os.path.join(work, "real.pt"))
@@ -287,17 +295,17 @@ def evaluate(work, net, full=False):
         w = w[e > te + 2][:48]
         nd = noise_density(w)
         g = res["real"].setdefault(r["kind"], {})
-        for add in range(0, 13, 2):
+        for add in range(0, 17, 2):
             sig = (nd / (10000 / FS) * (10 ** (add / 10) - 1)).sqrt()[:, None]
             y = torch.cat([w + sig * torch.randn_like(w) for _ in range(4)])
             pick = g.setdefault(add, [0, 0, 0])
-            pick[0] += len(y); pick[1] += (net(y).amax(1) > tn).sum().item(); pick[2] += (energy(y) > te).sum().item()
+            pick[0] += len(y); pick[1] += (net(y) > tn).any(1).sum().item(); pick[2] += (energy(y) > te).sum().item()
     net.train()
     return res
 
 
 def show(r, out=print):
-    out(f"thresholds (1 % false alarms on background of another day): net {r['threshold']:.2f}, energy {r['energy_threshold_db']:.1f} dB")
+    out(f"thresholds (1 % false alarms on background of another day): net {' '.join(f'{v:.1f}' for v in r['threshold'])} ({100 * r['false_alarms']:.2f} %), energy {r['energy_threshold_db']:.1f} dB")
     for k, rows in r["synthetic"].items():
         out(f"  {k:5} " + "  ".join(f"{s:+d}dB {100 * a:.0f}/{100 * b:.0f}" for s, a, b in rows) + "   (% found: net/energy)")
     for k, g in r["real"].items():
@@ -319,7 +327,7 @@ def train(work, until):
         for g in opt.param_groups:
             g["lr"] = 2e-3 * min(1, step / 500) * (0.02 + 0.98 * 0.5 * (1 + np.cos(np.pi * q)))
         with torch.no_grad():
-            y, lab, db = mix(bg, 96)
+            y, lab, db = mix(bg, 96, spurs=True)
             # signals nobody could find teach nothing
             wt = torch.where((lab.sum(1) > 0) & (db < -8), 0.3, 1.0)
         l = (F.binary_cross_entropy_with_logits(net(y), lab, reduction="none").mean(1) * wt).mean()
@@ -334,7 +342,7 @@ def train(work, until):
         if step in (300, 1500) or time.time() - last > 1500:
             last = time.time()
             r = evaluate(work, ema)
-            s = np.mean([a for rows in r["synthetic"].values() for _, a, _ in rows])
+            s = 0.5 * np.mean([a for rows in r["synthetic"].values() for _, a, _ in rows]) + 0.5 * np.mean([v[1] / v[0] for g in r["real"].values() for v in g.values()])
             torch.save({"net": ema.state_dict(), "step": step, "res": r}, os.path.join(work, "last.pt"))
             if s > best:
                 best = s
