@@ -10,6 +10,8 @@ The phone and the antenna are left outside. This program, on a PC in the same ne
    satellites send only a short burst every 30 - 60 s, which a sweep misses);
 3. records IQ clips and looks for a signal in each: stays while there is one, otherwise sweeps again;
 4. pins the satellites in PIN_SATS for their whole pass.
+AZ=270-90 (environment): the antenna sees only these azimuths (a window); a satellite that is not heard is
+tried only there.
 Clips without any signal are deleted (not for pinned satellites). Stop it with a file OUTDIR/STOP.
 """
 import json, os, re, socket, struct, subprocess, sys, time, urllib.request
@@ -21,7 +23,7 @@ os.makedirs(out, exist_ok=True)
 BASE = "http://%s:8765" % ip
 STOP = os.path.join(out, "STOP")
 T_END = time.mktime(time.strptime(end, "%Y-%m-%dT%H:%M"))
-CLIP, MAX_GB = 20, 60.0
+CLIP, MAX_GB = 20, float(os.environ.get("MAX_GB", 60))
 CENTRES = (435.85e6, 437.45e6)
 seen_app = [None]  # version the phone reported last
 asked = [0.0]  # when a satellite data update was last asked for
@@ -36,6 +38,16 @@ if os.name == "nt":
 
 # field tests recorded on the phone itself (its app's own folder): needs no Wi-Fi
 PHONE_DIR = "/data/user/0/io.z2labs.sathunter/files/fieldtests"
+
+AZ = [float(a) for a in os.environ["AZ"].split("-")] if os.environ.get("AZ") else None
+
+
+def in_view(az):
+    if AZ is None or az is None:
+        return True
+    a, b = AZ
+    return a <= az <= b if a <= b else az >= a or az <= b
+
 
 saved = 0
 seen = 0
@@ -341,7 +353,7 @@ while running():
         if found:
             m, why = found[0][1], "heard %.1f dB" % found[0][2]
         else:
-            up = [m for m in up if time.time() - tried.get(m["norad"], 0) > 420 and m["el"] > 12]
+            up = [m for m in up if time.time() - tried.get(m["norad"], 0) > 420 and m["el"] > 12 and in_view(m.get("az"))]
             if not up:
                 time.sleep(20)
                 continue
