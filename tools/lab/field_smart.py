@@ -42,9 +42,12 @@ PHONE_DIR = "/data/user/0/io.z2labs.sathunter/files/fieldtests"
 AZ = [float(a) for a in os.environ["AZ"].split("-")] if os.environ.get("AZ") else None
 
 
-def in_view(az):
-    if AZ is None or az is None:
+def in_view(m):
+    """Roughly: a satellite is on the side where it rises until the middle of its pass, then where it sets"""
+    r = next((r["pass"] for r in _list[1] if r["norad"] == m["norad"]), None)
+    if AZ is None or r is None:
         return True
+    az = r["aos_az"] if time.time() < r["tmax"] else r["los_az"]
     a, b = AZ
     return a <= az <= b if a <= b else az >= a or az <= b
 
@@ -353,7 +356,7 @@ while running():
         if found:
             m, why = found[0][1], "heard %.1f dB" % found[0][2]
         else:
-            up = [m for m in up if time.time() - tried.get(m["norad"], 0) > 420 and m["el"] > 12 and in_view(m.get("az"))]
+            up = [m for m in up if time.time() - tried.get(m["norad"], 0) > 420 and m["el"] > 12 and in_view(m)]
             if not up:
                 time.sleep(20)
                 continue
