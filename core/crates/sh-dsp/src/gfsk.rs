@@ -290,17 +290,17 @@ pub fn decode(x: &[Complex32], fs: f64, baud: f64, hint: f64, max_hz: f64, pk: &
     }
     let syn: Vec<Vec<u16>> = pk.sizes.iter().map(|&s| syndromes(s, pk.crc)).collect();
     let f0 = preamble_centre(x, fs, baud, max_hz);
-    let t = Templates::new(tune!("c_h", 1.0), tune!("c_bt", 1.0));
+    let t = Templates::new(tune!("c_h", 1.0), tune!("c_bt", 0.503));
     for f in [f0, hint] {
         if f == hint && (hint - f0).abs() < 0.015 * baud {
             continue;
         }
-        let y = resample(x, fs, baud, f, tune!("c_cut", 0.73) * baud);
+        let y = resample(x, fs, baud, f, tune!("c_cut", 0.88) * baud);
         // (bit position, data, wrong bits corrected, votes)
         let mut cand: Vec<(usize, Vec<u8>, usize, usize)> = Vec::new();
-        for (turn, df) in [0.0, -0.004, 0.004, -0.008, 0.008].into_iter().map(|d| d * tune!("c_df", 1.0)).enumerate() {
+        for (turn, df) in [0.0, -0.004, 0.004, -0.008, 0.008].into_iter().map(|d| d * tune!("c_df", 1.367)).enumerate() {
             let mut seen = false;
-            for keep in [tune!("c_keep1", 0.9) as f32, tune!("c_keep2", 0.8) as f32] {
+            for keep in [tune!("c_keep1", 0.9) as f32, tune!("c_keep2", 0.78) as f32] {
                 for ph in 0..N.min(y.len()) {
                     let (mut bits, mut rel, mut ev) = viterbi_events(&y[ph..], &t, keep, (2.0 * PI * df) as f32);
                     let n = cand.len();
@@ -640,7 +640,7 @@ fn deframe(bits: &[u8], rel: &[f32], ev: &[Event], pk: &Packet, syn: &[Vec<u16>]
             if s != 0 {
                 let mut w: Vec<usize> = (0..size * 8).collect();
                 // bits the CRC may correct: the least reliable ones
-                let weak = tune!("c_weak", 10.0) as usize;
+                let weak = tune!("c_weak", 9.0) as usize;
                 w.select_nth_unstable_by(weak, |&i, &j| rel[a + i].total_cmp(&rel[a + j]));
                 w.truncate(weak);
                 'o: for (n, &i) in w.iter().enumerate() {
