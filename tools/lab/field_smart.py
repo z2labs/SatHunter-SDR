@@ -105,7 +105,10 @@ def find_phone():
         ips += re.findall(r"0\.0\.0\.0\s+0\.0\.0\.0\s+(\d+\.\d+\.\d+\.\d+)", t) + re.findall(r"default via (\S+)", t)
     except OSError:
         pass
-    nets = {a.rsplit(".", 1)[0] for a in socket.gethostbyname_ex(socket.gethostname())[2] if a.startswith(("192.168.", "172."))}
+    own = socket.gethostbyname_ex(socket.gethostname())[2]
+    if os.name != "nt":  # Debian and Ubuntu give 127.0.1.1 for their own name
+        own = re.findall(r"inet (\d+\.\d+\.\d+\.\d+)", subprocess.run(["ip", "-4", "addr"], capture_output=True, text=True).stdout)
+    nets = {a.rsplit(".", 1)[0] for a in own if a.startswith(("192.168.", "172."))}
 
     def is_open(a):
         with socket.socket() as s:
