@@ -290,56 +290,64 @@ pub fn decode(x: &[Complex32], fs: f64, baud: f64, hint: f64, max_hz: f64, pk: &
     }
     let syn: Vec<Vec<u16>> = pk.sizes.iter().map(|&s| syndromes(s, pk.crc)).collect();
     let f0 = preamble_centre(x, fs, baud, max_hz);
-    let t = Templates::new(tune!("c_h", 1.0), tune!("c_bt", 0.503));
+    // the narrow pulse gets more frames on the whole, the wide one some weak packets the other loses
+    let shapes = [tune!("c_bt", 0.503), tune!("c_bt2", 1.0)].map(|bt| Templates::new(tune!("c_h", 1.0), bt));
     for f in [f0, hint] {
         if f == hint && (hint - f0).abs() < 0.015 * baud {
             continue;
         }
         let y = resample(x, fs, baud, f, tune!("c_cut", 0.88) * baud);
-        // (bit position, data, wrong bits corrected, votes)
-        let mut cand: Vec<(usize, Vec<u8>, usize, usize)> = Vec::new();
-        for (turn, df) in [0.0, -0.004, 0.004, -0.008, 0.008].into_iter().map(|d| d * tune!("c_df", 1.367)).enumerate() {
-            let mut seen = false;
-            for keep in [tune!("c_keep1", 0.9) as f32, tune!("c_keep2", 0.78) as f32] {
-                for ph in 0..N.min(y.len()) {
-                    let (mut bits, mut rel, mut ev) = viterbi_events(&y[ph..], &t, keep, (2.0 * PI * df) as f32);
-                    let n = cand.len();
-                    let sync = deframe(&bits, &rel, &ev, pk, &syn, &mut cand);
-                    seen |= sync;
-                    if sync && cand.len() == n && tune!("c_iter", 0.0) >= 1.0 {
-                        let rot = -2.0 * PI * df / N as f64;
-                        let mut z: Vec<Complex32> = y[ph..].iter().enumerate().map(|(i, v)| v * Complex32::from_polar(1.0, (rot * i as f64) as f32)).collect();
-                        for _ in 0..tune!("c_iter", 0.0) as usize {
-                            z = rephase(&z, &bits, &t, tune!("c_win", 16.0) as usize);
-                            (bits, rel, ev) = viterbi_events(&z, &t, tune!("c_keep3", 0.96) as f32, 0.0);
-                            deframe(&bits, &rel, &ev, pk, &syn, &mut cand);
+        for t in &shapes {
+            // (bit position, data, wrong bits corrected, votes)
+            let mut any = false;
+            let mut cand: Vec<(usize, Vec<u8>, usize, usize)> = Vec::new();
+            for (turn, df) in [0.0, -0.004, 0.004, -0.008, 0.008].into_iter().map(|d| d * tune!("c_df", 1.367)).enumerate() {
+                let mut seen = false;
+                for keep in [tune!("c_keep1", 0.9) as f32, tune!("c_keep2", 0.78) as f32] {
+                    for ph in 0..N.min(y.len()) {
+                        let (mut bits, mut rel, mut ev) = viterbi_events(&y[ph..], t, keep, (2.0 * PI * df) as f32);
+                        let n = cand.len();
+                        let sync = deframe(&bits, &rel, &ev, pk, &syn, &mut cand);
+                        seen |= sync;
+                        if sync && cand.len() == n && tune!("c_iter", 0.0) >= 1.0 {
+                            let rot = -2.0 * PI * df / N as f64;
+                            let mut z: Vec<Complex32> = y[ph..].iter().enumerate().map(|(i, v)| v * Complex32::from_polar(1.0, (rot * i as f64) as f32)).collect();
+                            for _ in 0..tune!("c_iter", 0.0) as usize {
+                                z = rephase(&z, &bits, t, tune!("c_win", 16.0) as usize);
+                                (bits, rel, ev) = viterbi_events(&z, t, tune!("c_keep3", 0.96) as f32, 0.0);
+                                deframe(&bits, &rel, &ev, pk, &syn, &mut cand);
+                            }
                         }
                     }
+                    if !seen {
+                        break;
+                    }
                 }
-                if !seen {
+                any |= seen;
+                // no sync word near the estimate either side: not a packet
+                if !seen && turn == 2 {
+                    break;
+                }
+                if cand.iter().any(|c| c.2 == 0) {
                     break;
                 }
             }
-            // no sync word near the estimate either side: not a packet
-            if !seen && turn == 2 {
+            // the best reading at each place
+            cand.sort_by_key(|c| (c.2, std::cmp::Reverse(c.3)));
+            let mut taken: Vec<usize> = Vec::new();
+            for (at, data, fixed, _) in cand {
+                if taken.iter().any(|&a| a.abs_diff(at) < 64) {
+                    continue;
+                }
+                taken.push(at);
+                out.push(Found { data, fixed });
+            }
+            if !out.is_empty() {
+                return out;
+            }
+            if !any {
                 break;
             }
-            if cand.iter().any(|c| c.2 == 0) {
-                break;
-            }
-        }
-        // the best reading at each place
-        cand.sort_by_key(|c| (c.2, std::cmp::Reverse(c.3)));
-        let mut taken: Vec<usize> = Vec::new();
-        for (at, data, fixed, _) in cand {
-            if taken.iter().any(|&a| a.abs_diff(at) < 64) {
-                continue;
-            }
-            taken.push(at);
-            out.push(Found { data, fixed });
-        }
-        if !out.is_empty() {
-            break;
         }
     }
     out
