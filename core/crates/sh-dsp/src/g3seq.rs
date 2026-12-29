@@ -99,7 +99,7 @@ fn centre(p: &Piece) -> Option<f64> {
 /// one: frames that are not AX.25 need a second sign (see `confirm_raw` in the engine).
 pub fn decode(p: &Piece) -> Vec<RawFrame> {
     let Some(f) = centre(p) else { return Vec::new() };
-    for h in [tune!("g_h1", 0.5), tune!("g_h2", 0.667)] {
+    for h in [tune!("g_h1", 0.5), tune!("g_h2", 0.527)] {
         let out = crate::gfsk::decode_g3ruh(&p.iq, p.fs, p.baud, f, h);
         if out.iter().any(|f| f.data.len() >= 16) {
             return out;

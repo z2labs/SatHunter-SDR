@@ -84,8 +84,8 @@ impl G3ruhDecoder {
     pub fn with_rate(fs: f64, baud: f64) -> Self {
         // tuned on the phone's own discriminator (lab /fm recordings, 2026-11-07) and on SatNOGS
         // audio (testdata/satnogs): low-pass 0.55 x baud, clock gain 0.1; plus 0.7 / 0.05
-        let mut d = Self::with_params(fs, baud, tune!("g_lp1", 0.55), tune!("g_pll1", 0.1));
-        d.alt = Some(Box::new(Self::with_params(fs, baud, tune!("g_lp2", 0.7), tune!("g_pll2", 0.05))));
+        let mut d = Self::with_params(fs, baud, tune!("g_lp1", 0.6), tune!("g_pll1", 0.1));
+        d.alt = Some(Box::new(Self::with_params(fs, baud, tune!("g_lp2", 0.7), tune!("g_pll2", 0.025))));
         d
     }
 

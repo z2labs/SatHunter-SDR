@@ -358,16 +358,16 @@ pub fn decode_ax100(x: &[Complex32], fs: f64, baud: f64, hint: f64, max_hz: f64)
         if f == hint && (hint - f0).abs() < 0.015 * baud {
             continue;
         }
-        let y = resample(x, fs, baud, f, tune!("a_cut", 0.73) * baud);
-        for h in [tune!("a_h1", 0.667), tune!("a_h2", 0.5)] {
-            let t = Templates::new(h, tune!("a_bt", 0.5));
-            for (turn, df) in [0.0, -0.005, 0.005, -0.01, 0.01].into_iter().map(|d| d * tune!("a_df", 1.0)).enumerate() {
+        let y = resample(x, fs, baud, f, tune!("a_cut", 0.74) * baud);
+        for h in [tune!("a_h1", 0.67), tune!("a_h2", 0.5)] {
+            let t = Templates::new(h, tune!("a_bt", 0.74));
+            for (turn, df) in [0.0, -0.005, 0.005, -0.01, 0.01].into_iter().map(|d| d * tune!("a_df", 1.32)).enumerate() {
                 let mut seen = false;
                 for ph in 0..N.min(y.len()) {
                     let mut rot = (2.0 * PI * df) as f32;
-                    let mut keep = tune!("a_keep", 0.9) as f32;
+                    let mut keep = tune!("a_keep", 0.84) as f32;
                     let mut z = std::borrow::Cow::Borrowed(&y[ph..]);
-                    for again in 0..=tune!("a_iter", 0.0) as usize {
+                    for again in 0..=tune!("a_iter", 1.0) as usize {
                         let (bits, rel) = viterbi(&z, &t, keep, rot);
                         let (sync, failed, frames) = ax100_frames(&bits, &rel);
                         seen |= sync;
@@ -376,7 +376,7 @@ pub fn decode_ax100(x: &[Complex32], fs: f64, baud: f64, hint: f64, max_hz: f64)
                                 out.push(f);
                             }
                         }
-                        if !failed || again == tune!("a_iter", 0.0) as usize {
+                        if !failed || again == tune!("a_iter", 1.0) as usize {
                             break;
                         }
                         // (the turn of `rot` per symbol first, then what is left)
@@ -386,8 +386,8 @@ pub fn decode_ax100(x: &[Complex32], fs: f64, baud: f64, hint: f64, max_hz: f64)
                             z = w.into();
                             rot = 0.0;
                         }
-                        z = rephase(&z, &bits, &t, tune!("a_win", 16.0) as usize).into();
-                        keep = tune!("a_keep2", 0.96) as f32;
+                        z = rephase(&z, &bits, &t, tune!("a_win", 15.0) as usize).into();
+                        keep = tune!("a_keep2", 0.985) as f32;
                     }
                 }
                 if !out.is_empty() {
@@ -431,7 +431,7 @@ fn ax100_frames(bits: &[u8], rel: &[f32]) -> (bool, bool, Vec<Vec<u8>>) {
         }
         let r = k + 24..k + 24 + len * 8;
         let body: Vec<u8> = bits[r.clone()].iter().map(|b| b ^ inv).collect();
-        match ax100_body(&body, &rel[r.clone()], tune!("a_erase", 0.0) as usize) {
+        match ax100_body(&body, &rel[r.clone()], tune!("a_erase", 7.0) as usize) {
             Some(f) => {
                 out.push(f);
                 k = r.end;
@@ -465,7 +465,7 @@ pub fn decode_g3ruh(x: &[Complex32], fs: f64, baud: f64, hint: f64, h: f64) -> V
         bits.iter().for_each(|&b| d.push_line_bit(b));
         d.frames
     };
-    let (iter, weak) = (tune!("g_iter", 0.0) as usize, tune!("g_weak", 0.0) as usize);
+    let (iter, weak) = (tune!("g_iter", 1.0) as usize, tune!("g_weak", 11.0) as usize);
     // the readings with the clearest bits, for a second look
     let mut best: Vec<(f32, f64, usize, Vec<u8>, Vec<Event>)> = Vec::new();
     for df in DF.map(|d| d * tune!("g_df", 1.0)) {
@@ -490,8 +490,8 @@ pub fn decode_g3ruh(x: &[Complex32], fs: f64, baud: f64, hint: f64, h: f64) -> V
         let rot = -2.0 * PI * df / N as f64;
         let mut z: Vec<Complex32> = y[ph..].iter().enumerate().map(|(i, v)| v * Complex32::from_polar(1.0, (rot * i as f64) as f32)).collect();
         for _ in 0..iter {
-            z = rephase(&z, &b, &t, tune!("g_win", 16.0) as usize);
-            let (n, rel, ev) = viterbi_events(&z, &t, tune!("g_keep2", 0.96) as f32, 0.0);
+            z = rephase(&z, &b, &t, tune!("g_win", 23.0) as usize);
+            let (n, rel, ev) = viterbi_events(&z, &t, tune!("g_keep2", 0.968) as f32, 0.0);
             frames(&n).into_iter().for_each(|f| add(&mut out, f));
             if weak > 0 {
                 g3ruh_repair(&n, &by_bit(ev, &rel), weak).into_iter().for_each(|f| add(&mut out, f));
