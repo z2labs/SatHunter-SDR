@@ -114,7 +114,7 @@ def one2(a):
     """One recording: (day, backgrounds, frames)"""
     p, txt, seed = a
     x, fs, m = wav(p)
-    i16 = lambda z: torch.from_numpy(np.round(z.view(np.float32)).clip(-32767, 32767).astype(np.int16))
+    i16 = lambda z: np.round(z.view(np.float32)).clip(-32767, 32767).astype(np.int16)
     fr = {}
     for l in open(txt):
         v = l.split()
@@ -149,7 +149,8 @@ def prep2(rec, band, work):
     with Pool(4) as pool:
         for d, b, f in pool.imap_unordered(one2, jobs, chunksize=4):
             k = "test" if d == "1227" else "train"
-            bg[k] += b; real[k] += f
+            bg[k] += [torch.from_numpy(v) for v in b]
+            real[k] += [dict(q, iq=torch.from_numpy(q["iq"])) for q in f]
     rng = np.random.default_rng(7)
     for k, cap in (("train", 9000), ("test", 3500)):                     # seconds that fit the card
         rng.shuffle(bg[k])
