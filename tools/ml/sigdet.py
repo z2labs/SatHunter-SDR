@@ -4,6 +4,9 @@
     sigdet.py prep REC WORK        backgrounds and real signals from the recordings
     sigdet.py train WORK --until HH:MM
     sigdet.py eval WORK
+    sigdet.py prep2 REC BAND WORK  from all recordings and the frames `band_scan` found in them (BAND: its
+                                   text files): backgrounds without decoded frames, and every decoded frame as
+                                   a real training or test signal (27 December is the test day)
 
 Training: synthetic bursts and carriers (random rate, deviation, length, drift, fading) added to real
 background from the recordings, at a known signal to noise ratio. Test: background of another day and
@@ -101,6 +104,93 @@ def prep(rec, work):
         print(k, len(v), "channels", sum(len(a) for a in v) / 2 / FS, "s")
     torch.save(real, os.path.join(work, "real.pt"))
     print("real", len(real), {k: sum(r["kind"] == k for r in real) for k in ("ax100", "geoscan", "g3ruh", "bpsk", "asrtu")})
+
+
+SURE = {"geoscan": 0, "g3ruh": 0, "ax100": 0, "usp": 0, "bpsk2k4": 1, "asrtu": 1}       # decoder -> kind
+PRE = 1.4                                                              # s kept before a frame's end
+
+
+def one2(a):
+    """One recording: (day, backgrounds, frames)"""
+    p, txt, seed = a
+    x, fs, m = wav(p)
+    i16 = lambda z: torch.from_numpy(np.round(z.view(np.float32)).clip(-32767, 32767).astype(np.int16))
+    fr = {}
+    for l in open(txt):
+        v = l.split()
+        if len(v) == 5 and (v[3] == "1" or v[1] in ("ax100", "usp", "geoscan", "asrtu")):
+            fr.setdefault((v[4], round(float(v[2]) / 2)), []).append((float(v[0]), v[1], float(v[2])))
+    fr = [(float(np.median([q[0] for q in v])), v[0][1], v[0][2]) for v in fr.values()]
+    out = []
+    for f in sorted({round(q[0], -3) for q in fr}):
+        z = channel(x, fs, f)
+        for g, k, t in fr:
+            i = int((t - PRE) * FS)
+            if round(g, -3) == f and i >= 0 and i + int(1.6 * FS) <= len(z):
+                out.append({"kind": k, "rec": os.path.basename(p)[:-4], "iq": i16(z[i:i + int(1.6 * FS)])})
+    bg = []
+    if "center_hz" in m:
+        vfo = m.get("vfo_hz", m["center_hz"]) - m["center_hz"]
+        offs = [o for o in np.arange(-0.38 * fs, 0.38 * fs, 45000) if abs(o - vfo) > 45000 and abs(o) > 3000 and all(abs(o - q[0]) > 40000 for q in fr)]
+        np.random.default_rng(seed).shuffle(offs)
+        bg = [i16(channel(x[:2 * int(min(len(x) // 2, 60 * fs))], fs, float(o))) for o in offs[:2]]
+    return day(p, m), bg, out
+
+
+def prep2(rec, band, work):
+    from multiprocessing import Pool
+    os.makedirs(work, exist_ok=True)
+    jobs, seen = [], set()
+    for p in sorted(glob.glob(os.path.join(rec, "**", "*.wav"), recursive=True)):
+        b = os.path.basename(p)[:-4]
+        if b not in seen and os.path.exists(os.path.join(band, b + ".txt")):
+            seen.add(b); jobs.append((p, os.path.join(band, b + ".txt"), len(jobs)))
+    bg, real = {"train": [], "test": []}, {"train": [], "test": []}
+    with Pool(4) as pool:
+        for d, b, f in pool.imap_unordered(one2, jobs, chunksize=4):
+            k = "test" if d == "1227" else "train"
+            bg[k] += b; real[k] += f
+    rng = np.random.default_rng(7)
+    for k, cap in (("train", 9000), ("test", 3500)):                     # seconds that fit the card
+        rng.shuffle(bg[k])
+        n, keep = 0, []
+        for v in bg[k]:
+            if n < cap * FS * 2: keep.append(v); n += len(v)
+        torch.save(keep, os.path.join(work, f"bg_{k}.pt"))
+        torch.save(real[k], os.path.join(work, f"frames_{k}.pt"))
+        c = {}
+        for q in real[k]: c[q["kind"]] = c.get(q["kind"], 0) + 1
+        print(k, len(bg[k]), "channels,", round(n / 2 / FS), "s kept;", len(real[k]), "frames", c, flush=True)
+
+
+class Frames:
+    """Decoded frames of real satellites, made weaker"""
+    def __init__(self, path):
+        self.f = torch.load(path)
+        self.x = torch.stack([q["iq"].view(-1, 2) for q in self.f]).to(dev)
+        self.k = torch.tensor([SURE[q["kind"]] for q in self.f], device=dev)
+        n = {}                                                          # every decoder's frames weigh the same
+        for q in self.f: n[q["kind"]] = n.get(q["kind"], 0) + 1
+        self.p = torch.tensor([1.0 / n[q["kind"]] for q in self.f], device=dev)
+
+    def cut(self, i):
+        """The window holds the last 0.3 s before the frame's end"""
+        s = ((PRE - T / FS) * FS + torch.rand(len(i), device=dev) * (T - 0.3 * FS)).long().clamp(max=self.x.shape[1] - T)
+        return torch.view_as_complex(self.x[i[:, None], s[:, None] + torch.arange(T, device=dev)].float())
+
+    def draw(self, n):
+        i = torch.multinomial(self.p, n, replacement=True)
+        y = self.cut(i) * torch.exp(2j * np.pi * (u(n, -9000, 9000) * torch.arange(T, device=dev)[None] / FS + torch.rand(n, 1, device=dev)))
+        y = torch.where(torch.rand(n, 1, device=dev) < 0.5, y, y.conj())
+        y = weaker(y, u(n, 0, 18)[:, 0] * (torch.rand(n, device=dev) < 0.8))
+        lab = torch.zeros(n, len(KINDS), device=dev)
+        lab[torch.arange(n), self.k[i]] = 1
+        return y, lab
+
+
+def weaker(y, db):
+    s = (noise_density(y) / (10000 / FS) * (10 ** (db / 10) - 1)).sqrt()
+    return y + s[:, None] * torch.randn_like(y)
 
 
 class Backgrounds:
@@ -285,8 +375,20 @@ def evaluate(work, net, full=False):
             rows.append((snr, (a > tn).any(1).float().mean().item(), (b > te).float().mean().item()))
         res["synthetic"][name] = rows
     # real signals: windows that hold one (the energy detector sees it clearly), then noise on top
-    real = torch.load(os.path.join(work, "real.pt"))
-    for r in real:
+    fp = os.path.join(work, "frames_test.pt")
+    if os.path.exists(fp):                                              # chosen by what decodes, not by a detector
+        fr = Frames(fp)
+        for k in SURE:
+            i = torch.tensor([j for j, q in enumerate(fr.f) if q["kind"] == k], device=dev, dtype=torch.long)
+            for add in range(0, 25, 3) if len(i) else ():
+                pick = res["real"].setdefault(k, {}).setdefault(add, [0, 0, 0])
+                for _ in range(max(1, 400 // len(i))):
+                    for j in i.split(128):
+                        y = weaker(fr.cut(j), torch.full((len(j),), float(add), device=dev))
+                        pick[0] += len(y); pick[1] += (net(y) > tn).any(1).sum().item(); pick[2] += (energy(y) > te).sum().item()
+        net.train()
+        return res
+    for r in torch.load(os.path.join(work, "real.pt")):
         x = torch.view_as_complex(r["iq"].to(dev).float().view(-1, 2))
         w = x.unfold(0, T, T // 2)
         e = torch.cat([energy(q) for q in w.split(64)])
@@ -309,16 +411,19 @@ def show(r, out=print):
     for k, rows in r["synthetic"].items():
         out(f"  {k:5} " + "  ".join(f"{s:+d}dB {100 * a:.0f}/{100 * b:.0f}" for s, a, b in rows) + "   (% found: net/energy)")
     for k, g in r["real"].items():
-        out(f"  real {k:8} " + "  ".join(f"+{a}dB {100 * v[1] / v[0]:.0f}/{100 * v[2] / v[0]:.0f}" for a, v in g.items()) + f"   ({g[0][0] // 4} windows)")
+        out(f"  real {k:8} " + "  ".join(f"+{a}dB {100 * v[1] / v[0]:.0f}/{100 * v[2] / v[0]:.0f}" for a, v in g.items()) + f"   ({g[0][0]} windows)")
 
 
-def train(work, until):
+def train(work, until, wide=False):
     end = time.mktime(time.strptime(time.strftime("%Y-%m-%d ") + until, "%Y-%m-%d %H:%M"))
     end += 86400 if end < time.time() else 0
     bg = Backgrounds(os.path.join(work, "bg_train.pt"))
+    fp = os.path.join(work, "frames_train.pt")
+    frames = Frames(fp) if os.path.exists(fp) else None
     log = lambda s: (print(time.strftime("%H:%M:%S ") + s, flush=True), open(os.path.join(work, "train.log"), "a").write(time.strftime("%H:%M:%S ") + s + "\n"))
-    net = Net().to(dev)
-    ema = Net().to(dev); ema.load_state_dict(net.state_dict())
+    size = (24, 48, 80, 112, 112) if wide else (16, 32, 48, 64, 64)
+    net = Net(size).to(dev)
+    ema = Net(size).to(dev); ema.load_state_dict(net.state_dict())
     log(f"{sum(p.numel() for p in net.parameters())} parameters, background {len(bg.x) / FS:.0f} s")
     opt = torch.optim.AdamW(net.parameters(), 2e-3, weight_decay=1e-3)
     t0, step, run, last, best = time.time(), 0, 0.0, 0.0, -1.0
@@ -330,6 +435,9 @@ def train(work, until):
             y, lab, db = mix(bg, 96, spurs=True)
             # signals nobody could find teach nothing
             wt = torch.where((lab.sum(1) > 0) & (db < -8), 0.3, 1.0)
+            if frames:
+                a, b = frames.draw(32)
+                y, lab, wt = torch.cat([y[:80], a]), torch.cat([lab[:80], b]), torch.cat([wt[:80], torch.ones(32, device=dev)])
         l = (F.binary_cross_entropy_with_logits(net(y), lab, reduction="none").mean(1) * wt).mean()
         opt.zero_grad(); l.backward()
         nn.utils.clip_grad_norm_(net.parameters(), 2.0)
@@ -360,9 +468,12 @@ if __name__ == "__main__":
     a = sys.argv[1:]
     if a[0] == "prep":
         prep(a[1], a[2])
+    elif a[0] == "prep2":
+        prep2(a[1], a[2], a[3])
     elif a[0] == "train":
-        train(a[1], a[a.index("--until") + 1])
+        train(a[1], a[a.index("--until") + 1], "--wide" in a)
     else:
-        c = torch.load(os.path.join(a[1], "best.pt"))
-        n = Net().to(dev); n.load_state_dict(c["net"])
+        c = torch.load(a[2] if len(a) > 2 else os.path.join(a[1], "best.pt"))
+        w = [v.shape[0] for k, v in c["net"].items() if k.startswith("body") and v.dim() == 4 and v.shape[1] != 1]
+        n = Net((c["net"]["body.0.weight"].shape[0], *w[::2])).to(dev); n.load_state_dict(c["net"])
         show(evaluate(a[1], n, True))

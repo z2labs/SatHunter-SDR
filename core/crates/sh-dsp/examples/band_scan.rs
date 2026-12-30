@@ -62,7 +62,7 @@ fn main() {
             let t = j as f64 * block as f64 / fs;
             for (name, is_wide, d) in decs.iter_mut() {
                 let y = if *is_wide { &w } else { &n };
-                let mut put = |ax: bool, d: &[u8]| println!("{off:.0} {name} {t:.1} {} {}", ax as u8, hex(d));
+                let put = |ax: bool, d: &[u8]| println!("{off:.0} {name} {t:.1} {} {}", ax as u8, hex(d));
                 match d {
                     Dec::Burst(d) => {
                         d.process_iq(y);
