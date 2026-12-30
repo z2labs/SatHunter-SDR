@@ -321,6 +321,18 @@ fun SettingsScreen(
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
+                    Text("Whole band", fontSize = 14.sp)
+                    Text(
+                        "Also decodes other satellites in the receiver's whole span while you listen to one (9k6 FSK, AX100, Geoscan, USP, BPSK). " +
+                            "Needs up to one more CPU core. These frames are not sent to SatNOGS. Works best without decimation. " +
+                            if (st.wholeBand.on) "${st.wholeBand.count} frames, %.0f %% of a core".format(st.wholeBand.loadPct) else "",
+                        color = Dim, fontSize = 12.sp,
+                    )
+                }
+                Switch(checked = st.wholeBand.on, onCheckedChange = { engine.wholeBand(it) })
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
                     Text("USP (SPUTNIX / Geoscan GMSK)", fontSize = 14.sp)
                     Text(
                         "Telemetry of ~30 Russian cubesats (UmKA-1, CubeSX-HSE, VIZARD, Monitor ...): Viterbi + Reed-Solomon, AX.25 inside. All four bit rates " +

@@ -530,6 +530,18 @@ fun ReceiverScreen(
                     Modifier.align(Alignment.CenterEnd).padding(end = 6.dp), alignEnd = true,
                 ) { PicturePanel("${p.sat} picture ${p.file}  ${p.parts}/${p.total ?: "?"} parts", geoscanPic) }
             }
+            if (st.wholeBand.on) {
+                val band = st.aprs.frames.filter { it.band }
+                Fold(
+                    "band", "WHOLE BAND", "${st.wholeBand.count} frames" + (if (st.wholeBand.open > 0) " · ${st.wholeBand.open} signals" else ""), SatYellow,
+                    Modifier.align(Alignment.CenterStart).padding(start = 6.dp),
+                ) {
+                    AprsPanel(
+                        st.aprs.copy(count = st.wholeBand.count, countSat = st.wholeBand.count, frames = band), plugin = emptyList(),
+                        groundHz = null, title = "WHOLE BAND", listening = "listening for other satellites in the whole span...", extra = null,
+                    )
+                }
+            }
             if (st.aprs.on || st.fsk.on || st.lora.on || st.smog.on || st.bpsk.on || st.ax100.on || st.usp.on || st.geoscan.on) {
                 val others = st.aprs.on || st.fsk.on
                 val burst = st.ax100.on || st.geoscan.on
@@ -541,7 +553,7 @@ fun ReceiverScreen(
                 // Only the selected satellite's frames: the last one's must not show under this one
                 val sel = detail?.norad ?: 0L
                 val hereFrames = if (st.groundAprs) st.aprs.copy(countSat = st.aprs.count)
-                    else st.aprs.copy(count = st.aprs.countSat, frames = st.aprs.frames.filter { it.sat == sel })
+                    else st.aprs.copy(count = st.aprs.countSat, frames = st.aprs.frames.filter { it.sat == sel && !it.band })
                 val satLabel = listOfNotNull(st.bpsk.takeIf { it.on }?.label, st.ax100.takeIf { it.on }?.label, st.geoscan.takeIf { it.on }?.label).joinToString("+")
                 Fold(
                     "aprs",

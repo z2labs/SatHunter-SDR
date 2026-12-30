@@ -7,6 +7,13 @@ file manager when asked).
 existing package"). Those builds had a throw-away signature; from beta 3 on every APK is signed
 with the same Z2Labs key and installs over the previous one.
 
+## New since beta 19 (next version)
+
+- **Whole band** (Settings, off by default): while you follow one satellite, the app also looks for packets of
+  other satellites anywhere in the received span and decodes them. They are listed in the WHOLE BAND panel and
+  stay on the phone; they are not sent to SatNOGS. It uses up to 0.8 of a processor core more.
+- **Decoders**: more frames from noisy signals, 17 to 53 % in our tests (BPSK, 9600 bd G3RUH, AX100, Geoscan).
+
 ## New in beta 19
 
 - **Decoders**: USP (SPUTNIX family), HUNITY / MRC-100 / SMOG, Geoscan (telemetry in words, pictures put together), Hors 1 telemetry, BPSK (CRIMSON-1, ASRTU-1), GomSpace AX100 (FORESAIL-1p, FrontierSat), LoRa.

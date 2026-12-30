@@ -10,6 +10,7 @@ mod field;
 mod lab;
 mod load;
 mod sysstats;
+mod whole;
 mod satnogs;
 mod plugins;
 pub mod record;
@@ -189,6 +190,7 @@ struct Inner {
     ax100: Mutex<Option<sh_dsp::fsk9600::FskIqDecoder>>,
     /// USP decoder (SPUTNIX / Geoscan GMSK, its frames join the same list)
     usp: Mutex<Option<sh_dsp::usp::UspDecoder>>,
+    whole: Mutex<Option<whole::Whole>>,
     /// Geoscan burst decoder: 9k6 CC1125 framing or Hors 1's 38k4 (frames join the same list)
     geoscan: Mutex<Option<sh_dsp::fsk9600::FskIqDecoder>>,
     /// Hors 1's telemetry out of the 38k4 frames, and when its last whole block came (unix time)
@@ -352,6 +354,8 @@ enum Cmd {
     Ax100 { on: bool, baud: Option<f64> },
     /// USP decoder (SPUTNIX / Geoscan GMSK telemetry: UmKA-1, CubeSX-HSE, VIZARD ...) on / off
     Usp { on: bool },
+    /// Decode what else is in the span, beside the tuned satellite
+    WholeBand { on: bool },
     /// Geoscan burst decoder on / off, optionally another bit rate (9600: CC1125 framing of
     /// GEOSCAN-EDELVEIS, Geoscan-1 .. -6 ...; 38400: Hors 1)
     Geoscan { on: bool, baud: Option<f64> },
@@ -436,6 +440,7 @@ impl Engine {
             bpsk: Mutex::new(None),
             ax100: Mutex::new(None),
             usp: Mutex::new(None),
+            whole: Mutex::new(None),
             geoscan: Mutex::new(None),
             hors: Mutex::new(Default::default()),
             geoscan_out: Mutex::new(geoscan::Geoscan::new(dir)),
@@ -918,6 +923,11 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
             set_usp(i, on);
             i.save();
             Ok(json!({ "usp": on }))
+        }
+        Cmd::WholeBand { on } => {
+            lock(&i.cfg).whole_band = on;
+            i.save();
+            Ok(json!({ "whole_band": on }))
         }
         Cmd::Geoscan { on, baud } => {
             let b = set_geoscan(i, on, baud);
@@ -1475,6 +1485,7 @@ fn dsp(i: Arc<Inner>, rx: Receiver<sh_sources::Block>) {
             lock(&i.out).rfi = RfiOut::default();
             &b.samples
         };
+        whole::feed(&i, x, b.center_hz, b.rate, (offset, data_bw.unwrap_or(0.0).max(p.bw) / 2.0 + 5_000.0));
         if let Some((d, _, _, _)) = demod.as_mut() {
             if (d.offset() - listen).abs() > 0.5 {
                 d.set_offset(listen);
@@ -1827,7 +1838,7 @@ fn satnogs_new(i: &Inner, sel: Option<u64>) -> Vec<Value> {
     let (n, new) = {
         let q = lock(&i.aprs_frames);
         let of_sel = |f: &Value| f.get("sat").is_none_or(|s| s.as_u64() == sel);
-        (q.0, q.1.iter().filter(|f| f["n"].as_u64().unwrap_or(0) > last && of_sel(f)).cloned().collect())
+        (q.0, q.1.iter().filter(|f| f["n"].as_u64().unwrap_or(0) > last && of_sel(f) && f.get("band").is_none()).cloned().collect())
     };
     lock(&i.satnogs).last_n = n;
     new
@@ -2593,6 +2604,7 @@ fn status(i: &Inner) -> Value {
         "bpsk": bpsk_status(i, &c),
         "ax100": ax100_status(i, &c),
         "usp": usp_status(i, c.usp),
+        "whole_band": whole::status(i),
         "geoscan": geoscan_status(i, &c),
         "rfi": rfi,
         "update_prerelease": lock(&i.update_req).1,
@@ -3742,7 +3754,7 @@ pub(crate) fn aprs_status(i: &Inner, on: bool, n: usize) -> Value {
     let sel = lock(&i.cfg).selected;
     let q = lock(&i.aprs_frames);
     let skip = q.1.len().saturating_sub(n);
-    let here = q.1.iter().filter(|f| f["sat"].as_u64() == sel).count();
+    let here = q.1.iter().filter(|f| f["sat"].as_u64() == sel && f.get("band").is_none()).count();
     json!({ "on": on, "count": q.0, "count_sat": here, "bad_crc": bad, "frames": q.1.iter().skip(skip).cloned().collect::<Vec<_>>() })
 }
 
@@ -4194,6 +4206,44 @@ mod tests {
         assert!(st["bw"].as_f64().unwrap() >= 120_000.0, "{}", st["bw"]);
         cmd(&e, r#"{"cmd":"geoscan","on":false}"#);
         assert_eq!(cmd(&e, r#"{"cmd":"status"}"#)["geoscan"]["on"], false);
+    }
+
+    #[test]
+    fn whole_band_switch_status_and_frames() {
+        let d = tmpdir("whole");
+        let e = Engine::new(&d);
+        assert_eq!(cmd(&e, r#"{"cmd":"status"}"#)["whole_band"]["on"], false);
+        assert_eq!(cmd(&e, r#"{"cmd":"whole_band","on":true}"#)["ok"], true);
+        let i = &e.inner;
+        let fs = 2_400_000.0;
+        let mut bits: Vec<u8> = (0..200).map(|k| (k % 2) as u8).collect();
+        let data: Vec<u8> = (0..90).collect();
+        bits.extend(sh_dsp::ccsds::AsmGolayDeframer::encode(&data));
+        let mut r = 1u64;
+        let mut x: Vec<sh_dsp::Complex32> = (0..(1.8 * fs) as usize)
+            .map(|_| {
+                r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                sh_dsp::Complex32::new((r >> 48) as f32 / 65536.0 - 0.5, (r >> 32 & 0xffff) as f32 / 65536.0 - 0.5) * 0.1
+            })
+            .collect();
+        for (o, v) in x[(0.8 * fs) as usize..].iter_mut().zip(sh_dsp::smog::fsk_iq(&bits, fs, 9600.0, 2400.0, 300_000.0)) {
+            *o += v * 0.02;
+        }
+        for c in x.chunks(262_144) {
+            whole::feed(i, c, 437.0e6, fs, (0.0, 15_000.0));
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        let t = Instant::now();
+        while lock(&i.aprs_frames).1.is_empty() && t.elapsed().as_secs() < 20 {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let f = lock(&i.aprs_frames).1.back().cloned().expect("a frame");
+        assert_eq!((f["band"].as_bool(), f["modem"].as_str()), (Some(true), Some("ax100")));
+        assert!((f["freq_hz"].as_f64().unwrap() - 437.3e6).abs() < 6e3);
+        // never to SatNOGS
+        assert!(satnogs_new(i, None).is_empty());
+        assert_eq!(cmd(&e, r#"{"cmd":"status"}"#)["whole_band"]["count"], 1);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
