@@ -19,6 +19,7 @@ pub mod gfsk;
 pub mod hors;
 pub mod lora;
 pub mod usp;
+pub mod wideband;
 pub mod rfi;
 pub mod smog;
 pub mod spectrum;

@@ -84,6 +84,8 @@ pub struct Config {
     pub geoscan: bool,
     /// Its bit rate (38 400: the Hors 1 framing)
     pub geoscan_baud: f64,
+    /// Look for signals in the whole span and decode them beside the tuned satellite
+    pub whole_band: bool,
     /// Send the decoded frames to SatNOGS DB (off unless the user switches it on)
     pub satnogs: bool,
     /// The callsign or station name they are sent under
@@ -160,6 +162,7 @@ impl Default for Config {
             usp: false,
             geoscan: false,
             geoscan_baud: 9600.0,
+            whole_band: false,
             satnogs: false,
             satnogs_source: String::new(),
             satnogs_skip: Vec::new(),

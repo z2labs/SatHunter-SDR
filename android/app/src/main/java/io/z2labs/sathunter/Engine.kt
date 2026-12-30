@@ -70,6 +70,8 @@ data class FieldRun(val name: String, val secs: Double, val iqBytes: Long, val f
 data class AprsFrame(val n: Long, val time: Double, val tnc2: String, val src: String, val info: String, val lat: Double?, val lon: Double?,
     /** NORAD number of the satellite selected when the frame came (0 = none) */
     val sat: Long = 0,
+    /** From the whole-band receiver: not on the tuned frequency */
+    val band: Boolean = false,
 )
 /** SSTV decoder: on, the picture being received, how many finished */
 /** 9600 bd G3RUH FSK decoder (its frames are in the AX.25 list with the APRS ones) */
@@ -119,6 +121,8 @@ data class GeoscanState(val on: Boolean = false, val baud: Double = 9600.0, val 
 /** USP decoder (SPUTNIX / Geoscan GMSK: Viterbi + RS, 1k2 .. 9k6 at once; frames in the AX.25 list).
  *  label: "USP 9k6" (the rate of the last frame, before that the one SatNOGS lists) */
 data class UspState(val on: Boolean = false, val label: String = "USP", val count: Long = 0, val bad: Long = 0, val rate: Double = 0.0)
+/** Whole-band receiver: frames, channels open now, its share of one core, blocks left out */
+data class WholeBandState(val on: Boolean = false, val count: Long = 0, val open: Int = 0, val loadPct: Double = 0.0, val skipped: Long = 0)
 /** Interference suppression: noise blanker, notches on stationary (terrestrial) carriers */
 data class Notch(val hz: Double, val manual: Boolean, val db: Double)
 data class RfiState(
@@ -219,6 +223,7 @@ data class Status(
     val smog: SmogState = SmogState(),
     val bpsk: BpskState = BpskState(),
     val ax100: Ax100State = Ax100State(),
+    val wholeBand: WholeBandState = WholeBandState(),
     val usp: UspState = UspState(),
     val geoscan: GeoscanState = GeoscanState(),
     val rfi: RfiState = RfiState(),
@@ -489,6 +494,7 @@ class Engine(dataDir: String) {
     })
     fun ax100(on: Boolean, baud: Double? = null) = async("ax100", JSONObject().put("on", on).apply { if (baud != null) put("baud", baud) })
     fun usp(on: Boolean) = async("usp", JSONObject().put("on", on))
+    fun wholeBand(on: Boolean) = async("whole_band", JSONObject().put("on", on))
     fun geoscan(on: Boolean, baud: Double? = null) = async("geoscan", JSONObject().put("on", on).apply { if (baud != null) put("baud", baud) })
     fun rfi(nb: Boolean? = null, nbThresholdDb: Double? = null, autoNotch: Boolean? = null) = async("rfi", JSONObject().apply {
         if (nb != null) put("nb", nb)
@@ -636,7 +642,7 @@ class Engine(dataDir: String) {
                                 AprsFrame(
                                     f.optLong("n"), f.optDouble("time"), f.optString("tnc2"), f.optString("src"), f.optString("info"),
                                     if (f.isNull("lat")) null else f.optDouble("lat"), if (f.isNull("lon")) null else f.optDouble("lon"),
-                                    sat = f.optLong("sat", 0),
+                                    sat = f.optLong("sat", 0), band = f.optBoolean("band"),
                                 )
                             }
                         }
@@ -680,6 +686,9 @@ class Engine(dataDir: String) {
             ax100 = j.optJSONObject("ax100")?.let {
                 Ax100State(it.optBoolean("on"), it.optDouble("baud", 9600.0), it.optLong("count"), it.optLong("bad"), it.optLong("bursts"))
             } ?: Ax100State(),
+            wholeBand = j.optJSONObject("whole_band")?.let {
+                WholeBandState(it.optBoolean("on"), it.optLong("count"), it.optInt("open"), it.optDouble("load_pct", 0.0), it.optLong("skipped"))
+            } ?: WholeBandState(),
             usp = j.optJSONObject("usp")?.let {
                 UspState(it.optBoolean("on"), it.optString("label", "USP"), it.optLong("count"), it.optLong("bad"), it.optDouble("rate", 0.0))
             } ?: UspState(),
