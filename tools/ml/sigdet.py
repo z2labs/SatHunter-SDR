@@ -293,9 +293,11 @@ def noise_density(y):
     return s.flatten(1).median(1).values / np.log(2) / w * (10000 / FS)
 
 
-def mix(bg, n, snr=None, frac=0.6, kind=None, spurs=False):
+def mix(bg, n, snr=None, frac=0.6, kind=None, spurs=False, dilute=False):
     """(IQ, labels, SNR in 10 kHz): share `frac` of the windows gets a signal"""
     y = bg.draw(n)
+    if dilute:                                                           # as the decoded frames get it: added noise alone is no signal
+        y = weaker(y, u(n, 0, 20)[:, 0] * (torch.rand(n, device=dev) < 0.7))
     lab = torch.zeros(n, len(KINDS), device=dev)
     kind = torch.randint(len(KINDS), (n,), device=dev) if kind is None else torch.full((n,), kind, device=dev)
     has = torch.rand(n, device=dev) < frac
@@ -379,14 +381,25 @@ def evaluate(work, net, full=False):
     fp = os.path.join(work, "frames_test.pt")
     if os.path.exists(fp):                                              # chosen by what decodes, not by a detector
         fr = Frames(fp)
+        lv = {}
+        res["false_alarms_noise"] = {}
+
+        def level(add):
+            """Thresholds for 1 % false alarms on background with the same noise added; else the added noise itself counts as a find"""
+            if add not in lv:
+                a, b = scores(net, lambda n: weaker(bg.draw(n), torch.full((n,), float(add), device=dev)), 12000)
+                res["false_alarms_noise"][add] = (a > tn).any(1).float().mean().item()
+                lv[add] = (torch.stack([a[:, j].quantile(1 - 0.01 / len(KINDS)) for j in range(len(KINDS))]), b.quantile(0.99).item())
+            return lv[add]
         for k in SURE:
             i = torch.tensor([j for j, q in enumerate(fr.f) if q["kind"] == k], device=dev, dtype=torch.long)
             for add in range(0, 25, 3) if len(i) else ():
+                ta, ea = level(add)
                 pick = res["real"].setdefault(k, {}).setdefault(add, [0, 0, 0])
                 for _ in range(max(1, 400 // len(i))):
                     for j in i.split(128):
                         y = weaker(fr.cut(j), torch.full((len(j),), float(add), device=dev))
-                        pick[0] += len(y); pick[1] += (net(y) > tn).any(1).sum().item(); pick[2] += (energy(y) > te).sum().item()
+                        pick[0] += len(y); pick[1] += (net(y) > ta).any(1).sum().item(); pick[2] += (energy(y) > ea).sum().item()
         net.train()
         return res
     for r in torch.load(os.path.join(work, "real.pt")):
@@ -409,6 +422,8 @@ def evaluate(work, net, full=False):
 
 def show(r, out=print):
     out(f"thresholds (1 % false alarms on background of another day): net {' '.join(f'{v:.1f}' for v in r['threshold'])} ({100 * r['false_alarms']:.2f} %), energy {r['energy_threshold_db']:.1f} dB")
+    if r.get("false_alarms_noise"):
+        out("  false alarms at the fixed threshold with noise added: " + "  ".join(f"+{a}dB {100 * v:.1f} %" for a, v in r["false_alarms_noise"].items()))
     for k, rows in r["synthetic"].items():
         out(f"  {k:5} " + "  ".join(f"{s:+d}dB {100 * a:.0f}/{100 * b:.0f}" for s, a, b in rows) + "   (% found: net/energy)")
     for k, g in r["real"].items():
@@ -433,7 +448,7 @@ def train(work, until, wide=False):
         for g in opt.param_groups:
             g["lr"] = 2e-3 * min(1, step / 500) * (0.02 + 0.98 * 0.5 * (1 + np.cos(np.pi * q)))
         with torch.no_grad():
-            y, lab, db = mix(bg, 96, spurs=True)
+            y, lab, db = mix(bg, 96, spurs=True, dilute=True)
             # signals nobody could find teach nothing
             wt = torch.where((lab.sum(1) > 0) & (db < -8), 0.3, 1.0)
             if frames:
