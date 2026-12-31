@@ -54,8 +54,8 @@ impl Cutter {
     }
 }
 
-/// Centre of the signal in the piece (Hz), or None when there is only noise
-fn centre(p: &Piece) -> Option<f64> {
+/// Centre of the signal in the piece (Hz) and its strength over the noise, or None when there is only noise
+fn centre(p: &Piece) -> Option<(f64, f32)> {
     const N: usize = 1024;
     if p.iq.len() < N {
         return None;
@@ -92,14 +92,16 @@ fn centre(p: &Piece) -> Option<f64> {
     let m = over.iter().map(|o| o.1).fold(0.0, f64::max);
     over.retain(|o| o.1 > m / 8.0);
     let sum: f64 = over.iter().map(|o| o.1).sum();
-    (sum > 0.0).then(|| over.iter().map(|o| o.0 * o.1).sum::<f64>() / sum)
+    (sum > 0.0).then(|| (over.iter().map(|o| o.0 * o.1).sum::<f64>() / sum, best / noise))
 }
 
 /// Frames with a good CRC in the piece, each once. About one piece of noise in 170 gives a false
 /// one: frames that are not AX.25 need a second sign (see `confirm_raw` in the engine).
 pub fn decode(p: &Piece) -> Vec<RawFrame> {
-    let Some(f) = centre(p) else { return Vec::new() };
-    for h in [tune!("g_h1", 0.5), tune!("g_h2", 0.527)] {
+    let Some((f, over)) = centre(p) else { return Vec::new() };
+    // a clear signal that gives nothing: a radio with more deviation (CroCube: about 3 kHz at 9k6)
+    let wide = (over > tune!("g_sig3", 2.0) as f32).then(|| tune!("g_h3", 0.63));
+    for h in [tune!("g_h1", 0.5), tune!("g_h2", 0.527)].into_iter().chain(wide) {
         let out = crate::gfsk::decode_g3ruh(&p.iq, p.fs, p.baud, f, h);
         if out.iter().any(|f| f.data.len() >= 16) {
             return out;
@@ -166,6 +168,23 @@ mod tests {
         let mut d = G3ruhDecoder::new(48_000.0);
         d.process(&disc);
         assert!(d.frames.iter().filter(|f| f.ax25.is_some()).count() < got.len());
+    }
+
+    #[test]
+    fn more_deviation_and_off_tune() {
+        // as CroCube, 2026-12-31: modulation index 0.63, 2 kHz off, short packets with long pauses
+        let (fs, baud) = (57_600.0, 9600.0);
+        let f = crate::afsk::Ax25Frame::ui("HG0SAT", "CQ", &[], b"BC,41,4,745,3639,822,1393,4370");
+        let mut iq = vec![Complex32::new(0.0, 0.0); 20_000];
+        iq.extend(crate::smog::fsk_iq(&g3ruh_bits(&f, 40, 4), fs, baud, 0.63 * baud / 2.0, 2000.0));
+        iq.extend(vec![Complex32::new(0.0, 0.0); 60_000]);
+        let mut s = 7u64;
+        for v in &mut iq {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            *v += Complex32::new(((s >> 40) as f32 / 8388608.0 - 1.0) * 0.4, ((s >> 16 & 0xff_ffff) as f32 / 8388608.0 - 1.0) * 0.4);
+        }
+        let mut cut = Cutter::new(fs, baud).unwrap();
+        assert!(iq.chunks(960).filter_map(|c| cut.push(c)).any(|p| decode(&p).iter().any(|g| g.data == f)));
     }
 
     #[test]
