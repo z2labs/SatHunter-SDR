@@ -16,6 +16,7 @@ pub mod geoscan_pic;
 pub mod geoscan_tm;
 pub mod g3seq;
 pub mod gfsk;
+pub mod hades;
 pub mod hors;
 pub mod lora;
 pub mod usp;
