@@ -121,6 +121,8 @@ data class GeoscanState(val on: Boolean = false, val baud: Double = 9600.0, val 
 /** USP decoder (SPUTNIX / Geoscan GMSK: Viterbi + RS, 1k2 .. 9k6 at once; frames in the AX.25 list).
  *  label: "USP 9k6" (the rate of the last frame, before that the one SatNOGS lists) */
 data class UspState(val on: Boolean = false, val label: String = "USP", val count: Long = 0, val bad: Long = 0, val rate: Double = 0.0)
+/** Decoder of one family of satellites: HADES-SA, or Mobitex-NX of TU Berlin (TECHNOSAT ...) */
+data class SpecialState(val on: Boolean = false, val label: String = "", val count: Long = 0)
 /** Whole-band receiver: frames, channels open now, its share of one core, blocks left out */
 data class WholeBandState(val on: Boolean = false, val count: Long = 0, val open: Int = 0, val loadPct: Double = 0.0, val skipped: Long = 0)
 /** Interference suppression: noise blanker, notches on stationary (terrestrial) carriers */
@@ -225,6 +227,7 @@ data class Status(
     val ax100: Ax100State = Ax100State(),
     val wholeBand: WholeBandState = WholeBandState(),
     val usp: UspState = UspState(),
+    val special: SpecialState = SpecialState(),
     val geoscan: GeoscanState = GeoscanState(),
     val rfi: RfiState = RfiState(),
     val groundAprsHz: Double = 144.8e6,
@@ -692,6 +695,7 @@ class Engine(dataDir: String) {
             usp = j.optJSONObject("usp")?.let {
                 UspState(it.optBoolean("on"), it.optString("label", "USP"), it.optLong("count"), it.optLong("bad"), it.optDouble("rate", 0.0))
             } ?: UspState(),
+            special = j.optJSONObject("special")?.let { SpecialState(it.optBoolean("on"), it.optString("label"), it.optLong("count")) } ?: SpecialState(),
             geoscan = j.optJSONObject("geoscan")?.let {
                 GeoscanState(it.optBoolean("on"), it.optDouble("baud", 9600.0), it.optString("label", "Geoscan 9k6"), it.optLong("count"), it.optLong("bad"), it.optLong("bursts"),
                     if (it.isNull("telemetry")) null else it.optString("telemetry"),

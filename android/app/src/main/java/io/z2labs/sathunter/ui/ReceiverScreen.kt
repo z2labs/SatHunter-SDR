@@ -542,9 +542,9 @@ fun ReceiverScreen(
                     )
                 }
             }
-            if (st.aprs.on || st.fsk.on || st.lora.on || st.smog.on || st.bpsk.on || st.ax100.on || st.usp.on || st.geoscan.on) {
+            if (st.aprs.on || st.fsk.on || st.lora.on || st.smog.on || st.bpsk.on || st.ax100.on || st.usp.on || st.geoscan.on || st.special.on) {
                 val others = st.aprs.on || st.fsk.on
-                val burst = st.ax100.on || st.geoscan.on
+                val burst = st.ax100.on || st.geoscan.on || st.special.on
                 val loraOnly = st.lora.on && !others && !st.smog.on && !st.bpsk.on && !burst && !st.usp.on
                 val smogOnly = st.smog.on && !others && !st.lora.on && !st.bpsk.on && !burst && !st.usp.on
                 val uspOnly = st.usp.on && !others && !st.lora.on && !st.smog.on && !st.bpsk.on && !burst
@@ -554,7 +554,7 @@ fun ReceiverScreen(
                 val sel = detail?.norad ?: 0L
                 val hereFrames = if (st.groundAprs) st.aprs.copy(countSat = st.aprs.count)
                     else st.aprs.copy(count = st.aprs.countSat, frames = st.aprs.frames.filter { it.sat == sel && !it.band })
-                val satLabel = listOfNotNull(st.bpsk.takeIf { it.on }?.label, st.ax100.takeIf { it.on }?.label, st.geoscan.takeIf { it.on }?.label).joinToString("+")
+                val satLabel = listOfNotNull(st.bpsk.takeIf { it.on }?.label, st.ax100.takeIf { it.on }?.label, st.geoscan.takeIf { it.on }?.label, st.special.takeIf { it.on }?.label).joinToString("+")
                 Fold(
                     "aprs",
                     when {
@@ -596,6 +596,7 @@ fun ReceiverScreen(
                             satOnly && st.bpsk.on -> "listening (${st.bpsk.label}, ${st.bpsk.framingName})" +
                                 (if (st.bpsk.locked) " · carrier %+.0f Hz".format(st.bpsk.carrierHz) else "") + "..."
                             satOnly && st.geoscan.on -> "listening (${st.geoscan.label} bursts, CRC)..."
+                            satOnly && st.special.on -> "listening (${st.special.label} Bd)..."
                             satOnly -> "listening (${st.ax100.label} bursts, ASM + Golay, RS)..."
                             else -> "listening (NFM, AFSK 1200)..."
                         },
