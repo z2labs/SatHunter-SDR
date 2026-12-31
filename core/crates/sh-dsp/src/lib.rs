@@ -19,6 +19,7 @@ pub mod gfsk;
 pub mod hades;
 pub mod hors;
 pub mod lora;
+pub mod mobitex;
 pub mod usp;
 pub mod wideband;
 pub mod rfi;
