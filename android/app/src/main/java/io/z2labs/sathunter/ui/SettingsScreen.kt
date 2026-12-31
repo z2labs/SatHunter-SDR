@@ -517,6 +517,7 @@ private fun activeDecoders(st: Status): String = listOfNotNull(
     "${st.ax100.label} (AX100)".takeIf { st.ax100.on },
     "${st.geoscan.label} (Geoscan bursts)".takeIf { st.geoscan.on },
     "USP".takeIf { st.usp.on },
+    st.special.label.takeIf { st.special.on },
 ).joinToString(", ")
 
 /** Decoded frames to SatNOGS DB: off until the user gives a name and switches it on */

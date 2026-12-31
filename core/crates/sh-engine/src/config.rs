@@ -79,6 +79,9 @@ pub struct Config {
     pub ax100_baud: f64,
     /// USP decoder (SPUTNIX / Geoscan GMSK telemetry, all four bit rates at once) on the channel IQ
     pub usp: bool,
+    /// Decoder of one family of satellites on the channel IQ: "hades" (HADES-SA), "mobitex"
+    /// (TECHNOSAT and the other TU Berlin satellites) or none
+    pub special: String,
     /// Geoscan burst decoder on the channel IQ: 9k6 CC1125 framing (GEOSCAN-EDELVEIS,
     /// Geoscan-1 .. -6 ...) or, at 38k4, Hors 1's convolutionally coded frames
     pub geoscan: bool,
@@ -160,6 +163,7 @@ impl Default for Config {
             ax100: false,
             ax100_baud: 9600.0,
             usp: false,
+            special: String::new(),
             geoscan: false,
             geoscan_baud: 9600.0,
             whole_band: false,

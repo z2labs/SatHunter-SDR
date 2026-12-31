@@ -85,7 +85,7 @@ impl Frame {
 /// The bytes of a frame of the decoder list that may be sent: complete, with a good check, and not
 /// one whose bits the check itself had to repair (a few of those are wrong)
 pub fn sendable(f: &Value) -> Option<&str> {
-    if f["signalling"].as_bool() == Some(true) || f["fixed"].as_u64().unwrap_or(0) > 0 {
+    if f["signalling"].as_bool() == Some(true) || f["local"].as_bool() == Some(true) || f["fixed"].as_u64().unwrap_or(0) > 0 {
         return None;
     }
     f["raw"].as_str().filter(|r| r.len() >= 16 && r.len() % 2 == 0)

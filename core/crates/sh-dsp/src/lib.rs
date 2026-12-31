@@ -25,6 +25,7 @@ pub mod wideband;
 pub mod rfi;
 pub mod smog;
 pub mod spectrum;
+pub mod technosat;
 pub mod tune;
 pub mod sstv;
 

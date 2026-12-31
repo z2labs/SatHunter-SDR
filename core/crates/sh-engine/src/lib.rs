@@ -12,6 +12,7 @@ mod load;
 mod sysstats;
 mod whole;
 mod satnogs;
+mod special;
 mod plugins;
 pub mod record;
 pub mod sat;
@@ -197,6 +198,8 @@ struct Inner {
     hors: Mutex<(f64, sh_dsp::hors::HorsTelemetry)>,
     /// Telemetry and pictures out of the Geoscan 9k6 frames
     geoscan_out: Mutex<geoscan::Geoscan>,
+    /// HADES-SA or Mobitex-NX decoder (frames join the same list)
+    special: Mutex<Option<special::Special>>,
     /// bit rate SatNOGS lists for the USP downlink (the panel's label until a frame comes)
     usp_tx_baud: Mutex<f64>,
     sstv_pics: Mutex<(u64, VecDeque<sh_dsp::sstv::SstvImage>)>,
@@ -354,6 +357,8 @@ enum Cmd {
     Ax100 { on: bool, baud: Option<f64> },
     /// USP decoder (SPUTNIX / Geoscan GMSK telemetry: UmKA-1, CubeSX-HSE, VIZARD ...) on / off
     Usp { on: bool },
+    /// Decoder of one family of satellites: "hades" (HADES-SA), "mobitex" (TECHNOSAT, TUBIN ...), "" off
+    Special { name: String },
     /// Decode what else is in the span, beside the tuned satellite
     WholeBand { on: bool },
     /// Geoscan burst decoder on / off, optionally another bit rate (9600: CC1125 framing of
@@ -440,6 +445,7 @@ impl Engine {
             bpsk: Mutex::new(None),
             ax100: Mutex::new(None),
             usp: Mutex::new(None),
+            special: Mutex::new(None),
             whole: Mutex::new(None),
             geoscan: Mutex::new(None),
             hors: Mutex::new(Default::default()),
@@ -923,6 +929,14 @@ fn run_cmd(i: &Arc<Inner>, c: Cmd) -> Result<Value, String> {
             set_usp(i, on);
             i.save();
             Ok(json!({ "usp": on }))
+        }
+        Cmd::Special { name } => {
+            if !name.is_empty() && special::label(&name).is_none() {
+                return Err(format!("unknown decoder {name}: hades or mobitex"));
+            }
+            special::set(i, &name);
+            i.save();
+            Ok(json!({ "special": name }))
         }
         Cmd::WholeBand { on } => {
             lock(&i.cfg).whole_band = on;
@@ -1521,6 +1535,7 @@ fn dsp(i: Arc<Inner>, rx: Receiver<sh_sources::Block>) {
                 ax100_feed(&i, d.channel_iq(), d.channel_rate(), p.vfo_hz);
                 geoscan_feed(&i, d.channel_iq(), d.channel_rate(), p.vfo_hz);
                 usp_feed(&i, d.channel_iq(), d.channel_rate(), p.vfo_hz);
+                special::feed(&i, d.channel_iq(), d.channel_rate(), p.vfo_hz);
             }
             stamp_frames(&i);
             if let Some(f) = lock(&i.field).as_mut() {
@@ -1789,7 +1804,7 @@ fn field_start(i: &Inner, dir: &str, name: Option<String>) -> Result<Value, Stri
         "rate": c.rate, "decimation": c.decimation, "gain_db": c.gain, "ppm": c.ppm, "bias_tee": c.bias_tee,
         "vfo_hz": c.vfo_hz, "mode": c.mode, "bandwidth_hz": c.bw, "auto_demod": c.auto_demod,
         "decoders": { "aprs": c.aprs, "fsk": c.fsk9k6, "fsk_baud": c.fsk_baud, "sstv": c.sstv, "lora": c.lora, "lora_params": lora_params(&c).label(), "smog": c.smog, "smog_variant": c.smog_variant,
-            "bpsk": c.bpsk, "bpsk_baud": c.bpsk_baud, "bpsk_framing": c.bpsk_framing, "ax100": c.ax100, "ax100_baud": c.ax100_baud, "usp": c.usp,
+            "bpsk": c.bpsk, "bpsk_baud": c.bpsk_baud, "bpsk_framing": c.bpsk_framing, "ax100": c.ax100, "ax100_baud": c.ax100_baud, "usp": c.usp, "special": c.special,
             "geoscan": c.geoscan, "geoscan_baud": c.geoscan_baud },
         "station": c.station,
         "satellite": sat.as_ref().map(|(n, s)| json!({ "norad": n, "name": s })),
@@ -1941,6 +1956,7 @@ fn field_tick(i: &Inner) {
         "bpsk": st["bpsk"],
         "ax100": st["ax100"],
         "usp": st["usp"],
+        "special": st["special"],
         "geoscan": st["geoscan"],
     });
     let mut g = lock(&i.field);
@@ -2094,6 +2110,7 @@ fn apply_auto_decoder(i: &Inner, t: &sh_sat::Transmitter) {
     let d = match smog_for(t) {
         Some(v) => AutoDecoder::Smog(v),
         None if usp_for(t) => AutoDecoder::Usp,
+        None if special::name_for(t).is_some() => AutoDecoder::Special(special::name_for(t).unwrap_or("")),
         None => special_decoder(t).unwrap_or_else(|| auto_decoder(&t.mode, t.baud)),
     };
     if !matches!(d, AutoDecoder::Smog(_)) {
@@ -2101,6 +2118,9 @@ fn apply_auto_decoder(i: &Inner, t: &sh_sat::Transmitter) {
     }
     if !matches!(d, AutoDecoder::Usp) {
         set_usp(i, false);
+    }
+    if !matches!(d, AutoDecoder::Special(_)) {
+        special::set(i, "");
     }
     if !matches!(d, AutoDecoder::Bpsk(..)) {
         set_bpsk(i, false, None, None);
@@ -2119,6 +2139,13 @@ fn apply_auto_decoder(i: &Inner, t: &sh_sat::Transmitter) {
             *lock(&i.aprs) = None;
             *lock(&i.usp_tx_baud) = t.baud;
             set_usp(i, true);
+        }
+        AutoDecoder::Special(name) => {
+            set_fsk(i, false, None);
+            set_lora(i, false, None, None, None, None);
+            lock(&i.cfg).aprs = false;
+            *lock(&i.aprs) = None;
+            special::set(i, name);
         }
         AutoDecoder::Bpsk(baud, framing) => {
             set_fsk(i, false, None);
@@ -2604,6 +2631,7 @@ fn status(i: &Inner) -> Value {
         "bpsk": bpsk_status(i, &c),
         "ax100": ax100_status(i, &c),
         "usp": usp_status(i, c.usp),
+        "special": special::status(i, &c.special),
         "whole_band": whole::status(i),
         "geoscan": geoscan_status(i, &c),
         "rfi": rfi,
@@ -2873,6 +2901,8 @@ enum AutoDecoder {
     Geoscan(f64),
     /// USP (SPUTNIX / Geoscan): CCSDS-coded GMSK, all four bit rates at once
     Usp,
+    /// HADES-SA or the TU Berlin satellites (see special.rs)
+    Special(&'static str),
     /// Voice, CW, linear: no data decoder
     None,
     /// A data mode we cannot decode yet (BPSK, LoRa ...)
