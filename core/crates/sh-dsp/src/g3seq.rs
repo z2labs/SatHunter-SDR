@@ -75,6 +75,17 @@ fn centre(p: &Piece) -> Option<(f64, f32)> {
     let level = all[N * 2 / 3];
     let pass = &all[all.partition_point(|&v| v < 0.4 * level)..];
     let noise = pass[pass.len() / 5];
+    // A steady carrier beside the signal is a line of a few bins: it must not pull the centre to
+    // itself (CANVAS, 2027-01-01). No bin counts for more than twice the middle of its surroundings.
+    let side = ((tune!("g_line", 0.06) * p.baud / p.fs * N as f64) as usize).max(4);
+    let flat: Vec<f32> = (0..N)
+        .map(|k| {
+            let mut v: Vec<f32> = (0..=2 * side).map(|j| psd[(k + N + j - side) % N]).collect();
+            let (_, m, _) = v.select_nth_unstable_by(side, f32::total_cmp);
+            psd[k].min(2.0 * *m)
+        })
+        .collect();
+    let psd = flat;
     let reach = 0.95 * p.baud;
     // strongest stretch of one bit rate's width
     let w = ((p.baud / p.fs * N as f64) as usize).clamp(8, N);
@@ -95,9 +106,49 @@ fn centre(p: &Piece) -> Option<(f64, f32)> {
     (sum > 0.0).then(|| (over.iter().map(|o| o.0 * o.1).sum::<f64>() / sum, best / noise))
 }
 
+/// The piece without steady carriers, or None when there is none in it
+fn without_lines(p: &Piece) -> Option<Piece> {
+    let n = p.iq.len();
+    let bin = p.fs / n as f64;
+    let mut f = p.iq.clone();
+    let mut plan = FftPlanner::<f32>::new();
+    plan.plan_fft_forward(n).process(&mut f);
+    // power in steps of about 25 Hz, each against the middle of the 1.2 kHz around it
+    let w = ((25.0 / bin) as usize).max(1);
+    let steps: Vec<f32> = f.chunks(w).map(|c| c.iter().map(|v| v.norm_sqr()).sum::<f32>() / c.len() as f32).collect();
+    let (m, side) = (steps.len(), 24);
+    let reach = (tune!("g_line_hz", 0.7) * p.baud / bin) as usize;
+    let mut any = false;
+    for k in (0..m).filter(|k| (k * w).min(n - k * w) < reach) {
+        let mut v: Vec<f32> = (0..=2 * side).map(|j| steps[(k + m + j - side) % m]).collect();
+        let (_, mid, _) = v.select_nth_unstable_by(side, f32::total_cmp);
+        if steps[k] > tune!("g_line_over", 8.0) as f32 * *mid {
+            any = true;
+            // and the steps beside it: the line drifts
+            let (a, b) = (k.saturating_sub(1) * w, ((k + 2) * w).min(n));
+            f[a..b].fill(Complex32::new(0.0, 0.0));
+        }
+    }
+    if !any {
+        return None;
+    }
+    plan.plan_fft_inverse(n).process(&mut f);
+    f.iter_mut().for_each(|v| *v = *v / n as f32);
+    Some(Piece { fs: p.fs, baud: p.baud, iq: f })
+}
+
 /// Frames with a good CRC in the piece, each once. About one piece of noise in 170 gives a false
 /// one: frames that are not AX.25 need a second sign (see `confirm_raw` in the engine).
 pub fn decode(p: &Piece) -> Vec<RawFrame> {
+    let out = decode_once(p);
+    if !out.is_empty() || !has_signal(p) {
+        return out;
+    }
+    // a carrier inside the signal's own width (object 66657, 2027-01-01): once more without it
+    without_lines(p).map_or(out, |q| decode_once(&q))
+}
+
+fn decode_once(p: &Piece) -> Vec<RawFrame> {
     let Some((f, over)) = centre(p) else { return Vec::new() };
     // a clear signal that gives nothing: a radio with more deviation (CroCube: about 3 kHz at 9k6)
     let wide = (over > tune!("g_sig3", 2.0) as f32).then(|| tune!("g_h3", 0.63));
@@ -185,6 +236,29 @@ mod tests {
         }
         let mut cut = Cutter::new(fs, baud).unwrap();
         assert!(iq.chunks(960).filter_map(|c| cut.push(c)).any(|p| decode(&p).iter().any(|g| g.data == f)));
+    }
+
+    /// Packets decoded with a carrier as strong as they are, there all the time, `hz` away
+    fn with_carrier(hz: f64) -> usize {
+        let (frames, mut iq) = signal(12.0);
+        for (k, v) in iq.iter_mut().enumerate() {
+            *v += Complex32::from_polar(1.0, (k as f64 * hz / 48_000.0 % 1.0 * std::f64::consts::TAU) as f32);
+        }
+        let mut cut = Cutter::new(48_000.0, 9600.0).unwrap();
+        let got: Vec<Vec<u8>> = iq.chunks(960).filter_map(|c| cut.push(c)).flat_map(|p| decode(&p)).map(|f| f.data).collect();
+        frames.iter().filter(|f| got.contains(f)).count()
+    }
+
+    #[test]
+    fn steady_carrier_beside_the_signal() {
+        // as CANVAS, 2027-01-01
+        assert!(with_carrier(7500.0) >= 7);
+    }
+
+    #[test]
+    fn steady_carrier_inside_the_signal() {
+        // as object 66657, 2027-01-01
+        assert!(with_carrier(-2300.0) >= 7);
     }
 
     #[test]
