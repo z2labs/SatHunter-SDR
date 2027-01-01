@@ -1342,6 +1342,7 @@ fn dsp(i: Arc<Inner>, rx: Receiver<sh_sources::Block>) {
     let mut data: Option<(Demodulator, f64, f64)> = None;
     let mut data_audio: Vec<f32> = Vec::new();
     let mut audio = Vec::with_capacity(4096);
+    let mut voice = sh_dsp::demod::VoiceTone::default();
     // interference suppression: blanker, notcher, the rate they were made for; the cleaned block
     let mut rfi: Option<(sh_dsp::rfi::NoiseBlanker, sh_dsp::rfi::CarrierNotcher, f64)> = None;
     let mut manual: Vec<f64> = Vec::new();
@@ -1540,6 +1541,10 @@ fn dsp(i: Arc<Inner>, rx: Receiver<sh_sources::Block>) {
             stamp_frames(&i);
             if let Some(f) = lock(&i.field).as_mut() {
                 f.push(d.channel_iq(), d.channel_rate(), p.vfo_hz, now_unix());
+            }
+            // the decoders have had the flat audio: now the tone for the ear
+            if p.mode == Mode::Nfm {
+                voice.process(&mut audio);
             }
             let mut q = lock(&i.audio);
             q.extend(audio.iter());

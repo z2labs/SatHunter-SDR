@@ -50,6 +50,58 @@ impl Mode {
     }
 }
 
+/// Tone of narrow FM voice for the loudspeaker: de-emphasis (530 us, a 300 Hz corner, as voice
+/// transmitters expect) and the voice band 300 - 3400 Hz. Without it the discriminator's noise, which
+/// rises with the frequency, is a sharp hiss. Not for decoders: they want the flat audio.
+pub struct VoiceTone {
+    de: f32,
+    de_a: f32,
+    /// two second-order high-passes: coefficient set and states
+    hp: [[f32; 2]; 2],
+    c: [f32; 5],
+    low: Fir,
+    tmp: Vec<f32>,
+}
+
+impl Default for VoiceTone {
+    fn default() -> Self {
+        let w = 2.0 * std::f64::consts::PI * 230.0 / AUDIO_RATE;
+        let (alpha, cs) = (w.sin() / std::f64::consts::SQRT_2, w.cos());
+        let a0 = 1.0 + alpha;
+        let c = [(1.0 + cs) / 2.0 / a0, -(1.0 + cs) / a0, (1.0 + cs) / 2.0 / a0, -2.0 * cs / a0, (1.0 - alpha) / a0].map(|v| v as f32);
+        VoiceTone {
+            de: 0.0,
+            de_a: (-1.0 / (AUDIO_RATE * 530e-6)).exp() as f32,
+            hp: [[0.0; 2]; 2],
+            c,
+            low: Fir::new(lowpass(3_400.0, 700.0, AUDIO_RATE)),
+            tmp: Vec::new(),
+        }
+    }
+}
+
+impl VoiceTone {
+    /// 48 kHz audio in place. 700 Hz keeps its level.
+    pub fn process(&mut self, audio: &mut [f32]) {
+        const GAIN: f32 = 2.54;
+        self.tmp.clear();
+        for x in audio.iter() {
+            self.de = self.de_a * self.de + (1.0 - self.de_a) * x * GAIN;
+            let mut y = self.de;
+            for s in &mut self.hp {
+                let o = self.c[0] * y + s[0];
+                s[0] = self.c[1] * y - self.c[3] * o + s[1];
+                s[1] = self.c[2] * y - self.c[4] * o;
+                y = o;
+            }
+            self.tmp.push(y);
+        }
+        let mut out = Vec::with_capacity(audio.len());
+        self.low.process(&self.tmp, &mut out);
+        audio.iter_mut().zip(out).for_each(|(a, o)| *a = o.clamp(-1.0, 1.0));
+    }
+}
+
 /// CW beat note: 700 Hz for a narrow filter; with a wide one, high enough that the whole
 /// passband stays above 0 Hz (a carrier 1 kHz below the VFO is still a tone, not DC).
 pub fn cw_beat(bw: f64) -> f64 {
@@ -324,6 +376,20 @@ mod tests {
     fn freq(x: &[f32], fs: f64) -> f64 {
         let z = x.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
         z as f64 * fs / x.len() as f64
+    }
+
+    #[test]
+    fn voice_tone() {
+        let level = |hz: f64| {
+            let mut a: Vec<f32> = (0..48_000).map(|k| 0.3 * (2.0 * std::f64::consts::PI * hz * k as f64 / AUDIO_RATE).sin() as f32).collect();
+            let mut v = VoiceTone::default();
+            a.chunks_mut(1000).for_each(|c| v.process(c));
+            20.0 * (a[24_000..].iter().fold(0f32, |m, v| m.max(v.abs())) / 0.3).log10()
+        };
+        assert!(level(700.0).abs() < 1.0, "{}", level(700.0));
+        // 6 dB per octave in the voice band, closed outside
+        assert!((level(1000.0) - level(2000.0) - 5.7).abs() < 0.7, "{} {}", level(1000.0), level(2000.0));
+        assert!(level(60.0) < -25.0 && level(4500.0) < -50.0, "{} {}", level(60.0), level(4500.0));
     }
 
     #[test]

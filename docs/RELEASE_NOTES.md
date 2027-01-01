@@ -13,6 +13,9 @@ with the same Z2Labs key and installs over the previous one.
   other satellites anywhere in the received span and decodes them. They are listed in the WHOLE BAND panel and
   stay on the phone; they are not sent to SatNOGS. It uses up to 0.8 of a processor core more.
 - **Decoders**: more frames from noisy signals, 17 to 53 % in our tests (BPSK, 9600 bd G3RUH, AX100, Geoscan).
+- **9600 bd G3RUH**: a steady interfering carrier beside or inside the signal no longer costs packets.
+- **FM voice** sounds natural instead of sharp: the usual de-emphasis and voice band for the loudspeaker. The
+  decoders still get the unfiltered audio.
 
 ## New in beta 19
 
