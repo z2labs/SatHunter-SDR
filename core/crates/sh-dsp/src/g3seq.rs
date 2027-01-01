@@ -75,6 +75,17 @@ fn centre(p: &Piece) -> Option<(f64, f32)> {
     let level = all[N * 2 / 3];
     let pass = &all[all.partition_point(|&v| v < 0.4 * level)..];
     let noise = pass[pass.len() / 5];
+    // A steady carrier beside the signal is a line of a few bins: it must not pull the centre to
+    // itself (CANVAS, 2027-01-01). No bin counts for more than twice the middle of its surroundings.
+    let side = ((tune!("g_line", 0.06) * p.baud / p.fs * N as f64) as usize).max(4);
+    let flat: Vec<f32> = (0..N)
+        .map(|k| {
+            let mut v: Vec<f32> = (0..=2 * side).map(|j| psd[(k + N + j - side) % N]).collect();
+            let (_, m, _) = v.select_nth_unstable_by(side, f32::total_cmp);
+            psd[k].min(2.0 * *m)
+        })
+        .collect();
+    let psd = flat;
     let reach = 0.95 * p.baud;
     // strongest stretch of one bit rate's width
     let w = ((p.baud / p.fs * N as f64) as usize).clamp(8, N);
@@ -185,6 +196,18 @@ mod tests {
         }
         let mut cut = Cutter::new(fs, baud).unwrap();
         assert!(iq.chunks(960).filter_map(|c| cut.push(c)).any(|p| decode(&p).iter().any(|g| g.data == f)));
+    }
+
+    #[test]
+    fn steady_carrier_beside_the_signal() {
+        // as CANVAS, 2027-01-01: interference 7.5 kHz away, as strong as the packets but there all the time
+        let (frames, mut iq) = signal(12.0);
+        for (k, v) in iq.iter_mut().enumerate() {
+            *v += Complex32::from_polar(1.0, (k as f64 * 7500.0 / 48_000.0 % 1.0 * std::f64::consts::TAU) as f32);
+        }
+        let mut cut = Cutter::new(48_000.0, 9600.0).unwrap();
+        let got: Vec<Vec<u8>> = iq.chunks(960).filter_map(|c| cut.push(c)).flat_map(|p| decode(&p)).map(|f| f.data).collect();
+        assert!(frames.iter().filter(|f| got.contains(f)).count() >= 7);
     }
 
     #[test]
